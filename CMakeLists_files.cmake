@@ -70,6 +70,7 @@ endmacro()
 # originally generated with the command:
 # find opm -name '*.c*' -printf '\t%p\n' | sort
 list (APPEND MAIN_SOURCE_FILES
+  flowexperimental/graphwell/GraphWellTopology.cpp
   opm/models/blackoil/blackoilbioeffectsparams.cpp
   opm/models/blackoil/blackoilbrineparams.cpp
   opm/models/blackoil/blackoilextboparams.cpp
@@ -521,6 +522,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_gconsump.cpp
   tests/test_glift1.cpp
   tests/test_graphcoloring.cpp
+  tests/test_graphwell.cpp
   tests/test_GroupState.cpp
   tests/test_ignore_keywords.cpp
   tests/test_InjectedPhase.cpp
