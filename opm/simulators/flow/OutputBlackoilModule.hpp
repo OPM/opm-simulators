@@ -2281,10 +2281,21 @@ private:
                         mech.assignLinStress(ectx.globalDofIdx,
                                              detail::asSymmTensor<Scalar>(model.linstress(ectx.globalDofIdx)));
 
-                        mech.assignPotentialForces(ectx.globalDofIdx,
-                                                   model.mechPotentialForce(ectx.globalDofIdx),
-                                                   model.mechPotentialPressForce(ectx.globalDofIdx),
-                                                   model.mechPotentialTempForce(ectx.globalDofIdx));
+                        // Models may provide dedicated output forms of the
+                        // pressure/temperature potentials (e.g. with the
+                        // poroelastic amplification factor removed); prefer
+                        // those over the quantities used in the equations.
+                        if constexpr (requires { model.mechPotentialPressForceOutput(ectx.globalDofIdx); }) {
+                            mech.assignPotentialForces(ectx.globalDofIdx,
+                                                       model.mechPotentialForce(ectx.globalDofIdx),
+                                                       model.mechPotentialPressForceOutput(ectx.globalDofIdx),
+                                                       model.mechPotentialTempForceOutput(ectx.globalDofIdx));
+                        } else {
+                            mech.assignPotentialForces(ectx.globalDofIdx,
+                                                       model.mechPotentialForce(ectx.globalDofIdx),
+                                                       model.mechPotentialPressForce(ectx.globalDofIdx),
+                                                       model.mechPotentialTempForce(ectx.globalDofIdx));
+                        }
 
                         mech.assignStrain(ectx.globalDofIdx,
                                           detail::asSymmTensor<Scalar>(model.strain(ectx.globalDofIdx, /*include_fracture*/true)));
