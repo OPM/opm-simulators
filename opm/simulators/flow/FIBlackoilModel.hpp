@@ -135,6 +135,7 @@ public:
         if constexpr (gridIsUnchanging) {
             if constexpr (avoidElementContext) {
                 updateCachedIntQuants(timeIdx);
+                updateAuxiliaryIntQuants(timeIdx);
                 return;
             }
 #if HAVE_CUDA
@@ -178,6 +179,22 @@ public:
                 elemCtx.updatePrimaryStencil(elem);
                 elemCtx.updatePrimaryIntensiveQuantities(timeIdx);
             }
+        }
+
+        updateAuxiliaryIntQuants(timeIdx);
+    }
+
+    //! Auxiliary DOFs are not reachable through the grid; their update needs no element context.
+    void updateAuxiliaryIntQuants(const unsigned timeIdx) const
+    {
+        if (!this->storeIntensiveQuantities()) {
+            return;
+        }
+
+        const unsigned numGridDof = this->numGridDof();
+        const unsigned numTotalDof = this->numTotalDof();
+        for (unsigned globalIdx = numGridDof; globalIdx < numTotalDof; ++globalIdx) {
+            this->updateSingleCachedIntQuantUnchecked(globalIdx, timeIdx);
         }
     }
 
