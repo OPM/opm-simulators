@@ -831,6 +831,11 @@ public:
         // Porosity requires separate calls so this can be instantiated with ReservoirProblem from the examples/ directory.
         updatePorosity(problem, priVars, globalSpaceIdx, timeIdx);
 
+        // updateCommonPart() of this overload does not compute the energy quantities.
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            asImp_().updateEnergyQuantities_(problem, globalSpaceIdx, timeIdx);
+        }
+
         if constexpr (enableExtbo) {
             asImp_().zPvtUpdate_();
         }
