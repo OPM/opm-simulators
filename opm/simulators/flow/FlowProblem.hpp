@@ -2007,13 +2007,27 @@ protected:
         extend(this->plmixnum_, [](auto&) {});
     }
 
-    /*!
-     * \brief Fill in the reference porosity of the auxiliary cells.
-     *
-     * The model reads a porosity and multiplies it by the degree of freedom's total
-     * volume to recover a pore volume, so the two have to be authored consistently with
-     * the volume the module reports.
-     */
+    //! Re-read what the auxiliary cell modules author; a new connection
+    //! (topologyChanged) also needs the sparsity pattern rebuilt.
+    void refreshAuxCellModules_(const bool topologyChanged)
+    {
+        if (this->auxCellModules_.empty()) {
+            return;
+        }
+
+        this->model().updateAuxiliaryDofVolumes();
+        this->authorAuxCellPorosity_();
+        this->referencePorosity_[1] = this->referencePorosity_[0];
+        this->applyAuxCellTransmissibilities_();
+
+        if (topologyChanged) {
+            this->model().linearizer().eraseMatrix();
+        }
+
+        this->model().invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
+    }
+
+    //! Porosity times the DOF volume must give back the module's pore volume.
     void authorAuxCellPorosity_()
     {
         for (const auto& module : this->auxCellModules_) {
