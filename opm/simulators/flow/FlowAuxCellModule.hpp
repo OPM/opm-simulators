@@ -87,13 +87,12 @@ public:
     Scalar dofVolume(unsigned localIdx) const override
     { return this->bulkVolume(localIdx); }
 
-    /*!
-     * \brief The connections of this module, each reported exactly once.
-     *
-     * The discretization enters every connection in the neighbour list of *both* of its
-     * endpoints and assembles it from both sides, so reporting one per pair is correct;
-     * reporting it twice would double the flux.
-     */
+    //! Called at registration, once the grid is distributed; a module whose
+    //! connections appear later has nothing to do here.
+    virtual void buildConnections()
+    {}
+
+    //! Report each connection once; it is assembled from both sides, so twice doubles the flux.
     virtual void connections(std::vector<Connection>& conns) const = 0;
 
     /*!
