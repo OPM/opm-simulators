@@ -184,17 +184,29 @@ public:
         updateAuxiliaryIntQuants(timeIdx);
     }
 
-    //! Auxiliary DOFs are not reachable through the grid; their update needs no element context.
+    //! Auxiliary DOFs are not reachable through the grid. Only the context-free update can
+    //! do them, so other configurations refuse them rather than leave them uninitialised.
     void updateAuxiliaryIntQuants(const unsigned timeIdx) const
     {
-        if (!this->storeIntensiveQuantities()) {
+        if (this->numTotalDof() == this->numGridDof()) {
             return;
         }
 
-        const unsigned numGridDof = this->numGridDof();
-        const unsigned numTotalDof = this->numTotalDof();
-        for (unsigned globalIdx = numGridDof; globalIdx < numTotalDof; ++globalIdx) {
-            this->updateSingleCachedIntQuantUnchecked(globalIdx, timeIdx);
+        if constexpr (!avoidElementContext) {
+            throw std::logic_error("Auxiliary degrees of freedom need intensive quantities "
+                                   "updated without an element context, which this model "
+                                   "configuration does not support");
+        }
+        else {
+            if (!this->storeIntensiveQuantities()) {
+                return;
+            }
+
+            const unsigned numGridDof = this->numGridDof();
+            const unsigned numTotalDof = this->numTotalDof();
+            for (unsigned globalIdx = numGridDof; globalIdx < numTotalDof; ++globalIdx) {
+                this->updateSingleCachedIntQuantUnchecked(globalIdx, timeIdx);
+            }
         }
     }
 
