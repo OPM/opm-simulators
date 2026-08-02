@@ -142,13 +142,12 @@ public:
      */
     virtual unsigned initialisationPartner(unsigned localIdx) const = 0;
 
-    /*!
-     * \brief Whether this auxiliary cell currently takes part in the flow problem.
-     *
-     * A module may preallocate degrees of freedom it does not use yet -- fracture cells
-     * that have not opened.  Such a cell has no volume and no connections, so its row
-     * would be empty; the module is responsible for conditioning it in linearize().
-     */
+    //! CNV scales by pore volume; a fracture cell's is too small for that to mean
+    //! anything, so its module may opt out (the material balance still counts it).
+    virtual bool participatesInCnv() const
+    { return true; }
+
+    //! Inactive (preallocated) cells have empty rows; the module conditions them in linearize().
     virtual bool isActive(unsigned /*localIdx*/) const
     { return true; }
 
