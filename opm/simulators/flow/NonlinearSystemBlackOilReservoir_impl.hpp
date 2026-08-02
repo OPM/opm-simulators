@@ -673,26 +673,41 @@ localConvergenceData(std::vector<Scalar>& R_sum,
     }
     OPM_END_PARALLEL_TRY_CATCH("NonlinearSystemBlackOilReservoir::localConvergenceData() failed: ", this->grid_.comm());
 
-    // Auxiliary cells carry the same equations but are not reachable through the grid,
-    // so the loop above never sees them.  Their residual has to enter the convergence
-    // measures like any other cell's, otherwise the Newton iteration would be declared
-    // converged while their mass balance is still violated.
-    const unsigned numGridDof = model.numGridDof();
-    const unsigned numTotalDof = model.numTotalDof();
-    for (unsigned cell_idx = numGridDof; cell_idx < numTotalDof; ++cell_idx) {
-        if (!model.dofCarriesModelEquations(cell_idx)) {
-            continue;
+    // Auxiliary cells, which the grid loop above does not reach. Dormant cells have no
+    // pore volume; a module out of CNV still enters the material balance.
+    std::vector<Scalar> discardedCoeff;
+    std::vector<int> discardedCell;
+    for (const auto& module : problem.auxCellModules()) {
+        const bool inCnv = module->participatesInCnv();
+
+        for (unsigned localIdx = 0; localIdx < module->numDofs(); ++localIdx) {
+            if (!module->isActive(localIdx)) {
+                continue;
+            }
+
+            const auto cell_idx = static_cast<unsigned>(module->localToGlobalDof(localIdx));
+            if (!model.dofCarriesModelEquations(cell_idx)) {
+                continue;
+            }
+            const auto& intQuants = model.intensiveQuantities(cell_idx, /*timeIdx=*/0);
+            const auto& fs = intQuants.fluidState();
+
+            const auto pvValue = problem.referencePorosity(cell_idx, /*timeIdx=*/0) *
+                                 model.dofTotalVolume(cell_idx);
+            pvSumLocal += pvValue;
+
+            if (inCnv) {
+                this->getMaxCoeff(cell_idx, intQuants, fs, residual, pvValue,
+                                  B_avg, R_sum, maxCoeff, maxCoeffCell);
+            }
+            else {
+                numAquiferPvSumLocal += pvValue;
+                discardedCoeff.assign(maxCoeff.size(), 0.0);
+                discardedCell.assign(maxCoeffCell.size(), -1);
+                this->getMaxCoeff(cell_idx, intQuants, fs, residual, pvValue,
+                                  B_avg, R_sum, discardedCoeff, discardedCell);
+            }
         }
-
-        const auto& intQuants = model.intensiveQuantities(cell_idx, /*timeIdx=*/0);
-        const auto& fs = intQuants.fluidState();
-
-        const auto pvValue = problem.referencePorosity(cell_idx, /*timeIdx=*/0) *
-                             model.dofTotalVolume(cell_idx);
-        pvSumLocal += pvValue;
-
-        this->getMaxCoeff(cell_idx, intQuants, fs, residual, pvValue,
-                          B_avg, R_sum, maxCoeff, maxCoeffCell);
     }
 
     // compute local average in terms of global number of elements
