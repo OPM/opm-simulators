@@ -702,6 +702,14 @@ localConvergenceData(std::vector<Scalar>& R_sum,
             }
             else {
                 numAquiferPvSumLocal += pvValue;
+
+                // Checked against a pore volume the module names (its host rock's).
+                const auto refPv = static_cast<Scalar>(module->cnvReferencePoreVolume(localIdx));
+                if (refPv > 0.0) {
+                    this->getMaxCoeff(cell_idx, intQuants, fs, residual, refPv,
+                                      B_avg, R_sum, maxCoeff, maxCoeffCell);
+                    continue;
+                }
                 discardedCoeff.assign(maxCoeff.size(), 0.0);
                 discardedCell.assign(maxCoeffCell.size(), -1);
                 this->getMaxCoeff(cell_idx, intQuants, fs, residual, pvValue,
@@ -1291,8 +1299,11 @@ getMaxCoeff(const unsigned cell_idx,
         B_avg[contiEnergyEqIdx] += 1.0;
         const auto R2 = modelResid[cell_idx][contiEnergyEqIdx];
         R_sum[contiEnergyEqIdx] += R2;
-        maxCoeff[contiEnergyEqIdx] = std::max(maxCoeff[contiEnergyEqIdx],
-                                              std::abs(R2) / pvValue);
+        const Scalar Rval = std::abs(R2) / pvValue;
+        if (Rval > maxCoeff[contiEnergyEqIdx]) {
+            maxCoeff[contiEnergyEqIdx] = Rval;
+            maxCoeffCell[contiEnergyEqIdx] = cell_idx;
+        }
     }
 
     if constexpr (has_bioeffects_) {
