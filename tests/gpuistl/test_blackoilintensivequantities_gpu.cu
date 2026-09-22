@@ -797,6 +797,41 @@ static void runProductionDispatcherTest(const std::string& deckPath)
                               FluidSystem::waterPhaseIdx)),
                           1e-6);
     }
+    // Compact records must match their full host counterparts without another
+    // IQ/PV download, and retain the accepted previous solution for changes.
+    const auto iqDownloads = dispatcher.bridge().transferCounters().intensiveQuantityDownloads;
+    const auto pvDownloads = dispatcher.bridge().transferCounters().primaryVariableDownloads;
+    const auto factors = dispatcher.compactConvergenceFactors();
+    const auto rockState = dispatcher.compactRockCompactionState();
+    const auto unchanged = dispatcher.compactRelativeChange();
+    using Indices = Opm::GetPropType<ProductionTypeTag, Opm::Properties::Indices>;
+    constexpr unsigned numEq = Opm::getPropValue<ProductionTypeTag, Opm::Properties::NumEq>();
+    BOOST_REQUIRE_EQUAL(factors.size(), numCells * numEq);
+    BOOST_REQUIRE_EQUAL(rockState.size(), numCells * 2);
+    for (std::size_t cell = 0; cell < numCells; ++cell) {
+        const auto& fs = intensiveQuantities[cell]->fluidState();
+        for (const unsigned phase : activePhases) {
+            const auto component = FluidSystem::canonicalToActiveCompIdx(
+                FluidSystem::solventComponentIndex(phase));
+            BOOST_CHECK_CLOSE(factors[cell * numEq + component], 1.0 / asDouble(fs.invB(phase)), 1e-6);
+        }
+        BOOST_CHECK_EQUAL(factors[cell * numEq + Indices::contiEnergyEqIdx], 1.0);
+        BOOST_CHECK_CLOSE(rockState[cell * 2], asDouble(fs.pressure(FluidSystem::gasPhaseIdx)), 1e-6);
+        BOOST_CHECK_CLOSE(rockState[cell * 2 + 1], asDouble(fs.saturation(FluidSystem::waterPhaseIdx)), 1e-6);
+        BOOST_CHECK_EQUAL(unchanged[cell * 2], 0.0);
+    }
+    auto changedSolution = solution;
+    changedSolution[0][Indices::pressureSwitchIdx] += 100.0;
+    dispatcher.update(problem, changedSolution, 0);
+    const auto changed = dispatcher.compactRelativeChange();
+    BOOST_CHECK_CLOSE(changed[0], 10000.0, 1e-6);
+    const auto pressure = changedSolution[0][Indices::pressureSwitchIdx];
+    const auto water = changedSolution[0].primaryVarsMeaningWater() == PrimaryVariables::WaterMeaning::Sw
+        ? changedSolution[0][Indices::waterSwitchIdx] : 0.0;
+    BOOST_CHECK_CLOSE(changed[1], pressure * pressure + water * water, 1e-6);
+    BOOST_CHECK_EQUAL(dispatcher.bridge().transferCounters().intensiveQuantityDownloads, iqDownloads);
+    BOOST_CHECK_EQUAL(dispatcher.bridge().transferCounters().primaryVariableDownloads, pvDownloads);
+
     // A declared host edit invalidates only that slot; merely reading host
     // state and downloading IQs above preserves the resident generation.
     dispatcher.bridge().invalidateHostEditedPrimaryVariables(0);
