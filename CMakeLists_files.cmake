@@ -528,6 +528,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_GasSatfuncConsistencyChecks.cpp
   tests/test_gconsump.cpp
   tests/test_glift1.cpp
+  tests/test_gpmaint_lgr.cpp
   tests/test_graphcoloring.cpp
   tests/test_GroupState.cpp
   tests/test_ignore_keywords.cpp
@@ -823,6 +824,7 @@ list (APPEND TEST_DATA_FILES
   tests/GLIFT3.DATA
   tests/GLIFT4.DATA
   tests/GLIFT5.DATA
+  tests/GPMAINT_LGR.DATA
   tests/RC-01_MAST_PRED.DATA
   tests/RC_MASTER_GROUP_EXCLUSION.DATA
   tests/RC_MASTER_GROUP_EXCLUSION_ANCESTOR.DATA
