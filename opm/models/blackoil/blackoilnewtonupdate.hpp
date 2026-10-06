@@ -187,8 +187,15 @@ struct BlackOilNewtonUpdate
                 delta *= satAlpha;
             }
             else if (enableFullyImplicitThermal && pvIdx == Indices::temperatureIdx) {
+                Scalar maxChange = params.maxTempChange_;
+                if constexpr (requires (const Problem& p) { p.auxMaxTemperatureChange(0u); }) {
+                    const Scalar auxMax = problem.auxMaxTemperatureChange(globalDofIdx);
+                    if (auxMax > 0.0) {
+                        maxChange = auxMax;
+                    }
+                }
                 const double sign = delta >= 0. ? 1. : -1.;
-                delta = sign * std::min(std::abs(delta), params.maxTempChange_);
+                delta = sign * std::min(std::abs(delta), maxChange);
             }
             else if (enableBrine && pvIdx == Indices::saltConcentrationIdx &&
                      enableSaltPrecipitation &&
