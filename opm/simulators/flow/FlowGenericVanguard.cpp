@@ -140,6 +140,7 @@ FlowGenericVanguard::FlowGenericVanguard(SimulationModelParams&& params)
     ownersFirst_ = Parameters::Get<Parameters::OwnerCellsFirst>();
     edgeConformal_ = Parameters::Get<Parameters::EdgeConformal>();
     minpvMergeCells_ = Parameters::Get<Parameters::MinpvMergeCells>();
+    edgeConformalMergeTolerance_ = Parameters::Get<Parameters::EdgeConformalMergeTolerance>();
     lgrBackend_ = Parameters::Get<Parameters::LgrBackend>();
     if (lgrBackend_ != "trilinear" && lgrBackend_ != "conforming") {
         throw std::invalid_argument(fmt::format("Unknown value for --lgr-backend: '{}'. "
@@ -534,6 +535,11 @@ void FlowGenericVanguard::registerParameters_()
     Parameters::Register<Parameters::MinpvMergeCells>
         ("Merge the cells that MINPV removes into the cell below, instead of collapsing them and connecting the cells "
          "above and below (only for PolyhedralGrid).");
+    Parameters::Register<Parameters::EdgeConformalMergeTolerance>
+        ("With edge conformal processing: cells thinner than this (m, on average) "
+         "are merged into their neighbours like pinched cells, and corner points "
+         "closer than this along a pillar become one node. The PINCH threshold "
+         "is used when it is larger.");
     Parameters::Register<Parameters::LgrBackend>
         ("How LGRs are refined: 'trilinear' (default) or 'conforming', the "
          "corner-point builder that also handles graded boxes, block MINPV "
