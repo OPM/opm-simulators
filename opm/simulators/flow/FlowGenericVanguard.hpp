@@ -80,6 +80,7 @@ struct AddCornersByVertex { static constexpr bool value = false; };
 struct NumOverlap { static constexpr int value = 1; };
 struct EdgeConformal { static constexpr bool value = false; };
 struct MinpvMergeCells { static constexpr bool value = false; };
+struct EdgeConformalMergeTolerance { static constexpr double value = 0.0; };
 
 /// Refine a CpGrid's LGRs with upstream's trilinear code or the corner-point conforming builder.
 struct LgrBackend { static constexpr auto value = "trilinear"; };
@@ -288,6 +289,9 @@ public:
     /// the cells above and below connected across them.
     bool minpvMergeCells() const
     { return minpvMergeCells_; }
+    double edgeConformalMergeTolerance() const
+    { return edgeConformalMergeTolerance_; }
+
     bool refineBeforeRedistribute() const
     { return refineBeforeRedistribute_; }
 
@@ -412,6 +416,7 @@ protected:
     bool ownersFirst_;
     bool edgeConformal_;
     bool minpvMergeCells_;
+    double edgeConformalMergeTolerance_;
     bool refineBeforeRedistribute_;
     std::string lgrBackend_;
 
