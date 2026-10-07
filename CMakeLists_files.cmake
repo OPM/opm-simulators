@@ -540,6 +540,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_LgrBlockData.cpp
   tests/test_LgrTransIndex.cpp
   tests/test_lgr_block_data.cpp
+  tests/test_lgr_nnc.cpp
   tests/test_linearleastsquares.cpp
   tests/test_LogOutputHelper.cpp
   tests/test_milu.cpp
@@ -839,6 +840,7 @@ list (APPEND TEST_DATA_FILES
   tests/RC_MASTER_GROUP_EXCLUSION_WATER_GAS.DATA
   tests/include/rc_master_group_exclusion_controls.inc
   tests/include/rc_master_group_exclusion_model.inc
+  tests/LGR_NNC.DATA
   tests/include/flowl_b_vfp.ecl
   tests/include/flowl_c_vfp.ecl
   tests/include/glift_model.inc
