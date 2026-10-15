@@ -218,7 +218,8 @@ void FlowGenericVanguard::defineSimulationModel(SimulationModelParams&& params)
     summaryState_ = std::move(params.summaryState_);
 }
 
-void FlowGenericVanguard::readDeck(const std::string& filename, const std::string& ignoredKeywords,
+void FlowGenericVanguard::readDeck(const std::string& filename,
+                                   const std::string& ignoredKeywords,
                                    const std::string& parsingStrictness)
 {
     Dune::Timer setupTimer;
