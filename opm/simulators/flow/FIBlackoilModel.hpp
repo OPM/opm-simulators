@@ -70,6 +70,7 @@ class FIBlackOilModel : public BlackOilModel<TypeTag>
     using ParentType = BlackOilModel<TypeTag>;
     using Simulator = GetPropType<TypeTag, Properties::Simulator>;
     using IntensiveQuantities = GetPropType<TypeTag, Properties::IntensiveQuantities>;
+    using BlockPrimaryVariables = GetPropType<TypeTag, Properties::PrimaryVariables>;
     using ElementContext = GetPropType<TypeTag, Properties::ElementContext>;
     using ThreadManager = GetPropType<TypeTag, Properties::ThreadManager>;
     using GridView = GetPropType<TypeTag, Properties::GridView>;
@@ -146,6 +147,62 @@ public:
                                               ThreadManager::maxThreads());
             std::forward<Func>(func)(chunks);
         }
+    }
+
+    template <class Func>
+    bool withSparseHostStateForBlockOutput(unsigned timeIdx,
+                                           const std::vector<unsigned>& cells,
+                                           Func&& func) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (timeIdx == 0 && gpuIntensiveQuantitiesDispatcher_
+                && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(timeIdx)) {
+                assert(!blockOutputTimeIdx_);
+                std::vector<BlockPrimaryVariables*> primaryDestinations;
+                std::vector<IntensiveQuantities*> intensiveDestinations;
+                primaryDestinations.reserve(cells.size());
+                intensiveDestinations.reserve(cells.size());
+                for (const unsigned cell : cells) {
+                    primaryDestinations.push_back(&this->mutableSolution(timeIdx)[cell]);
+                    intensiveDestinations.push_back(&this->intensiveQuantityCache_[timeIdx][cell]);
+                }
+                gpuIntensiveQuantitiesDispatcher_->materializeHostBlockState(
+                    timeIdx, cells.data(), primaryDestinations.data(),
+                    intensiveDestinations.data(), cells.size());
+                for (const unsigned cell : cells) {
+                    this->setIntensiveQuantitiesCacheEntryValidity(cell, timeIdx, true);
+                }
+                struct Scope {
+                    std::optional<unsigned>& slot;
+                    ~Scope() { slot.reset(); }
+                } scope{blockOutputTimeIdx_};
+                blockOutputTimeIdx_ = timeIdx;
+                std::forward<Func>(func)();
+                return true;
+            }
+        }
+#endif
+        return false;
+    }
+
+    template <class Func>
+    bool withCompactFipForOutput(Func&& func) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            using FluidSystem = GetPropType<TypeTag, Properties::FluidSystem>;
+            if (FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)) {
+                return false;
+            }
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(0)) {
+                auto records = gpuIntensiveQuantitiesDispatcher_->compactFipCells();
+                std::forward<Func>(func)(records);
+                return true;
+            }
+        }
+#endif
+        return false;
     }
 
     void invalidateAndUpdateIntensiveQuantities(unsigned timeIdx) const
@@ -301,7 +358,9 @@ public:
 #if HAVE_CUDA
     const IntensiveQuantities* cachedIntensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
     {
-        downloadHostIntensiveQuantities_(timeIdx);
+        if (blockOutputTimeIdx_ != timeIdx) {
+            downloadHostIntensiveQuantities_(timeIdx);
+        }
         return ParentType::cachedIntensiveQuantities(globalIdx, timeIdx);
     }
 
@@ -440,6 +499,7 @@ protected:
     // A device update or history shift starts a new generation while there are
     // no readers. Direct host reads can then race to request the same download.
     mutable std::array<std::optional<std::once_flag>, historySize> hostDownload_{};
+    mutable std::optional<unsigned> blockOutputTimeIdx_;
 
     void resetHostDownload_(unsigned timeIdx) const
     {
@@ -447,7 +507,8 @@ protected:
         download.reset();
         if (timeIdx < this->cachedIntensiveQuantityHistorySize()
             && !this->intensiveQuantityCache_[timeIdx].empty()
-            && !this->intensiveQuantityCacheUpToDate_[timeIdx].front()
+            && std::ranges::any_of(this->intensiveQuantityCacheUpToDate_[timeIdx],
+                                   [](auto valid) { return !valid; })
             && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(timeIdx)) {
             download.emplace();
         }
