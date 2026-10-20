@@ -69,6 +69,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -237,6 +238,11 @@ private:
  *
  * Each equilibration region is integrated with one equation of state, so its
  * cells must belong to a single reservoir EOS region.
+ *
+ * Above the water-oil contact a cell keeps its connate water, unless SWATINIT
+ * gives the water instead. As in the black-oil equilibration, the water-oil
+ * capillary pressure curve of such a cell is then scaled so that it holds that
+ * water at the pressure difference between the hydrocarbon and the water.
  */
 template <class FluidSystem>
 class InitialStateComputer
@@ -260,6 +266,12 @@ public:
     ///                            empty when the water phase is inactive.
     /// \param[in] maxWater        Scaled maximum water saturation of each cell,
     ///                            empty when the water phase is inactive.
+    /// \param[in] swatinit        SWATINIT water saturation of each cell, empty
+    ///                            when the input does not give it.
+    /// \param[in] materialLawManager Scales the water-oil capillary pressure
+    ///                            curve of each cell to hold its SWATINIT
+    ///                            water, required with \p swatinit.
+    template <class MaterialLawManager = void>
     InitialStateComputer(const EclipseState& inputState,
                          const std::vector<int>& eosnum,
                          const std::vector<Scalar>& cellCenterDepth,
@@ -269,11 +281,14 @@ public:
                          const Scalar gravity,
                          const int numSamplePoints,
                          const std::vector<Scalar>& connateWater = {},
-                         const std::vector<Scalar>& maxWater = {})
+                         const std::vector<Scalar>& maxWater = {},
+                         const std::vector<Scalar>& swatinit = {},
+                         MaterialLawManager* materialLawManager = nullptr)
         : gravity_(gravity)
         , numSamplePoints_(numSamplePoints)
         , connateWater_(connateWater)
         , maxWater_(maxWater)
+        , swatinit_(swatinit)
     {
         const auto& records = inputState.getInitConfig().getEquil();
         const auto& tables = inputState.getTableManager();
@@ -332,13 +347,18 @@ public:
         // The endpoint vectors are optional, but a non-empty one is indexed for
         // every cell.
         for (const auto& [name, limits] : {std::pair{"connate water", std::cref(connateWater)},
-                                           std::pair{"maximum water", std::cref(maxWater)}}) {
+                                           std::pair{"maximum water", std::cref(maxWater)},
+                                           std::pair{"SWATINIT water", std::cref(swatinit)}}) {
             if (!limits.get().empty() &&
                 (limits.get().size() != cellCenterDepth.size())) {
                 OPM_THROW(std::runtime_error,
                           fmt::format("The {} saturation has {} entries for {} cell depths.",
                                       name, limits.get().size(), cellCenterDepth.size()));
             }
+        }
+        if (!swatinit.empty() && (materialLawManager == nullptr)) {
+            OPM_THROW(std::runtime_error,
+                      "SWATINIT needs the material law that scales the capillary pressure.");
         }
         OPM_END_PARALLEL_TRY_CATCH("Invalid equilibration input: ", comm);
 
@@ -359,8 +379,9 @@ public:
         for (std::size_t cell = 0; cell < cellCenterDepth.size(); ++cell) {
             const auto& reg = regions_[eqlnum[cell]];
             const auto pvtRegion = pvtnum.empty() ? 0u : static_cast<unsigned>(pvtnum[cell]);
-            referencePressures_[cell] = assignCell(fluidStates_[cell], reg,
-                                                   pvtRegion, cellCenterDepth[cell], cell);
+            referencePressures_[cell] = assignCell(fluidStates_[cell], reg, pvtRegion,
+                                                   cellCenterDepth[cell], cell,
+                                                   materialLawManager);
             // The type 3 gas is saturated at the contact, so the lower pressure
             // above it splits that gas slightly. Below the water-oil contact
             // the pore space holds water.
@@ -1200,6 +1221,31 @@ private:
         return limits.empty() ? fallback : limits[cell];
     }
 
+    /// The SWATINIT water of \p cell, with the capillary pressure curve of the
+    /// cell scaled by EclMaterialLawManager::applySwatinit() to hold it at
+    /// \p pcow, the hydrocarbon pressure less the water pressure. The cell
+    /// keeps \p endPoint without SWATINIT, and where the curve cannot hold the
+    /// water: at or below the free water level, or where it has no capillary
+    /// pressure at that saturation.
+    template <class MaterialLawManager>
+    Scalar swatinitWater([[maybe_unused]] MaterialLawManager* materialLawManager,
+                         [[maybe_unused]] const std::size_t cell,
+                         [[maybe_unused]] const Scalar pcow,
+                         const Scalar endPoint) const
+    {
+        if constexpr (std::is_void_v<MaterialLawManager>) {
+            return endPoint;
+        }
+        else {
+            if (swatinit_.empty()) {
+                return endPoint;
+            }
+            const auto result = materialLawManager->applySwatinit(static_cast<unsigned>(cell),
+                                                                  pcow, swatinit_[cell]);
+            return result.newSwatInit ? endPoint : result.sw;
+        }
+    }
+
     /// EQUIL item 10 type 1: the table gives the total composition and the
     /// pressure is integrated from the datum with the EOS density; the
     /// subsequent flash determines the phase split.
@@ -1410,8 +1456,10 @@ private:
         return ((reg.initType == 3) || reg.twoZone) && (depth < reg.zgoc);
     }
 
+    template <class MaterialLawManager>
     Scalar assignCell(FluidState& fs, const Region& reg, const unsigned pvtRegion,
-                      const Scalar depth, const std::size_t cell) const
+                      const Scalar depth, const std::size_t cell,
+                      MaterialLawManager* materialLawManager) const
     {
         const bool inGasZone = isInGasZone(reg, depth);
 
@@ -1452,7 +1500,8 @@ private:
         }
 
         // Below the water-oil contact the pore space holds water alone; above
-        // it the hydrocarbon leaves room for the connate water only.
+        // it the hydrocarbon leaves room for the connate water, or for the
+        // SWATINIT water where it is given.
         Scalar sWat = 0.0;
         if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
             // The saturation function's own endpoints, per cell: below the
@@ -1460,10 +1509,13 @@ private:
             // water remains.
             sWat = (depth > reg.zwoc) ? waterLimit(maxWater_, cell, Scalar{1})
                                       : waterLimit(connateWater_, cell, Scalar{0});
-            fs.setSaturation(FluidSystem::waterPhaseIdx, sWat);
             if (waterPressure != nullptr) {
-                fs.setPressure(FluidSystem::waterPhaseIdx, waterPressure->value(depth));
+                const Scalar waterPhasePressure = waterPressure->value(depth);
+                fs.setPressure(FluidSystem::waterPhaseIdx, waterPhasePressure);
+                sWat = swatinitWater(materialLawManager, cell,
+                                     hydrocarbonPressure - waterPhasePressure, sWat);
             }
+            fs.setSaturation(FluidSystem::waterPhaseIdx, sWat);
         }
 
         // Set a nominal single-phase saturation for the hydrocarbon using the
@@ -1643,6 +1695,7 @@ private:
     std::vector<Scalar> connateWater_;
     std::vector<Scalar> maxWater_;
     std::vector<Region> regions_;
+    std::vector<Scalar> swatinit_;
     std::vector<FluidState> fluidStates_;
     std::vector<Scalar> referencePressures_;
     std::vector<int> twoPhaseCheckRegions_;
