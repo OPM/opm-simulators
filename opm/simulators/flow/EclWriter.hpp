@@ -28,6 +28,7 @@
 #ifndef OPM_ECL_WRITER_HPP
 #define OPM_ECL_WRITER_HPP
 
+#include <exception>
 #include <dune/grid/common/partitionset.hh>
 
 #include <opm/common/TimingMacros.hpp> // OPM_TIMEBLOCK
@@ -885,31 +886,40 @@ private:
             this->outputModule_->setupExtractors(isSubStep, reportStepNum);
             // Each element writes only its own cell's output entries.
             const auto processChunks = [&](const auto& chunks) {
+                std::vector<std::exception_ptr> workerErrors(ThreadManager::maxThreads());
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
                 for (std::size_t chunkIdx = 0; chunkIdx < chunks.size(); ++chunkIdx) {
-                    auto chunkIterator = chunks.begin();
-                    chunkIterator += chunkIdx;
-                    const auto chunk = *chunkIterator;
-                    ElementContext elemCtx(simulator_);
-                    for (const auto& elem : chunk) {
-                        elemCtx.updatePrimaryStencil(elem);
-                        elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+                    try {
+                        auto chunkIterator = chunks.begin();
+                        chunkIterator += chunkIdx;
+                        const auto chunk = *chunkIterator;
+                        ElementContext elemCtx(simulator_);
+                        for (const auto& elem : chunk) {
+                            elemCtx.updatePrimaryStencil(elem);
+                            elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
 
-                        this->outputModule_->processElement(elemCtx);
-                        this->outputModule_->processElementBlockData(elemCtx);
+                            this->outputModule_->processElement(elemCtx);
+                            this->outputModule_->processElementBlockData(elemCtx);
 
-                        // Reuse the IQs already loaded into the element context. A
-                        // separate parallel FIP traversal reloads the whole cache and,
-                        // on GPU models, serializes cell lookups on the host-cache mutex.
-                        for (unsigned dofIdx = 0; dofIdx < elemCtx.numPrimaryDof(/*timeIdx=*/0); ++dofIdx) {
-                            const auto globalIdx = elemCtx.globalSpaceIndex(dofIdx, /*timeIdx=*/0);
-                            this->outputModule_->updateFluidInPlace(
-                                globalIdx, elemCtx.intensiveQuantities(dofIdx, /*timeIdx=*/0),
-                                simulator_.model().dofTotalVolume(globalIdx));
+                            // Reuse the IQs already loaded into the element context. A
+                            // separate parallel FIP traversal reloads the whole cache and,
+                            // on GPU models, serializes cell lookups on the host-cache mutex.
+                            for (unsigned dofIdx = 0; dofIdx < elemCtx.numPrimaryDof(/*timeIdx=*/0); ++dofIdx) {
+                                const auto globalIdx = elemCtx.globalSpaceIndex(dofIdx, /*timeIdx=*/0);
+                                this->outputModule_->updateFluidInPlace(
+                                    globalIdx, elemCtx.intensiveQuantities(dofIdx, /*timeIdx=*/0),
+                                    simulator_.model().dofTotalVolume(globalIdx));
+                            }
                         }
+                    } catch (...) {
+                        auto& error = workerErrors[ThreadManager::threadId()];
+                        if (!error) { error = std::current_exception(); }
                     }
+                }
+                for (const auto& error : workerErrors) {
+                    if (error) { std::rethrow_exception(error); }
                 }
             };
             if constexpr (requires { simulator_.model().withInteriorElementChunks(processChunks); }) {

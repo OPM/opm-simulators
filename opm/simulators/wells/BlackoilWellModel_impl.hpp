@@ -25,6 +25,7 @@
 
 // Improve IDE experience
 #ifndef OPM_BLACKOILWELLMODEL_HEADER_INCLUDED
+#include <exception>
 #include <config.h>
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 #endif
@@ -2264,38 +2265,47 @@ namespace Opm {
 
         OPM_BEGIN_PARALLEL_TRY_CATCH();
         simulator_.model().withInteriorElementChunks([&](const auto& chunks) {
+            std::vector<std::exception_ptr> workerErrors(ThreadManager::maxThreads());
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
             for (std::size_t chunkIdx = 0; chunkIdx < chunks.size(); ++chunkIdx) {
-                auto chunkIterator = chunks.begin();
-                chunkIterator += chunkIdx;
-                const auto chunk = *chunkIterator;
-                ElementContext elemCtx(simulator_);
-                auto& localSum = threadSums[ThreadManager::threadId()];
-                for (const auto& elem : chunk) {
-                    elemCtx.updatePrimaryStencil(elem);
-                    elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+                try {
+                    auto chunkIterator = chunks.begin();
+                    chunkIterator += chunkIdx;
+                    const auto chunk = *chunkIterator;
+                    ElementContext elemCtx(simulator_);
+                    auto& localSum = threadSums[ThreadManager::threadId()];
+                    for (const auto& elem : chunk) {
+                        elemCtx.updatePrimaryStencil(elem);
+                        elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
 
-                    const auto& intQuants = elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0);
-                    const auto& fs = intQuants.fluidState();
+                        const auto& intQuants = elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0);
+                        const auto& fs = intQuants.fluidState();
 
-                    for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx)
-                    {
-                        if (!FluidSystem::phaseIsActive(phaseIdx)) {
-                            continue;
+                        for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx)
+                        {
+                            if (!FluidSystem::phaseIsActive(phaseIdx)) {
+                                continue;
+                            }
+
+                            const unsigned compIdx = FluidSystem::canonicalToActiveCompIdx(FluidSystem::solventComponentIndex(phaseIdx));
+                            auto& B  = localSum[ compIdx ];
+
+                            B += 1 / fs.invB(phaseIdx).value();
                         }
-
-                        const unsigned compIdx = FluidSystem::canonicalToActiveCompIdx(FluidSystem::solventComponentIndex(phaseIdx));
-                        auto& B  = localSum[ compIdx ];
-
-                        B += 1 / fs.invB(phaseIdx).value();
+                        if constexpr (has_solvent_) {
+                            auto& B  = localSum[solventSaturationIdx];
+                            B += 1 / intQuants.solventInverseFormationVolumeFactor().value();
+                        }
                     }
-                    if constexpr (has_solvent_) {
-                        auto& B  = localSum[solventSaturationIdx];
-                        B += 1 / intQuants.solventInverseFormationVolumeFactor().value();
-                    }
+                } catch (...) {
+                    auto& error = workerErrors[ThreadManager::threadId()];
+                    if (!error) { error = std::current_exception(); }
                 }
+            }
+            for (const auto& error : workerErrors) {
+                if (error) { std::rethrow_exception(error); }
             }
         });
         OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::updateAverageFormationFactor() failed: ", grid.comm())
