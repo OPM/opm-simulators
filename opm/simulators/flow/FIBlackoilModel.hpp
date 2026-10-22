@@ -418,6 +418,7 @@ public:
         if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             this->invalidateIntensiveQuantitiesCache(timeIdx);
             gpuIntensiveQuantitiesDispatcher_->evaluateResident(timeIdx);
+            resetHostDownload_(timeIdx);
         }
     }
 
