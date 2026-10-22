@@ -884,11 +884,13 @@ private:
 
             this->outputModule_->prepareDensityAccumulation();
             this->outputModule_->setupExtractors(isSubStep, reportStepNum);
-            // Each element writes only its own cell's output entries.
+            // Refined siblings can share a coarse Cartesian RFT entry, so
+            // retain deterministic serial assignment on refined grids.
+            // Unrefined elements write only their own cell's output entries.
             const auto processChunks = [&](const auto& chunks) {
                 std::vector<std::exception_ptr> workerErrors(ThreadManager::maxThreads());
 #ifdef _OPENMP
-#pragma omp parallel for
+#pragma omp parallel for if (simulator_.vanguard().grid().maxLevel() == 0)
 #endif
                 for (std::size_t chunkIdx = 0; chunkIdx < chunks.size(); ++chunkIdx) {
                     try {
