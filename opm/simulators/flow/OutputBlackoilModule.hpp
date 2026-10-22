@@ -1450,7 +1450,10 @@ private:
                                            );
                                 } catch (const NumericalProblem&) {
                                     const auto cartesianIdx = vanguard.cartesianIndex(ectx.globalDofIdx);
-                                    failedCells.push_back(cartesianIdx);
+#ifdef _OPENMP
+#pragma omp critical(OpmOutputFailedCells)
+#endif
+                                    { failedCells.push_back(cartesianIdx); }
                                     return Scalar{0};
                                 }
                              }
@@ -1467,7 +1470,10 @@ private:
                                       );
                                   } catch (const NumericalProblem&) {
                                       const auto cartesianIdx =  vanguard.cartesianIndex(ectx.globalDofIdx);
-                                      failedCells.push_back(cartesianIdx);
+#ifdef _OPENMP
+#pragma omp critical(OpmOutputFailedCells)
+#endif
+                                      { failedCells.push_back(cartesianIdx); }
                                       return Scalar{0};
                                   }
                               }
