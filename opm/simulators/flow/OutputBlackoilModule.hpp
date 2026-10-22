@@ -849,7 +849,16 @@ public:
         }
         const auto cartesianIdx = this->simulator_.vanguard().cartesianIndex(globalDofIdx);
         this->rftC_.assign(cartesianIdx,
-                           [&record]() { return record.fluidState().pressure(oilPhaseIdx); },
+                           [&record]() {
+                               // Match the full extractor's reference phase.
+                               if (FluidSystem::phaseIsActive(oilPhaseIdx)) {
+                                   return record.fluidState().pressure(oilPhaseIdx);
+                               } else if (FluidSystem::phaseIsActive(gasPhaseIdx)) {
+                                   return record.fluidState().pressure(gasPhaseIdx);
+                               } else {
+                                   return record.fluidState().pressure(waterPhaseIdx);
+                               }
+                           },
                            [&record]() { return record.fluidState().saturation(waterPhaseIdx); },
                            [&record]() { return record.fluidState().saturation(gasPhaseIdx); });
         auto& tracerModel = this->simulator_.problem().tracerModel();
