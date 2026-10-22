@@ -1627,7 +1627,8 @@ protected:
         bool invalidateFromMaxWaterSat = false;
         bool invalidateFromMinPressure = false;
 #if HAVE_CUDA
-        if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
+        if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()
+                      && gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             auto& model = this->model();
             if (model.hasGpuPropertyAssemblyBridge()
                 && (!this->maxWaterSaturation_.empty() || !this->minRefPressure_.empty())) {
