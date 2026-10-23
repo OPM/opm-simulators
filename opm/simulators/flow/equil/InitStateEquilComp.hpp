@@ -49,6 +49,7 @@
 #include <opm/input/eclipse/Units/Units.hpp>
 
 #include <opm/simulators/flow/equil/EquilCompReport.hpp>
+#include <opm/simulators/flow/equil/EquilibrationHelpers_impl.hpp>
 #include <opm/simulators/flow/equil/PressureFunction.hpp>
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/ParallelCommunication.hpp>
@@ -243,6 +244,8 @@ private:
  * gives the water instead. As in the black-oil equilibration, the water-oil
  * capillary pressure curve of such a cell is then scaled so that it holds that
  * water at the pressure difference between the hydrocarbon and the water.
+ * Where the curve cannot be scaled to hold it, the cell takes the water at
+ * which the resulting curve reaches that difference.
  */
 template <class FluidSystem>
 class InitialStateComputer
@@ -1221,19 +1224,23 @@ private:
         return limits.empty() ? fallback : limits[cell];
     }
 
-    /// The SWATINIT water of \p cell, with the capillary pressure curve of the
-    /// cell scaled by EclMaterialLawManager::applySwatinit() to hold it at
-    /// \p pcow, the hydrocarbon pressure less the water pressure. The cell
-    /// keeps \p endPoint without SWATINIT, and where the curve cannot hold the
-    /// water: at or below the free water level, or where it has no capillary
-    /// pressure at that saturation.
+    /// The water of \p cell at \p pcow, the hydrocarbon pressure less the water
+    /// pressure. EclMaterialLawManager::applySwatinit() scales the water-oil
+    /// capillary pressure curve of the cell to hold its SWATINIT water there.
+    /// Where the curve cannot be scaled to hold it (at or below the free water
+    /// level, where the curve has no capillary pressure at that water, or where
+    /// PPCWMAX limits the scaling), the water is read off the resulting curve,
+    /// as in the black-oil equilibration. The cell keeps \p endPoint without
+    /// SWATINIT.
     template <class MaterialLawManager>
     Scalar swatinitWater([[maybe_unused]] MaterialLawManager* materialLawManager,
                          [[maybe_unused]] const std::size_t cell,
                          [[maybe_unused]] const Scalar pcow,
                          const Scalar endPoint) const
     {
-        if constexpr (std::is_void_v<MaterialLawManager>) {
+        // Reading the water off the curve indexes the water phase, so it is
+        // only compiled where that phase is.
+        if constexpr (std::is_void_v<MaterialLawManager> || !FluidSystem::waterEnabled) {
             return endPoint;
         }
         else {
@@ -1242,7 +1249,10 @@ private:
             }
             const auto result = materialLawManager->applySwatinit(static_cast<unsigned>(cell),
                                                                   pcow, swatinit_[cell]);
-            return result.newSwatInit ? endPoint : result.sw;
+            return result.newSwatInit
+                ? satFromPc<FluidSystem>(*materialLawManager, FluidSystem::waterPhaseIdx,
+                                         static_cast<int>(cell), pcow)
+                : result.sw;
         }
     }
 
