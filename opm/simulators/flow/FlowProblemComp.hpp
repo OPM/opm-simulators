@@ -541,12 +541,12 @@ protected:
             const auto input = lookUpData.assignFieldPropsDoubleOnLeaf(eclState.fieldProps(),
                                                                         "SWATINIT");
             swatinit.assign(input.begin(), input.end());
-            scaleSwatinit = [&materialLawManager = this->materialLawManager()]
-                (const unsigned cell, const Scalar pcow, const Scalar sw)
-            {
-                const auto result = materialLawManager.applySwatinit(cell, pcow, sw);
-                return std::pair{result.sw, result.newSwatInit};
-            };
+            // Reading the water off the curve indexes the water phase, so it
+            // is only compiled where that phase is.
+            if constexpr (Indices::waterEnabled) {
+                scaleSwatinit =
+                    EQUIL::Comp::swatinitScaling<FluidSystem>(this->materialLawManager());
+            }
         }
 
         StateComputer initialState(
