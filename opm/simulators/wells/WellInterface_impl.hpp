@@ -2534,9 +2534,9 @@ namespace Opm
 
         if (this->isInjector() && !this->inj_fc_multiplier_.empty()) {
             const auto perf_ecl_index = this->perforationData()[local_perf_index].ecl_index;
-            const auto& connections = this->well_ecl_.getConnections();
-            const auto& connection = connections[perf_ecl_index];
-            if (connection.filterCakeActive()) {
+            // Aux perforations have no schedule connection.
+            if (perf_ecl_index != AUX_PERFORATION_ECL_INDEX
+                && this->well_ecl_.getConnections()[perf_ecl_index].filterCakeActive()) {
                 std::ranges::transform(mob, mob.begin(),
                                        [mult = this->inj_fc_multiplier_[local_perf_index]]
                                        (const auto val)
