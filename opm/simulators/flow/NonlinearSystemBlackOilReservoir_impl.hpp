@@ -1083,6 +1083,7 @@ getConvergence(const SimulatorTimerInterface& timer,
     auto report = getReservoirConvergence(timer.simulationTimeElapsed(),
                                           timer.currentStepLength(),
                                           maxIter, B_avg, residual_norms);
+    B_avg_ = B_avg;
     {
         OPM_TIMEBLOCK(getWellConvergence);
         report += this->wellModel().getWellConvergence(B_avg,
