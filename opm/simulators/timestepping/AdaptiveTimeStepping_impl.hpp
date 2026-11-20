@@ -39,6 +39,8 @@
 
 #include <opm/input/eclipse/Schedule/Tuning.hpp>
 
+#include <opm/simulators/utils/PrePostTimings.hpp>
+
 #include <opm/input/eclipse/Units/Units.hpp>
 #include <opm/input/eclipse/Units/UnitSystem.hpp>
 
@@ -978,7 +980,10 @@ run()
             auto& full_report = adaptive_time_stepping_.report();
             full_report += substep_report;
             problem.setSimulationReport(full_report);
-            problem.endTimeStep();
+            {
+                PrePostTimings::Scope end_scope(PrePostTimings::EndTimeStep);
+                problem.endTimeStep();
+            }
             substep_report.pre_post_time += perfTimer.stop();
 
             report += substep_report;

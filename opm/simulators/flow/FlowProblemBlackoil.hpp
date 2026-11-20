@@ -53,6 +53,7 @@
 #include <opm/simulators/flow/HybridNewton.hpp>
 #include <opm/simulators/flow/HybridNewtonConfig.hpp>
 
+#include <opm/simulators/utils/PrePostTimings.hpp>
 #include <opm/simulators/utils/satfunc/SatfuncConsistencyCheckManager.hpp>
 
 #if HAVE_DAMARIS
@@ -465,11 +466,13 @@ public:
         using GridType = std::remove_cv_t<std::remove_reference_t<decltype(grid)>>;
         constexpr bool isCpGrid = std::is_same_v<GridType, Dune::CpGrid>;
         if (!isCpGrid || (grid.maxLevel() == 0)) {
+            PrePostTimings::Scope summary_scope(PrePostTimings::SummaryEval);
             this->eclWriter_->evalSummaryState(!this->episodeWillBeOver());
         }
 
         {
             OPM_TIMEBLOCK(applyActions);
+            PrePostTimings::Scope actions_scope(PrePostTimings::Actions);
 
             const int episodeIdx = this->episodeIndex();
             auto& simulator = this->simulator();

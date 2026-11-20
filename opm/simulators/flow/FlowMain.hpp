@@ -35,6 +35,7 @@
 #include <opm/simulators/flow/NlddReporting.hpp>
 #include <opm/simulators/flow/SimulatorFullyImplicit.hpp>
 #include <opm/simulators/flow/rescoup/ReservoirCouplingEnabled.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 
 #if HAVE_DUNE_FEM
 #include <dune/fem/misc/mpimanager.hh>
@@ -448,6 +449,9 @@ namespace Opm {
                                      FlowGenericVanguard::comm());
             }
 
+            // Collective, so before the non-output ranks leave.
+            const std::string pre_post_breakdown = PrePostTimings::report(FlowGenericVanguard::comm());
+
             if (! this->output_cout_) {
                 return;
             }
@@ -463,10 +467,15 @@ namespace Opm {
                 Parameters::Get<Parameters::OutputExtraConvergenceInfo>(),
                 R"(OutputExtraConvergenceInfo (--output-extra-convergence-info))"
             };
+            const bool performance =
+                extraConvOutput.want(ConvergenceOutputConfiguration::Option::Performance);
 
+            std::string trailer_summary = simulator_->model().simulator().problem().extraTrailerSummary();
+            if (performance) {
+                trailer_summary += (trailer_summary.empty() ? "" : "\n") + pre_post_breakdown;
+            }
             printFlowTrailer(mpi_size_, threads, total_setup_time_, deck_read_time_, report,
-                             simulator_->model().simulator().problem().extraTrailerSummary(),
-                             extraConvOutput.want(ConvergenceOutputConfiguration::Option::Performance));
+                             trailer_summary, performance);
 
             detail::handleExtraConvergenceOutput(report,
                                                  Parameters::Get<Parameters::OutputExtraConvergenceInfo>(),
