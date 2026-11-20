@@ -1384,6 +1384,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/utils/ParallelRegionsetVariableDescriptor.hpp
   opm/simulators/utils/ParallelRegionVariableValues.hpp
   opm/simulators/utils/ParallelSerialization.hpp
+  opm/simulators/utils/PrePostTimings.hpp
   opm/simulators/utils/readDeck.hpp
   opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.hpp
   opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.hpp
