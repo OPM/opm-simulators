@@ -22,6 +22,7 @@
 
 #include <opm/models/discretization/common/tpfalinearizer.hh>
 #include <opm/models/utils/parametersystem.hpp>
+#include <opm/simulators/flow/DisabledTracerModel.hpp>
 #include <opm/simulators/flow/Main.hpp>
 #include <opm/simulators/flow/FlowProblemBlackoil.hpp>
 
@@ -71,6 +72,13 @@ template<class TypeTag>
 struct Simulator<TypeTag, TTag::FlowExpProblemBlackOil>
 {
     using type = Opm::Simulator<TypeTag>;
+};
+
+// The tracer model needs the TpfaLinearizer
+template<class TypeTag>
+struct TracerModel<TypeTag, TTag::FlowExpProblemBlackOil>
+{
+    using type = Opm::DisabledTracerModel<TypeTag>;
 };
 
 } // namespace Opm::Properties
