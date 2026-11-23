@@ -126,6 +126,32 @@ public:
 #endif
     }
 
+    // Publish host mirrors once before a read-only output traversal.
+    // The callback must join all workers before returning.
+    template <class Func>
+    void withHostStateForOutput(unsigned timeIdx, Func&& func) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasPrimaryVariables(timeIdx)
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasIntensiveQuantities(timeIdx)) {
+                assert(!hostOutputTimeIdx_);
+                ensureHostPrimaryVariables(timeIdx);
+                ensureHostIntensiveQuantities(timeIdx);
+                struct Scope {
+                    std::optional<unsigned>& slot;
+                    ~Scope() { slot.reset(); }
+                } scope{hostOutputTimeIdx_};
+                hostOutputTimeIdx_ = timeIdx;
+                std::forward<Func>(func)();
+                return;
+            }
+        }
+#endif
+        std::forward<Func>(func)();
+    }
+
     void invalidateAndUpdateIntensiveQuantities(unsigned timeIdx) const
     {
         if (!this->enableIntensiveQuantityCache_) {
@@ -300,6 +326,33 @@ public:
         return useGpuIntensiveQuantitiesDispatcher_;
     }
 
+    void ensureHostPrimaryVariables(unsigned timeIdx) const
+    {
+        if (hostOutputTimeIdx_ == timeIdx) {
+            return;
+        }
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (!gpuIntensiveQuantitiesDispatcher_ || !gpuIntensiveQuantitiesDispatcher_->hasBridge()) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(gpuHostPrimaryVariablesMutex_);
+            auto& bridge = gpuIntensiveQuantitiesDispatcher_->bridge();
+            if (bridge.hasPrimaryVariables(timeIdx)) {
+                bridge.materializeHostPrimaryVariables(timeIdx, this->mutableSolution(timeIdx));
+            }
+        }
+    }
+
+    void markHostPrimaryVariablesModified(unsigned timeIdx) const
+    {
+        assert(!hostOutputTimeIdx_);
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()) {
+                gpuIntensiveQuantitiesDispatcher_->bridge().invalidateHostEditedPrimaryVariables(timeIdx);
+            }
+        }
+    }
+
     bool hasGpuPropertyAssemblyBridge() const
     {
         if constexpr (Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
@@ -442,6 +495,8 @@ protected:
             }
         }
     }
+    mutable std::mutex gpuHostPrimaryVariablesMutex_;
+    mutable std::optional<unsigned> hostOutputTimeIdx_;
 
     void runGpuIntensiveQuantitiesDispatcher_(const unsigned timeIdx) const
     {
