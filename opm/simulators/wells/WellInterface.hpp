@@ -444,6 +444,16 @@ public:
                                    const GroupStateHelperType& groupStateHelper,
                                    WellStateType& well_state) = 0;
 
+    /// Density the tubing tables' datum correction uses.
+    Scalar refDensity() const { return this->getRefDensity(); }
+
+    /// Refresh the inflow line (implicit_ipr_a/b) of an injector, for the network
+    /// solve. A stopped injector gets the line it would have if it was opened at
+    /// its current bhp. Zero where no line could be found.
+    void updateInjectorNetworkIPR(const Simulator& simulator,
+                                  const GroupStateHelperType& groupStateHelper,
+                                  WellStateType& well_state);
+
     static constexpr int numResDofs = Indices::numEq;
     static constexpr int numWellDofs = numResDofs + 1;  // NB will fail for for thermal for now
     using BMatrix = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numResDofs>>;
