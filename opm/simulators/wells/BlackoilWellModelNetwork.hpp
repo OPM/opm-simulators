@@ -29,8 +29,10 @@
 #include <opm/simulators/wells/BlackoilWellModelNetworkGeneric.hpp>
 
 #include <map>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 
 namespace Opm {
     class DeferredLogger;
@@ -70,6 +72,19 @@ protected:
     /// The wells of such group should have a common THP and total phase rate(s) obeying (if possible)
     /// the well group constraint set by GCONPROD
     bool computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger);
+
+    /// Refresh what the injection network solve needs of the local injectors:
+    /// their inflow lines and their tubing tables' datum corrections.
+    void refreshInjectorNetworkData(DeferredLogger& deferred_logger);
+
+    /// Solve the injection networks by Newton and the injectors with the result,
+    /// until the network solution no longer changes. Unset when the networks
+    /// can't be solved that way. Else whether the networks were out of balance to
+    /// begin with, and the last change of a node pressure.
+    std::optional<std::pair<bool, Scalar>>
+    updateInjectionNetworks(const double dt,
+                            const Scalar tolerance,
+                            DeferredLogger& deferred_logger);
 
     BlackoilWellModel<TypeTag>& well_model_;
 };

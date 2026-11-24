@@ -1123,6 +1123,12 @@ namespace Opm {
             this->well_container_generic_.push_back(w.get());
         }
 
+        if (param_.injection_network_solver_ != "fixedpoint" && param_.injection_network_solver_ != "newton") {
+            OPM_THROW(std::runtime_error,
+                      "Invalid value '" + param_.injection_network_solver_ + "' for "
+                      "--injection-network-solver; expected fixedpoint or newton");
+        }
+        this->network_.useNewtonForInjection(param_.injection_network_solver_ == "newton");
         this->network_.initialize(report_step);
 
         this->wbp_.registerOpenWellsForWBPCalculation();
@@ -2044,6 +2050,15 @@ namespace Opm {
             well->checkWellOperability(simulator_,
                                        this->wellState(),
                                        this->groupStateHelper());
+            if (this->network_.newtonForInjection() && well->isInjector()
+                && well->getDynamicThpLimit().has_value() && !well->isOperableAndSolvable()) {
+                // It can't inject at the pressure of its network node now. That
+                // pressure changes with the other wells' rates, so the well is left
+                // stopped, for the next network solves to open, and not shut.
+                local_deferredLogger.debug(fmt::format("Injector {} cannot operate at its network pressure; "
+                                                       "stopped, not shut.", wname));
+                continue;
+            }
             const bool under_zero_target =
                 well->wellUnderZeroGroupRateTarget(this->groupStateHelper());
             well->updateWellTestState(this->wellState().well(wname),

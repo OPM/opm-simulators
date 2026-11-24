@@ -36,6 +36,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace Opm {
     class Schedule;
@@ -97,6 +98,22 @@ namespace details {
     /// whether active or not.
     std::vector<NetworkDescriptor>
     networks(const Schedule& schedule, const int timeStepIdx);
+
+    /// Which network domains a network update covers.
+    enum class DomainScope { All, Production, Injection };
+
+    /// True if \p domain is covered by \p scope.
+    inline bool inScope(const DomainScope scope, const NetworkDomain domain)
+    {
+        switch (scope) {
+        case DomainScope::Production: return domain == NetworkDomain::Production;
+        case DomainScope::Injection:  return domain != NetworkDomain::Production;
+        default:                      return true;
+        }
+    }
+
+    /// Helper to check if any injection network is active at a given time step.
+    bool anyInjectionNetworkActive(const Schedule& schedule, const int timeStepIdx);
 
 } // namespace details
 
@@ -162,7 +179,30 @@ public:
 
     Scalar updatePressures(const int reportStepIdx,
                            const Scalar damping_factor,
-                           const Scalar update_upper_bound);
+                           const Scalar update_upper_bound,
+                           const details::DomainScope scope = details::DomainScope::All);
+
+    /// Solve the injection networks by Newton (NetworkSolve::InjectionSystem)
+    /// instead of by the fixed point in updatePressures().
+    void useNewtonForInjection(const bool on) { newton_injection_ = on; }
+    bool newtonForInjection() const { return newton_injection_; }
+
+    /// What solveInjectionNetworks() did.
+    struct InjectionSolve
+    {
+        /// False when some network could not be solved. The state is then as before.
+        bool solved{false};
+        /// Largest change of a node pressure.
+        Scalar pressure_change{0.0};
+        /// The solution holds some well by another control than it was on.
+        bool controls_changed{false};
+    };
+
+    /// Solve every active injection network with the wells' current inflow lines
+    /// (SingleWellState::implicit_ipr_a/b, which the caller has to refresh first)
+    /// and group targets. Node pressures, THP limits, control modes and group
+    /// targets of the wells are set to the solution; the wells' rates are not.
+    InjectionSolve solveInjectionNetworks(const int reportStepIdx);
 
     void assignNodeAndBranchValues(std::map<std::string, data::NodeData>& nodevalues,
                                    std::map<std::string, data::BranchData>& branchvalues,
@@ -233,6 +273,21 @@ protected:
 
     void updateActiveStateImpl(const Network::ExtNetwork& network);
 
+    /// The solution of one injection network, before it is put into use.
+    struct InjectionSolution;
+
+    /// Set up and solve one injection network. Unset when it can't be solved;
+    /// \p why then says why not. The same on all ranks.
+    std::optional<InjectionSolution>
+    solveInjectionNetwork(const details::NetworkDescriptor& network,
+                          const int reportStepIdx,
+                          std::string& why) const;
+
+    /// Put a solution into use: see solveInjectionNetworks().
+    void commitInjectionSolution(const details::NetworkDescriptor& network,
+                                 const InjectionSolution& solution,
+                                 InjectionSolve& outcome);
+
     static constexpr details::NetworkDomain productionNetworkDomain()
     {
         return details::NetworkDomain::Production;
@@ -285,6 +340,10 @@ protected:
     }
 
     bool active_{false};
+    bool newton_injection_{false};
+    /// The hydrostatic correction from the datum of a well's VFPINJ table, for
+    /// the wells on this rank. Refreshed together with their inflow lines.
+    std::map<std::string, Scalar> injector_vfp_dp_;
     BlackoilWellModelGeneric<Scalar,IndexTraits>& well_model_;
 
     // Network pressures for output and initialization

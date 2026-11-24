@@ -38,13 +38,16 @@
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 #include <opm/simulators/wells/TargetCalculator.hpp>
 #include <opm/simulators/wells/WellBhpThpCalculator.hpp>
+#include <opm/simulators/wells/WellHelpers.hpp>
 #include <opm/simulators/wells/WellSolveRecovery.hpp>
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace Opm {
 
@@ -152,74 +155,179 @@ update(const bool mandatory_network_balance,
             well_model_.param().network_pressure_update_damping_factor_;
         const Scalar network_max_pressure_update =
             well_model_.param().network_max_pressure_update_in_bars_ * unit::barsa;
+        const auto& balance = well_model_.schedule()[episodeIdx].network_balance();
+        constexpr Scalar relaxation_factor = 10.0;
+        const Scalar tolerance =
+            relax_network_tolerance ? relaxation_factor * balance.pressure_tolerance()
+                                    : balance.pressure_tolerance();
         bool more_network_sub_update = false;
-        for (int i = 0; i < max_number_of_sub_iterations; i++) {
-            const auto local_network_imbalance =
-                this->updatePressures(episodeIdx,
-                                      network_pressure_update_damping_factor,
-                                      network_max_pressure_update);
-            network_imbalance = comm.max(local_network_imbalance);
-            const auto& balance = well_model_.schedule()[episodeIdx].network_balance();
-            constexpr Scalar relaxation_factor = 10.0;
-            const Scalar tolerance =
-                relax_network_tolerance ? relaxation_factor * balance.pressure_tolerance()
-                                        : balance.pressure_tolerance();
-            more_network_sub_update = this->active() && network_imbalance > tolerance;
+        const auto fixed_point_update = [&](const details::DomainScope scope) {
+            for (int i = 0; i < max_number_of_sub_iterations; i++) {
+                const auto local_network_imbalance =
+                    this->updatePressures(episodeIdx,
+                                          network_pressure_update_damping_factor,
+                                          network_max_pressure_update,
+                                          scope);
+                network_imbalance = comm.max(local_network_imbalance);
+                more_network_sub_update = this->active() && network_imbalance > tolerance;
 #ifdef RESERVOIR_COUPLING_ENABLED
-            if (well_model_.isReservoirCouplingMaster()) {
-                // Tight reservoir-coupling: exchange node pressures and slave rates with the
-                // slaves per inner sub-iteration. Must run before the break below so the converged
-                // sub-iteration still feeds back the slaves' rates.
-                well_model_.rescoupHelper().maybeExchangeNetworkSubIterationWithSlaves();
-            }
+                if (well_model_.isReservoirCouplingMaster()) {
+                    // Tight reservoir-coupling: exchange node pressures and slave rates with the
+                    // slaves per inner sub-iteration. Must run before the break below so the converged
+                    // sub-iteration still feeds back the slaves' rates.
+                    well_model_.rescoupHelper().maybeExchangeNetworkSubIterationWithSlaves();
+                }
 #endif
-            if (!more_network_sub_update) {
-                break;
-            }
-
-            for (const auto& well : well_model_) {
-                if (!well->wellEcl().predictionMode()) {
-                     continue;
+                if (!more_network_sub_update) {
+                    break;
                 }
 
-                const auto domain = details::domainForWell(*well);
+                for (const auto& well : well_model_) {
+                    if (!well->wellEcl().predictionMode()) {
+                         continue;
+                    }
 
-                if (!domain.has_value()) {
-                    continue;
-                }
+                    const auto domain = details::domainForWell(*well);
 
-                const auto it = this->nodePressures(*domain).find(well->wellEcl().groupName());
-                if (it != this->nodePressures(*domain).end()) {
-                    well->prepareWellBeforeAssembling(well_model_.simulator(),
-                                                      dt,
-                                                      well_model_.groupStateHelper(),
-                                                      well_model_.wellState());
-                    // Option B: after re-solving at the current network THP, update
-                    // ws.well_potentials for injection wells.  The rate_less_than_potential
-                    // check in WellConstraints::activeInjectionConstraint compares current
-                    // injection rates against ws.well_potentials to decide whether switching
-                    // to THP mode would increase or decrease injection.  The potentials are
-                    // normally computed once per timestep at the static WCONINJE THP and are
-                    // stale during network iterations.  Refreshing them here (from the rate
-                    // the well just solved to under the current network THP) makes the check
-                    // accurate for subsequent outer iterations.
-                    if (well->isInjector()) {
-                        auto& ws = well_model_.wellState().well(well->indexOfWell());
-                        if (ws.injection_cmode == Well::InjectorCMode::THP) {
-                            const int np = well_model_.numPhases();
-                            for (int p = 0; p < np; ++p) {
-                                ws.well_potentials[p] =
-                                    std::max(Scalar{0.0}, ws.surface_rates[p]);
+                    if (!domain.has_value() || !details::inScope(scope, *domain)) {
+                        continue;
+                    }
+
+                    const auto it = this->nodePressures(*domain).find(well->wellEcl().groupName());
+                    if (it != this->nodePressures(*domain).end()) {
+                        well->prepareWellBeforeAssembling(well_model_.simulator(),
+                                                          dt,
+                                                          well_model_.groupStateHelper(),
+                                                          well_model_.wellState());
+                        // Option B: after re-solving at the current network THP, update
+                        // ws.well_potentials for injection wells.  The rate_less_than_potential
+                        // check in WellConstraints::activeInjectionConstraint compares current
+                        // injection rates against ws.well_potentials to decide whether switching
+                        // to THP mode would increase or decrease injection.  The potentials are
+                        // normally computed once per timestep at the static WCONINJE THP and are
+                        // stale during network iterations.  Refreshing them here (from the rate
+                        // the well just solved to under the current network THP) makes the check
+                        // accurate for subsequent outer iterations.
+                        if (well->isInjector()) {
+                            auto& ws = well_model_.wellState().well(well->indexOfWell());
+                            if (ws.injection_cmode == Well::InjectorCMode::THP) {
+                                const int np = well_model_.numPhases();
+                                for (int p = 0; p < np; ++p) {
+                                    ws.well_potentials[p] =
+                                        std::max(Scalar{0.0}, ws.surface_rates[p]);
+                                }
                             }
                         }
                     }
                 }
+                well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
             }
-            well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
+        };
+        const bool newton_injection = this->newtonForInjection()
+            && details::anyInjectionNetworkActive(well_model_.schedule(), episodeIdx);
+        fixed_point_update(newton_injection ? details::DomainScope::Production
+                                            : details::DomainScope::All);
+        if (newton_injection) {
+            // After production, which the groups' injection targets may follow.
+            const bool more_production_update = more_network_sub_update;
+            const auto production_imbalance = network_imbalance;
+            if (const auto injection = this->updateInjectionNetworks(dt, tolerance, deferred_logger)) {
+                more_network_sub_update = injection->first;
+                network_imbalance = injection->second;
+            } else {
+                fixed_point_update(details::DomainScope::Injection);
+            }
+            more_network_sub_update = more_network_sub_update || more_production_update;
+            network_imbalance = std::max(network_imbalance, production_imbalance);
         }
         more_network_update = more_network_sub_update || well_group_thp_updated;
     }
     return { more_network_update, network_imbalance };
+}
+
+template<typename TypeTag>
+void
+BlackoilWellModelNetwork<TypeTag>::
+refreshInjectorNetworkData(DeferredLogger& deferred_logger)
+{
+    OPM_TIMEFUNCTION();
+    const auto& comm = well_model_.simulator().vanguard().grid().comm();
+    this->injector_vfp_dp_.clear();
+    OPM_BEGIN_PARALLEL_TRY_CATCH();
+    for (const auto& well : well_model_) {
+        if (!well->isInjector() || !well->wellEcl().predictionMode()
+            || well_model_.wellState().well(well->indexOfWell()).status != WellStatus::OPEN) {
+            continue;
+        }
+        well->updateInjectorNetworkIPR(well_model_.simulator(),
+                                       well_model_.groupStateHelper(),
+                                       well_model_.wellState());
+        const int table = well->wellEcl().vfp_table_number();
+        if (table > 0) {
+            const Scalar datum = well_model_.getVFPProperties().getInj()->getTable(table).getDatumDepth();
+            this->injector_vfp_dp_[well->name()] =
+                wellhelpers::computeHydrostaticCorrection(well->refDepth(),
+                                                          datum,
+                                                          well->refDensity(),
+                                                          well->gravity());
+        }
+    }
+    OPM_END_PARALLEL_TRY_CATCH_LOG(deferred_logger,
+                                   "BlackoilWellModelNetwork::refreshInjectorNetworkData() failed: ",
+                                   well_model_.terminalOutput(), comm);
+}
+
+template<typename TypeTag>
+std::optional<std::pair<bool, typename BlackoilWellModelNetwork<TypeTag>::Scalar>>
+BlackoilWellModelNetwork<TypeTag>::
+updateInjectionNetworks(const double dt,
+                        const Scalar tolerance,
+                        DeferredLogger& deferred_logger)
+{
+    OPM_TIMEFUNCTION();
+    // Each round solves the networks with the wells' inflow lines, and then the
+    // wells with the networks' pressures and allocation. It is the change from one
+    // network solution to the next that tells whether the two agree. The pressures
+    // the branch tables give for the wells' rates do not: they move by tens of
+    // bars for a rate error well within the wells' own tolerance.
+    constexpr int max_rounds = 10;
+    const int episodeIdx = well_model_.simulator().episodeIndex();
+    bool out_of_balance = false;
+    bool had_same_pressures = false;
+    Scalar change = 0.0;
+    for (int round = 0; round < max_rounds; ++round) {
+        this->refreshInjectorNetworkData(deferred_logger);
+        const auto outcome = this->solveInjectionNetworks(episodeIdx);
+        if (!outcome.solved) {
+            return {};
+        }
+        change = outcome.pressure_change;
+        const bool same_pressures = change <= tolerance;
+        const bool settled = same_pressures && !outcome.controls_changed;
+        if (round == 0) {
+            out_of_balance = !settled;
+        }
+        if (settled) {
+            break;
+        }
+        if (same_pressures && had_same_pressures) {
+            // The wells' own solves keep leaving the controls the network gave them.
+            deferred_logger.debug("Network: the injectors' own solves do not keep the network's controls; "
+                                  "left at the network's.");
+            break;
+        }
+        had_same_pressures = same_pressures;
+        for (const auto& well : well_model_) {
+            if (well->isInjector() && well->wellEcl().predictionMode()) {
+                well->prepareWellBeforeAssembling(well_model_.simulator(),
+                                                  dt,
+                                                  well_model_.groupStateHelper(),
+                                                  well_model_.wellState());
+            }
+        }
+        well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
+    }
+    return std::pair{out_of_balance, change};
 }
 
 template <typename TypeTag>
