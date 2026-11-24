@@ -736,7 +736,8 @@ namespace Opm
         }
 
         // if the injecting well has WINJMULT setup, we update the mobility accordingly
-        if (this->well_ecl_.hasActiveInjMult()) {
+        if (this->well_ecl_.hasActiveInjMult() &&
+            this->perforationData()[perf].ecl_index != AUX_PERFORATION_ECL_INDEX) {
             const Scalar bhp = this->primary_variables_.value(Bhp);
             const Scalar perf_press = bhp +  this->connections_.pressure_diff(perf);
             const Scalar multiplier = this->getInjMult(perf, bhp, perf_press, deferred_logger);
