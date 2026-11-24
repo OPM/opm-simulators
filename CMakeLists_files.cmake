@@ -535,6 +535,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_LogOutputHelper.cpp
   tests/test_milu.cpp
   tests/test_multmatrixtransposed.cpp
+  tests/test_networkinjectionsystem.cpp
   tests/test_networkpressure.cpp
   tests/test_nonnc.cpp
   tests/test_norne_pvt.cpp
@@ -1413,6 +1414,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/wells/MultisegmentWellGeneric.hpp
   opm/simulators/wells/MultisegmentWellPrimaryVariables.hpp
   opm/simulators/wells/MultisegmentWellSegments.hpp
+  opm/simulators/wells/NetworkInjectionSystem.hpp
   opm/simulators/wells/NetworkSolve.hpp
   opm/simulators/wells/ParallelPAvgCalculator.hpp
   opm/simulators/wells/ParallelPAvgDynamicSourceData.hpp
