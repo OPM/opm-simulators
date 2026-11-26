@@ -2399,10 +2399,11 @@ protected:
         // solve its own copy of them.
         if (this->simulator().gridView().comm().size() > 1) {
             OPM_THROW(std::runtime_error,
-                      "Degrees of freedom outside the grid (auxiliary cells: numerical "
-                      "aquifers or embedded fractures) are not supported in parallel "
-                      "yet. Run on one process; for numerical aquifers "
-                      "--numerical-aquifer-mode=grid also avoids them.");
+                      "Auxiliary cells (embedded fracture cells, numerical aquifer cells) "
+                      "are not supported in parallel. Run on one process (no mpirun). "
+                      "Fractures in the default well-index (wi_upscaling) mode run in "
+                      "parallel; for numerical aquifers --numerical-aquifer-mode=grid "
+                      "avoids auxiliary cells.");
         }
 
         auto& ref = *module;
