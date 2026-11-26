@@ -23,6 +23,8 @@
 #ifndef OPM_BLACKOILWELLMODEL_GENERIC_HEADER_INCLUDED
 #define OPM_BLACKOILWELLMODEL_GENERIC_HEADER_INCLUDED
 
+#include <opm/common/ErrorMacros.hpp>
+
 #include <opm/output/data/GuideRateValue.hpp>
 
 #include <opm/input/eclipse/Schedule/Group/GuideRate.hpp>
@@ -53,10 +55,13 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include <fmt/format.h>
 
 
 namespace Opm {
@@ -331,6 +336,15 @@ public:
     void setAuxiliaryPerforations(const std::string& well,
                                   std::vector<PerforationData<Scalar>> perfs)
     {
+        // Called for every well on every rank, so the reduction is collective.
+        if (comm_.size() > 1 && comm_.max(static_cast<int>(!perfs.empty())) > 0) {
+            OPM_THROW(std::runtime_error,
+                      fmt::format("Well {}: perforations of auxiliary cells (embedded "
+                                  "fracture cells) are not supported in parallel, for "
+                                  "standard or multi-segment wells. Run on one process.",
+                                  well));
+        }
+
         auto& stored = this->auxiliary_perforations_[well];
         if (stored == perfs) {
             return; // nothing changed; do not force a structure rebuild

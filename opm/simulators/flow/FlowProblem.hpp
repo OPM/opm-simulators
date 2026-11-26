@@ -1989,9 +1989,9 @@ protected:
         // solve its own copy of them.
         if (this->simulator().gridView().comm().size() > 1) {
             OPM_THROW(std::runtime_error,
-                      "Degrees of freedom outside the grid (auxiliary cells, such as "
-                      "embedded fractures) are not supported in parallel yet. "
-                      "Run on one process.");
+                      "Auxiliary cells (embedded fracture cells) are not supported "
+                      "in parallel. Run on one process (no mpirun). Fractures in the "
+                      "default well-index (wi_upscaling) mode run in parallel.");
         }
 
         auto& ref = *module;
