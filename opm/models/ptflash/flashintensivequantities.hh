@@ -252,7 +252,7 @@ private:
                                 ParameterCache& paramCache,
                                 const FlashSettings& flashSettings)
     {
-        const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
+        fluidState_.setEosRegionIndex(problem.eosRegionIndex(globalIdx));
         const auto [flashTolerance, flashVerbosity, ptFlashMethod] = flashSettings;
         // Extract the overall component mole fractions; the last fraction is dependent.
         ComponentVector z(0.);
@@ -297,7 +297,7 @@ private:
         }
         else {
              for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                 const Evaluation Ktmp = fluidState_.wilsonK_(compIdx, eosRegionIdx);
+                 const Evaluation Ktmp = fluidState_.wilsonK_(compIdx);
                  fluidState_.setKvalue(compIdx, Ktmp);
              }
              const Evaluation& Ltmp = -1.0;
@@ -311,8 +311,7 @@ private:
             OpmLog::debug(fmt::format("Updating the intensive quantities for cell {}",
                                       globalIdx));
         }
-        FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, eosRegionIdx,
-                           flashVerbosity);
+        FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, flashVerbosity);
 
         if (flashVerbosity >= 5) {
             std::string phaseCompositions;
