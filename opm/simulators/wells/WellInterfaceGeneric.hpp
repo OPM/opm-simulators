@@ -132,6 +132,10 @@ public:
 
     bool wellIsStopped() const { return this->wellStatus_ == Well::Status::STOP; }
 
+    /// While set, updateWellControl and updateWellControlAndStatusLocalIteration keep the control.
+    void setControlFrozen(const bool frozen) { this->control_frozen_ = frozen; }
+    bool controlFrozen() const { return this->control_frozen_; }
+
     int currentStep() const { return this->current_step_; }
 
     int pvtRegionIdx() const { return pvtRegionIdx_; }
@@ -565,6 +569,7 @@ protected:
     std::vector<int> saturation_table_number_;
 
     Well::Status wellStatus_;
+    bool control_frozen_ = false;
 
     Scalar gravity_;
     Scalar wsolvent_;
