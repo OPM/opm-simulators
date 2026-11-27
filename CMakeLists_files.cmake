@@ -536,6 +536,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_keyword_validator.cpp
   tests/test_LgrBlockData.cpp
   tests/test_LgrTransIndex.cpp
+  tests/test_lgr_block_actnum.cpp
   tests/test_lgr_block_data.cpp
   tests/test_lgr_flat_leaf_trans.cpp
   tests/test_lgr_restart_section.cpp
