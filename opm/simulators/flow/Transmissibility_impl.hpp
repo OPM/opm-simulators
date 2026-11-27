@@ -697,6 +697,23 @@ update(bool global, const TransUpdateQuantities update_quantities,
                                                          oldTranHalf(outsideElem, outside.elemIdx, oldTranDir)};
                     applyNtg_(onesided[0], inside, ntg);
                     applyNtg_(onesided[1], outside, ntg);
+                    if (!oldTranNnc) {
+                        // When the face of the grid is the full side of both cells, the
+                        // geometric half transmissibilities agree with the ones above up to
+                        // round-off. Use the geometric ones then, so grids where OLDTRAN and
+                        // NEWTRAN are equal give the same numbers.
+                        auto geometric = computeHalf(computeHalfTrans_,
+                                                     permeability_[inside.elemIdx],
+                                                     permeability_[outside.elemIdx]);
+                        applyNtg_(geometric[0], inside, ntg);
+                        applyNtg_(geometric[1], outside, ntg);
+                        const auto sameValue = [](const Scalar a, const Scalar b) {
+                            return std::abs(a - b) <= Scalar{1e-6} * std::max(std::abs(a), std::abs(b));
+                        };
+                        if (sameValue(geometric[0], onesided[0]) && sameValue(geometric[1], onesided[1])) {
+                            onesided = geometric;
+                        }
+                    }
                     trans = harmonicMean(onesided[0], onesided[1]);
                     if (storeHalfTrans_) {
                         halfTransMap.insert_or_assign(details::directionalIsId(inside.elemIdx, outside.elemIdx),

@@ -245,7 +245,8 @@ BOOST_AUTO_TEST_CASE(OldTranPartialOverlap)
 
 BOOST_AUTO_TEST_CASE(OldTranFlat)
 {
-    // Flat cells give the same transmissibilities with OLDTRAN and NEWTRAN
+    // Flat cells give the same transmissibilities with OLDTRAN and NEWTRAN, also without
+    // round-off differences that would change the Newton path of a simulation
     Setup newtran(deckString("1000 1000 1000", "NEWTRAN\n"));
     Setup oldtran(deckString("1000 1000 1000", ""));
     BOOST_CHECK(!newtran.eclState.getInputGrid().useOldTran());
@@ -260,7 +261,7 @@ BOOST_AUTO_TEST_CASE(OldTranFlat)
                 BOOST_CHECK_EQUAL(oldtran.trans(cell1, cell2), 0.0);
             }
             else {
-                BOOST_CHECK_CLOSE(oldtran.trans(cell1, cell2), expected, 1e-9);
+                BOOST_CHECK_EQUAL(oldtran.trans(cell1, cell2), expected);
                 ++connections;
             }
         }
