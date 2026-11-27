@@ -59,6 +59,10 @@ struct EnableEclOutput { static constexpr auto value = true; };
 struct EnableOpmRstFile { static constexpr bool value = false; };
 struct ExternalPartition { static constexpr auto* value = ""; };
 struct FracturePartitionRadius { static constexpr double value = 0.0; };
+struct FracturePartitionHalfLength { static constexpr double value = 0.0; };
+struct FracturePartitionHalfHeight { static constexpr double value = 0.0; };
+struct FracturePartitionHalfWidth { static constexpr double value = 0.0; };
+struct FracturePartitionRegions { static constexpr auto* value = ""; };
 
 template<class Scalar>
 struct ImbalanceTol { static constexpr Scalar value = 1.1; };
@@ -331,6 +335,19 @@ public:
     {
         return this->fracturePartitionRadius_;
     }
+
+    struct FracturePartitionBand
+    {
+        double halfLength{0.0};
+        double halfHeight{0.0};
+        double halfWidth{0.0};
+        std::string regionsFile{};
+    };
+
+    const FracturePartitionBand& fracturePartitionBand() const
+    {
+        return this->fracturePartitionBand_;
+    }
 #endif // HAVE_MPI
 
     /*!
@@ -427,6 +444,7 @@ protected:
 
     std::string externalPartitionFile_{};
     double fracturePartitionRadius_{0.0};
+    FracturePartitionBand fracturePartitionBand_{};
 #endif // HAVE_MPI
 
     bool enableDistributedWells_;

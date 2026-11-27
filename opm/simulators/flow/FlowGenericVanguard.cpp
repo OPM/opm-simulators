@@ -184,6 +184,10 @@ FlowGenericVanguard::FlowGenericVanguard(SimulationModelParams&& params)
 
     externalPartitionFile_ = Parameters::Get<Parameters::ExternalPartition>();
     fracturePartitionRadius_ = Parameters::Get<Parameters::FracturePartitionRadius>();
+    fracturePartitionBand_.halfLength = Parameters::Get<Parameters::FracturePartitionHalfLength>();
+    fracturePartitionBand_.halfHeight = Parameters::Get<Parameters::FracturePartitionHalfHeight>();
+    fracturePartitionBand_.halfWidth = Parameters::Get<Parameters::FracturePartitionHalfWidth>();
+    fracturePartitionBand_.regionsFile = Parameters::Get<Parameters::FracturePartitionRegions>();
 #endif // HAVE_MPI
 
     enableDistributedWells_ = Parameters::Get<Parameters::AllowDistributedWells>();
@@ -578,6 +582,18 @@ void FlowGenericVanguard::registerParameters_()
         ("Keep all cells within this distance [m] (per axis) of each WSEED fracture "
          "seed cell on one rank, so fractures can grow without reaching another rank. "
          "0 disables.");
+    Parameters::Register<Parameters::FracturePartitionHalfLength>
+        ("Keep a band in each WSEED fracture plane on one rank: cells within this distance [m] "
+         "of the seed along strike. 0 disables.");
+    Parameters::Register<Parameters::FracturePartitionHalfHeight>
+        ("Height [m] above and below the seed of the fracture partition band; 0 = whole columns.");
+    Parameters::Register<Parameters::FracturePartitionHalfWidth>
+        ("Distance [m] across the fracture plane of the fracture partition band; 0 = the cells "
+         "the plane cuts.");
+    Parameters::Register<Parameters::FracturePartitionRegions>
+        ("File with one fracture partition region per seed: WELL I J K L- L+ H- H+ W [m], "
+         "along strike, dip and normal (H- = H+ = 0: whole columns). Overrides the band flags "
+         "for the seeds it lists.");
 
     Parameters::Hide<Parameters::ZoltanImbalanceTol<Scalar>>();
     Parameters::Hide<Parameters::ZoltanParams>();
