@@ -258,19 +258,26 @@ calculateGroupConstraint()
     }
     assert(this->parentGroupControlAvailable_(group));
     if (!this->hasGuideRate(group)) {
-        if (this->hasHigherLevelControlOrNoLimit(group)) {
-            // Parent control is available, but no guide rate is defined. This is illegal for a master group
-            // under higher level control or limit.
+        if (this->hasHigherLevelControlOrNoLimit(group)
+            && (this->hasIndividualControl_(group) || this->hasControllingGroupAbove_(group)))
+        {
+            // Parent control is available, but no guide rate is defined. This is illegal for a
+            // master group under higher level control or limit when
+            //   - a group above has a target or limit of this kind to share out, or
+            //   - the group is on its own production target while it has no limit of this kind:
+            //     GroupStateHelper::updateGroupTargetReductionRecursive_() then treats it as
+            //     sharing its parent's target, and needs its guide rate to do so.
             OPM_DEFLOG_THROW(
                 std::runtime_error,
                 fmt::format("No guide rate defined for master group {}", group.name()),
                 this->deferredLogger());
         }
-        // A master group with:
-        //   - individual (not FLD or NONE) control,
-        //   - parent control available,
-        //   - but no guide rate
-        // this could be considered an error, but we can also fall back to use its own target.
+        // A master group with parent control available, but no guide rate, and either
+        //   - individual (not FLD or NONE) control, and a target or limit of this kind of its
+        //     own: the group keeps it, or
+        //   - control FLD or NONE, and no group above it with a target or limit of this kind:
+        //     then there is nothing to share out, and the guide rate would not be used. This is
+        //     the case for a group with control NONE under a FIELD group with control NONE.
         return this->getGroupConstraintNoGuideRate(group);
     }
     const auto efficiency_factor = group.getGroupEfficiencyFactor();
@@ -486,6 +493,38 @@ calculateGroupConstraintRecursive_(const Group& group, const Scalar efficiency_f
     const auto& bottom_group = this->original_group_;
     TopToBottomCalculator top_bottom_calc{*this, top_group, bottom_group, efficiency_factor};
     return top_bottom_calc.calculateGroupConstraint();
+}
+
+// Whether calculateGroupConstraintRecursive_(), called for the parent of \p group, would find a
+// group with a target or limit of this kind, that is, a group whose target or limit is shared out
+// to \p group by guide rates. Walks up the tree in the same way.
+template<class Scalar, class IndexTraits>
+bool
+GroupConstraintCalculator<Scalar, IndexTraits>::
+GeneralCalculator::
+hasControllingGroupAbove_(const Group& group)
+{
+    const Group* current = &group;
+    while (this->parentGroupControlAvailable_(*current)) {
+        current = &this->parentGroup(*current);
+        if (!this->hasHigherLevelControlOrNoLimit(*current)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether \p group has an individual control (not FLD or NONE) for this kind of constraint.
+template<class Scalar, class IndexTraits>
+bool
+GroupConstraintCalculator<Scalar, IndexTraits>::
+GeneralCalculator::
+hasIndividualControl_(const Group& group)
+{
+    if (this->isInjectionConstraint()) {
+        return !this->groupState().has_field_or_none_control(group.name(), this->injectionPhase_());
+    }
+    return !this->groupState().has_field_or_none_control(group.name());
 }
 
 template<class Scalar, class IndexTraits>

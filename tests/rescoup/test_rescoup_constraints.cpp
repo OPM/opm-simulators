@@ -68,6 +68,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -115,6 +116,16 @@ const std::string ancestor_deck{"RC_MASTER_GROUP_EXCLUSION_ANCESTOR.DATA"};
 const std::string efficiency_deck{"RC_MASTER_GROUP_EXCLUSION_EFFICIENCY.DATA"};
 const std::string water_gas_deck{"RC_MASTER_GROUP_EXCLUSION_WATER_GAS.DATA"};
 const std::string zero_guide_rates_deck{"RC_MASTER_GROUP_EXCLUSION_ZERO_GUIDE_RATES.DATA"};
+const std::string no_guide_rate_no_target_deck{"RC_MASTER_GROUP_EXCLUSION_NO_GUIDE_RATE_NO_TARGET.DATA"};
+const std::string no_guide_rate_under_target_deck{"RC_MASTER_GROUP_EXCLUSION_NO_GUIDE_RATE_UNDER_TARGET.DATA"};
+const std::string no_guide_rate_own_target_deck{"RC_MASTER_GROUP_EXCLUSION_NO_GUIDE_RATE_OWN_TARGET.DATA"};
+
+//! Whether \p e is the error for a master group without a guide rate.  The message is
+//! checked as a substring, since OPM_DEFLOG_THROW puts the source location in front of it.
+bool isNoGuideRateErrorForM1(const std::runtime_error& e)
+{
+    return std::string{e.what()}.find("No guide rate defined for master group M1") != std::string::npos;
+}
 
 //! What the slave reports for one of its groups, in SM3/day
 struct SlaveGroupReport
@@ -1198,6 +1209,47 @@ BOOST_AUTO_TEST_CASE(ExcludedGroupsWithoutGuideRatesOrPotentials)
     checkRate(result.productionTarget("M1") + result.productionTarget("M2")
                   + result.productionTarget("M3") + result.productionTarget("M4"),
               1000.0);
+}
+
+//! \brief A master group without a guide rate, and no target or limit above it to share out
+//!
+//! RC_MASTER_GROUP_EXCLUSION_NO_GUIDE_RATE_NO_TARGET.DATA: FIELD and M1 have production
+//! control NONE, and M1 has no production guide rate, but is available for higher-level
+//! control.  M1's guide rate would not be used, so the master sends no production
+//! constraints for M1, and M2 gets its own ORAT limit.
+BOOST_AUTO_TEST_CASE(NoGuideRateAndNoTargetAbove)
+{
+    commonSetupForAllTests(no_guide_rate_no_target_deck);
+    BOOST_REQUIRE(!guideRate().has("M1"));
+    const auto result = calculateConstraints();
+    BOOST_CHECK_EQUAL(result.production.count("M1"), 0);
+    checkRate(result.productionTarget("M2"), 5000.0);
+}
+
+//! \brief A master group without a guide rate, under a target that must be shared out to it
+//!
+//! RC_MASTER_GROUP_EXCLUSION_NO_GUIDE_RATE_UNDER_TARGET.DATA: M1 has production control NONE
+//! and no production guide rate, under FIELD's ORAT target.  That is an input error.
+BOOST_AUTO_TEST_CASE(NoGuideRateUnderATargetAbove)
+{
+    commonSetupForAllTests(no_guide_rate_under_target_deck);
+    BOOST_REQUIRE(!guideRate().has("M1"));
+    BOOST_CHECK_EXCEPTION(calculateConstraints(), std::runtime_error, isNoGuideRateErrorForM1);
+}
+
+//! \brief A master group without a guide rate, on its own target, with no limits of its own
+//!   for the other rate types
+//!
+//! RC_MASTER_GROUP_EXCLUSION_NO_GUIDE_RATE_OWN_TARGET.DATA: M1 is on its own ORAT target of
+//! 5000, has no production guide rate, and FIELD has only an ORAT target.  M1 has no limits
+//! for the other rate types, so it is under higher-level control for them.  Without a guide
+//! rate, FIELD's target could not be shared out correctly to M1's siblings, so that is an
+//! input error, even though no group above M1 has a limit for those rate types.
+BOOST_AUTO_TEST_CASE(NoGuideRateOnOwnTarget)
+{
+    commonSetupForAllTests(no_guide_rate_own_target_deck);
+    BOOST_REQUIRE(!guideRate().has("M1"));
+    BOOST_CHECK_EXCEPTION(calculateConstraints(), std::runtime_error, isNoGuideRateErrorForM1);
 }
 
 //! \brief The lift gas rate of a well without a VFP table is in SI units
