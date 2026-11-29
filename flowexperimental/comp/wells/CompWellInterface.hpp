@@ -83,6 +83,11 @@ public:
                                                        SingleWellState& well_state) = 0;
     virtual bool getConvergence() const = 0;
 
+    // Stops or reopens the well when its status does not fit the converged
+    // state of a time step, and returns whether it did.
+    virtual bool updateWellStatusAtConvergence(const SummaryState& summary_state,
+                                               SingleWellState& well_state) const = 0;
+
     virtual void addWellContributions(SparseMatrixAdapter&) const = 0;
 
 protected:

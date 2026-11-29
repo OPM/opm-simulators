@@ -225,6 +225,10 @@ copyRuntimeStateFrom(const SingleCompWellState& other,
     connection_density_cells = other.connection_density_cells;
     connection_density_depths = other.connection_density_depths;
     connection_reference_depth = other.connection_reference_depth;
+    segment_pressures = other.segment_pressures;
+    segment_mole_fractions = other.segment_mole_fractions;
+    segment_water_fractions = other.segment_water_fractions;
+    segment_mass_rates = other.segment_mass_rates;
     // a well that keeps its control also stays stopped; with a new control,
     // it tries to flow again
     if (keep_control) {
