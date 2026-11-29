@@ -135,6 +135,24 @@ WGIR
 CPR
 'PROD' /
 /
+CGFR
+'PROD' /
+/
+SPR
+'PROD' /
+/
+SOFR
+'PROD' /
+/
+SGFR
+'PROD' /
+/
+SPRDH
+'PROD' /
+/
+SPRDF
+'PROD' /
+/
 
 SCHEDULE
 WELSPECS
@@ -368,6 +386,46 @@ BOOST_AUTO_TEST_CASE(WellContributionsInTheMatrixGiveTheSameResult)
             BOOST_TEST_CONTEXT(key << " at time step " << step) {
                 BOOST_CHECK_SMALL(actual[step] - expected[step],
                                   1.0e-4f * (1.0f + std::abs(expected[step])));
+            }
+        }
+    }
+}
+
+// The segment vectors of a producer: the top segment carries the well, the
+// bottom one the gas of the bottom layer alone, and the drops from each segment
+// to its outlet add up to the pressure difference between them.
+BOOST_AUTO_TEST_CASE(SegmentResults)
+{
+    const Opm::TemporaryDirectory dir("compgraphwell_segment_results");
+    const auto smry = Opm::runDeck<TypeTag>(dir.path(), "SEGMENTRESULTS",
+                                            deck + segments("HF-", 0.1) + bhp_control,
+                                            {use_graph_well});
+
+    const auto& bhp = smry.get("WBHP:PROD");
+    BOOST_REQUIRE_EQUAL(bhp.size(), 5u);
+    for (std::size_t step = 0; step < bhp.size(); ++step) {
+        BOOST_TEST_CONTEXT("time step " << step) {
+            const auto value = [&smry, step](const std::string& key) {
+                return smry.get(key)[step];
+            };
+            BOOST_CHECK_CLOSE(value("SPR:PROD:1"), bhp[step], 1.0e-4f);
+            BOOST_CHECK_CLOSE(value("SOFR:PROD:1"), value("WOPR:PROD"), 1.0e-3f);
+            BOOST_CHECK_CLOSE(value("SGFR:PROD:1"), value("WGPR:PROD"), 1.0e-3f);
+            // the bottom connection is at the node of the bottom segment
+            BOOST_CHECK_CLOSE(value("SPR:PROD:3"), value("CPR:PROD:1,1,3"), 1.0e-4f);
+            BOOST_CHECK_CLOSE(value("SGFR:PROD:3"), value("CGFR:PROD:1,1,3"), 0.5f);
+            BOOST_CHECK_SMALL(value("SOFR:PROD:3"), 1.0e-3f * value("WOPR:PROD"));
+            BOOST_CHECK_SMALL(value("SPRDH:PROD:1") + value("SPRDF:PROD:1"), 1.0e-6f);
+            for (const int seg : {2, 3}) {
+                BOOST_TEST_CONTEXT("segment " << seg) {
+                    const auto num = std::to_string(seg);
+                    const auto outlet = std::to_string(seg - 1);
+                    BOOST_CHECK_GT(value("SPRDH:PROD:" + num), 0.0f);
+                    BOOST_CHECK_GT(value("SPRDF:PROD:" + num), 0.0f);
+                    BOOST_CHECK_SMALL(value("SPR:PROD:" + num) - value("SPR:PROD:" + outlet)
+                                      - value("SPRDH:PROD:" + num)
+                                      - value("SPRDF:PROD:" + num), 1.0e-4f);
+                }
             }
         }
     }

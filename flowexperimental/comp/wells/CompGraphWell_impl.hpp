@@ -128,6 +128,13 @@ init()
     connection_pressure_diffs_.assign(this->number_of_connection_, 0.);
     seg_values_.assign(nseg, {});
     conn_values_.assign(topo_.numConnections(), 0.);
+    // each segment is the lower end of the one connection towards the wellhead
+    outlet_connections_.assign(nseg, -1);
+    for (int conn = 0; conn < topo_.numConnections(); ++conn) {
+        outlet_connections_[topo_.connection(conn).down] = conn;
+    }
+    hydrostatic_drops_.assign(topo_.numConnections(), 0.);
+    friction_drops_.assign(topo_.numConnections(), 0.);
 }
 
 // ---------------------------------------------------------------------------
@@ -779,17 +786,23 @@ assembleWellEq(const Simulator& simulator,
             addSegmentTerm(up, eq, down, up, conn, -flow);
         }
 
-        GEval drop = self(segVariable(down, SPres)) - other(segVariable(up, SPres))
-            - self(segment_fluids_[down].density) * gravity_ * connection.depth_diff;
+        const GEval hydrostatic
+            = self(segment_fluids_[down].density) * gravity_ * connection.depth_diff;
+        GEval drop = self(segVariable(down, SPres)) - other(segVariable(up, SPres)) - hydrostatic;
+        hydrostatic_drops_[conn] = hydrostatic.value();
+        friction_drops_[conn] = 0.;
         if (friction_ && connection.diameter > 0.) {
             const Scalar sign = from_down ? 1. : -1.;
-            drop -= sign * graphwellhelpers::frictionPressureLoss(connection.length,
-                                                                  connection.diameter,
-                                                                  connection.area,
-                                                                  connection.roughness,
-                                                                  lift(upwind.density),
-                                                                  rate,
-                                                                  lift(upwind.viscosity));
+            const GEval friction
+                = sign * graphwellhelpers::frictionPressureLoss(connection.length,
+                                                                connection.diameter,
+                                                                connection.area,
+                                                                connection.roughness,
+                                                                lift(upwind.density),
+                                                                rate,
+                                                                lift(upwind.viscosity));
+            drop -= friction;
+            friction_drops_[conn] = friction.value();
         }
         addConnectionTerm(conn, down, up, drop);
     }
@@ -1121,12 +1134,65 @@ updateConnectionQuantities(const Simulator& simulator,
         std::ranges::copy(rates, conn_data.surface_phase_rates.begin() + perf * num_phases);
         conn_data.pressure[perf] = perforationPressure(perf).value();
     }
-    if (!multi_segment_) {
+    if (multi_segment_) {
+        Scalar surface_water_density = 0.;
+        if constexpr (waterEnabled) {
+            surface_water_density = tables.getDensityTable()[this->pvt_region_idx_].water;
+        }
+        updateSegmentQuantities(surface_cond, surface_water_density, well_state);
+    } else {
         well_state.connection_densities = this->connection_densities_;
         well_state.connection_pressure_diffs = this->connection_pressure_diffs_;
         well_state.connection_density_cells = this->well_cells_;
         well_state.connection_density_depths = this->connection_depths_;
         well_state.connection_reference_depth = this->reference_depth_;
+    }
+}
+
+template <typename TypeTag>
+void
+CompGraphWell<TypeTag>::
+updateSegmentQuantities(const StandardCond& surface_cond,
+                        const Scalar surface_water_density,
+                        SingleWellState& well_state) const
+{
+    // The flow out of each segment towards the wellhead at surface
+    // conditions, negative for production as the well rates. The top segment
+    // passes on the stream of the well, and any other one the fluid of the
+    // segment it comes from.
+    const auto& segments = this->well_ecl_.getSegments();
+    const int nseg = topo_.numSegments();
+    const int surface = topo_.surfaceConnection();
+    well_state.segment_numbers.resize(nseg);
+    well_state.segment_surface_phase_rates.assign(nseg * num_phases, 0.);
+    well_state.segment_hydrostatic_drops.resize(nseg);
+    well_state.segment_friction_drops.resize(nseg);
+    for (int seg = 0; seg < nseg; ++seg) {
+        well_state.segment_numbers[seg] = segments[seg].segmentNumber();
+        const int conn = outlet_connections_[seg];
+        well_state.segment_hydrostatic_drops[seg] = hydrostatic_drops_[conn];
+        well_state.segment_friction_drops[seg] = friction_drops_[conn];
+        const auto rates = well_state.segment_surface_phase_rates.begin() + seg * num_phases;
+        if (conn == surface) {
+            std::ranges::copy(well_state.surface_phase_rates, rates);
+            continue;
+        }
+        const Scalar mass_rate = conn_values_[conn];
+        const auto& upwind = segment_fluids_[mass_rate >= 0. ? seg : topo_.connection(conn).up];
+        std::array<Scalar, num_comp> mass_rates{};
+        for (int i = 0; i < num_comp; ++i) {
+            mass_rates[i] = -mass_rate * upwind.mass_fractions[i].value();
+        }
+        auto phase_rates = surfacePhaseRates<FluidSystem>(mass_rates, surface_cond.pressure,
+                                                          surface_cond.temperature);
+        if constexpr (waterEnabled) {
+            phase_rates[FluidSystem::waterPhaseIdx]
+                = -mass_rate * upwind.mass_fractions[water_comp_idx].value()
+                / surface_water_density;
+        } else {
+            static_cast<void>(surface_water_density);
+        }
+        std::ranges::copy(phase_rates, rates);
     }
 }
 

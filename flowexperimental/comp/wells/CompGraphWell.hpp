@@ -182,6 +182,13 @@ private:
     std::optional<std::pair<std::vector<std::array<Scalar, num_seg_eq>>,
                             std::vector<Scalar>>> assembled_values_;
 
+    // the connection from each segment towards the wellhead
+    std::vector<int> outlet_connections_;
+    // hydrostatic and friction pressure drop over each connection between two
+    // segments in the last assembly
+    std::vector<Scalar> hydrostatic_drops_;
+    std::vector<Scalar> friction_drops_;
+
     std::vector<SegmentFluid> segment_fluids_;
     // mass of each component and of water in each segment at the start of
     // the time step
@@ -257,6 +264,9 @@ private:
     void updateWellStateFromPrimaryVariables(SingleWellState& well_state) const;
     void updateConnectionQuantities(const Simulator& simulator,
                                     SingleWellState& well_state) const;
+    void updateSegmentQuantities(const StandardCond& surface_cond,
+                                 Scalar surface_water_density,
+                                 SingleWellState& well_state) const;
     bool updateWellControl(const SummaryState& summary_state,
                            SingleWellState& well_state,
                            bool check_rate_limits,
