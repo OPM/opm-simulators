@@ -92,6 +92,7 @@ public:
 
     // -- assembly access ------------------------------------------------------
     DSS& Dss() { using namespace Dune::Indices; return D_[_0][_0]; }
+    const DSS& Dss() const { using namespace Dune::Indices; return D_[_0][_0]; }
     DSC& Dsc() { using namespace Dune::Indices; return D_[_0][_1]; }
     DCS& Dcs() { using namespace Dune::Indices; return D_[_1][_0]; }
     DCC& Dcc() { using namespace Dune::Indices; return D_[_1][_1]; }

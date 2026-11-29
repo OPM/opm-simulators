@@ -221,8 +221,8 @@ assembleWellEqWithoutIteration(const Simulator& simulator,
 
     // fluid properties from the GraphWell PVT port
     GFP fp(this->pvtRegionIdx());
-    const auto fsinfo = this->getFirstPerforationFluidStateInfo(simulator);
-    fp.update(gpv_, std::get<0>(fsinfo));
+    const auto fsinfo = this->getFirstPerfCellConditions(simulator);
+    fp.update(gpv_, fsinfo.temperature);
 
     std::vector<typename GAsm::PerforationInput> perfs;
     gatherPerforations(simulator, groupStateHelper, perfs);
@@ -336,7 +336,6 @@ updateWellStateRates(const GFP& fp,
     auto& perf_data = ws.perf_data;
     auto& perf_rates = perf_data.phase_rates;
     auto& perf_press = perf_data.pressure;
-    ws.phase_mixing_rates.fill(0.0);
 
     const Scalar rhow = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)
         ? FluidSystem::referenceDensity(FluidSystem::waterPhaseIdx, this->pvtRegionIdx()) : 0.0;
@@ -879,6 +878,7 @@ addWellPressureEquations(PressureMatrix& jacobian,
                          const BVector& weights,
                          const int pressureVarIndex,
                          const bool /*use_well_weights*/,
+                         const bool contract_d_diagonal,
                          const WellStateType& well_state) const
 {
     // CPRW well-pressure coupling: collapse the GraphWell to a single well-pressure unknown
@@ -937,6 +937,19 @@ addWellPressureEquations(PressureMatrix& jacobian,
                 jacobian[welldof_ind][cell] += matel;
                 diag_el -= matel;
             }
+        }
+        // Optionally take the diagonal from the segment mass rows of D, weighted
+        // and contracted against the segment pressures, as MultisegmentWell does.
+        if (contract_d_diagonal) {
+            const auto& Dss = graph_eqns_.Dss();
+            Scalar diag = 0.0;
+            for (std::size_t row = 0; row < Dss.N(); ++row) {
+                for (auto col = Dss[row].begin(), end = Dss[row].end(); col != end; ++col) {
+                    for (int i = 0; i < NP; ++i)
+                        diag += well_weight[i] * (*col)[i][seg_pressure_var];
+                }
+            }
+            diag_el = (diag == 0.0) ? Scalar{1.0} : diag;
         }
         jacobian[welldof_ind][welldof_ind] = diag_el;
     } else {
