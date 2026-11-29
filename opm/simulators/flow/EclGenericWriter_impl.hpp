@@ -58,6 +58,7 @@
 
 #if HAVE_MPI
 #include <opm/simulators/utils/MPISerializer.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 #endif
 
 #if HAVE_MPI
@@ -1135,8 +1136,11 @@ evalSummary(const int                                            reportStepNum,
             .lgr_block_values        = &lgrBlockData
         };
 
-        this->eclIO_->summary()
-            .eval(reportStepNum, curTime, values, summaryState);
+        {
+            PrePostTimings::Scope scope(PrePostTimings::SumEvalSummary);
+            this->eclIO_->summary()
+                .eval(reportStepNum, curTime, values, summaryState);
+        }
 
         // Off-by-one-fun: The reportStepNum argument corresponds to the
         // report step these results will be written to, whereas the
@@ -1144,6 +1148,7 @@ evalSummary(const int                                            reportStepNum,
         // step we are currently on.
         const auto udq_step = reportStepNum - 1;
 
+        PrePostTimings::Scope scope(PrePostTimings::SumEvalUDQ);
         this->schedule_[udq_step].udq()
             .eval(udq_step,
                   this->schedule_.wellMatcher(udq_step),
@@ -1158,6 +1163,7 @@ evalSummary(const int                                            reportStepNum,
 
 #if HAVE_MPI
     if (collectOnIORank_.isParallel()) {
+        PrePostTimings::Scope scope(PrePostTimings::SumEvalBcast);
         Parallel::MpiSerializer ser(grid_.comm());
         ser.append(summaryState);
     }

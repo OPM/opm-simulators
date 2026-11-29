@@ -47,10 +47,12 @@
 
 #include <opm/simulators/utils/ParallelCommunication.hpp>
 #include <opm/simulators/utils/ParallelSerialization.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 
 #include <chrono>
 #include <cstddef>
 #include <ctime>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -208,9 +210,13 @@ applyActions(const int reportStep,
         // timestep. This map is needed for the keyword WELPI. For a PyAction, we do not know which wells are
         // affected by the PyAction, thus we get the production indices for all wells.
         const std::vector<std::string> wellpi_wells = schedule_[reportStep].well_order().names();
+        std::optional<PrePostTimings::Scope> scope;
+        scope.emplace(PrePostTimings::ActWellPI);
         const auto wellpi = fetchWellPI<Scalar>(this->wellModel_, wellpi_wells, this->comm_);
+        scope.emplace(PrePostTimings::ActPython);
         auto sim_update_current = schedule_.runPyAction(reportStep, *pyaction, actionState_,
                                                 ecl_state_, summaryState_, wellpi);
+        scope.reset();
 
         if (const auto pyRes = this->actionState_.python_result(pyaction->name());
             !pyRes.has_value() || !*pyRes)
@@ -259,7 +265,10 @@ applyActions(const int reportStep,
     }
 
     bool commit_wellstate = false;
-    this->applySimulatorUpdate(reportStep, sim_update, transUp, commit_wellstate);
+    {
+        PrePostTimings::Scope scope(PrePostTimings::ActApply);
+        this->applySimulatorUpdate(reportStep, sim_update, transUp, commit_wellstate);
+    }
     // The well state has been stored in a previous object when the time
     // step has completed successfully, the action process might have
     // modified the well state, and to be certain that is not overwritten
