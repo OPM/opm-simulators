@@ -47,6 +47,7 @@
 #include <algorithm>
 #include <array>
 #include <exception>
+#include <fstream>
 #include <cmath>
 #include <functional>
 #include <map>
@@ -54,6 +55,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -453,61 +455,189 @@ public:
     }
 
 #if HAVE_MPI
-    /// Adds, per WSEED seed cell of the whole schedule, the cells whose centre lies
-    /// within the radius (per axis) of the seed's centre to the partition cell groups.
+    /// Expected extent of one fracture around its seed: along strike (t), dip (b) and normal (n).
+    /// heightMinus == heightPlus == 0 takes whole cell columns.
+    struct FractureRegionExtent
+    {
+        double strikeMinus{0.0}, strikePlus{0.0};
+        double heightMinus{0.0}, heightPlus{0.0};
+        double halfWidth{0.0};
+    };
+
+    /// Per-seed extents keyed by Cartesian seed cell, from lines `WELL I J K L- L+ H- H+ W`.
+    std::map<int, FractureRegionExtent> readFractureRegionsFile_(const std::string& file) const
+    {
+        std::map<int, FractureRegionExtent> extents;
+        if (file.empty()) {
+            return extents;
+        }
+        std::ifstream in(file);
+        if (!in) {
+            OPM_THROW(std::invalid_argument, "Cannot open --fracture-partition-regions file " + file);
+        }
+        const auto dims = this->grid_->logicalCartesianSize();
+        std::string line;
+        while (std::getline(in, line)) {
+            if (const auto hash = line.find('#'); hash != std::string::npos) {
+                line.erase(hash);
+            }
+            std::istringstream ls(line);
+            std::string well;
+            int i = 0, j = 0, k = 0;
+            FractureRegionExtent e;
+            if (!(ls >> well)) {
+                continue;
+            }
+            if (!(ls >> i >> j >> k >> e.strikeMinus >> e.strikePlus >> e.heightMinus
+                  >> e.heightPlus >> e.halfWidth)) {
+                OPM_THROW(std::invalid_argument, "Bad line in " + file + ": " + line);
+            }
+            extents[(i - 1) + dims[0] * ((j - 1) + dims[1] * (k - 1))] = e;
+        }
+        return extents;
+    }
+
+    /// Adds, per WSEED seed cell of the whole schedule, a partition cell group holding the
+    /// expected fracture region: a band in the seed's plane (corner spans along strike, dip
+    /// and normal meet the extent) and/or the cells within the radius (per axis) of the seed.
     bool applyFracturePartitionCellGroups_([[maybe_unused]] int halo)
     {
+        using Vec = Dune::FieldVector<double, 3>;
         const double radius = this->fracturePartitionRadius();
-        if (radius <= 0.0) {
+        const auto& band = this->fracturePartitionBand();
+        const auto fileExtents = readFractureRegionsFile_(band.regionsFile);
+        if (radius <= 0.0 && band.halfLength <= 0.0 && fileExtents.empty()) {
             return false;
         }
-        std::set<int> seeds;
+        std::map<int, Vec> seeds;
         const auto& sched = this->schedule();
         for (std::size_t step = 0; step < sched.size(); ++step) {
             const auto& wseed = sched[step].wseed;
             for (const auto& well : wseed.keys()) {
-                for (const auto cell : wseed(well).seedCells()) {
-                    seeds.insert(static_cast<int>(cell));
+                const auto& ws = wseed(well);
+                for (std::size_t s = 0; s < ws.seedCells().size(); ++s) {
+                    const auto& n = ws.getNormal(WellFractureSeeds::SeedIndex{s});
+                    seeds.try_emplace(static_cast<int>(ws.seedCells()[s]), Vec{n[0], n[1], n[2]});
                 }
             }
         }
         if (seeds.empty()) {
-            OpmLog::warning("--fracture-partition-radius is set but the deck has no WSEED.");
+            OpmLog::warning("A fracture partition region is set but the deck has no WSEED.");
             return false;
         }
         if (const auto& f = this->externalPartitionFile(); !f.empty() && f != "none") {
-            OPM_THROW(std::invalid_argument, "--fracture-partition-radius and "
+            OPM_THROW(std::invalid_argument, "--fracture-partition-* and "
                       "--external-partition cannot be combined.");
         }
 
         // Before distribution only the root rank holds cells; the other ranks add no groups.
         const auto& level0 = *this->grid_->currentData().front();
         const auto& globalCell = level0.globalCell();
-        std::vector<std::pair<int, Dune::FieldVector<double, 3>>> centres;
-        centres.reserve(globalCell.size());
+        const auto dims = this->grid_->logicalCartesianSize();
+        const int nxy = dims[0] * dims[1];
+        struct CellGeo { int cart; Vec centre; std::array<Vec, 8> corners; int numCorners; };
+        std::vector<CellGeo> cells;
+        cells.reserve(globalCell.size());
         for (const auto& element : Dune::elements(this->grid_->levelGridView(0))) {
-            centres.emplace_back(globalCell[element.index()], element.geometry().center());
+            const auto geo = element.geometry();
+            auto& c = cells.emplace_back();
+            c.cart = globalCell[element.index()];
+            c.centre = geo.center();
+            c.numCorners = std::min(geo.corners(), 8);
+            for (int k = 0; k < c.numCorners; ++k) {
+                c.corners[k] = geo.corner(k);
+            }
         }
+        const auto meets = [](const CellGeo& c, const Vec& p0, const Vec& dir, double lo, double hi) {
+            double cmin = 1e300, cmax = -1e300;
+            for (int k = 0; k < c.numCorners; ++k) {
+                Vec d = c.corners[k];
+                d -= p0;
+                cmin = std::min(cmin, dir * d);
+                cmax = std::max(cmax, dir * d);
+            }
+            return cmin <= hi && cmax >= lo;
+        };
+
         auto groups = this->grid_->partitionCellGroups();
         std::size_t maxGroup = 0;
-        for (const auto& [seedCell, seedCentre] : centres) {
-            if (seeds.count(seedCell) == 0) {
+        for (const auto& seed : cells) {
+            const auto it = seeds.find(seed.cart);
+            if (it == seeds.end()) {
                 continue;
             }
             auto& group = groups.emplace_back();
-            for (const auto& [cell, centre] : centres) {
-                auto d = centre;
-                d -= seedCentre;
-                if (d.infinity_norm() <= radius) {
-                    group.insert(cell);
+            const Vec& p0 = seed.centre;
+            if (radius > 0.0) {
+                for (const auto& c : cells) {
+                    Vec d = c.centre;
+                    d -= p0;
+                    if (d.infinity_norm() <= radius) {
+                        group.insert(c.cart);
+                    }
                 }
             }
+            FractureRegionExtent e{band.halfLength, band.halfLength, band.halfHeight,
+                                   band.halfHeight, band.halfWidth};
+            if (const auto f = fileExtents.find(seed.cart); f != fileExtents.end()) {
+                e = f->second;
+            }
+            else if (band.halfLength <= 0.0) {
+                e.strikeMinus = e.strikePlus = -1.0;
+            }
+            std::size_t bandCells = 0;
+            if (e.strikeMinus >= 0.0 && e.strikePlus >= 0.0) {
+                Vec n = it->second;
+                n /= n.two_norm();
+                Vec t{n[1], -n[0], 0.0}; // strike = n x e_z
+                const bool vertical = t.two_norm() > 1e-6;
+                if (vertical) {
+                    t /= t.two_norm();
+                }
+                const Vec b{n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2],
+                            n[0] * t[1] - n[1] * t[0]};
+                const bool wholeColumns = e.heightMinus <= 0.0 && e.heightPlus <= 0.0;
+                std::set<int> columns;
+                for (const auto& c : cells) {
+                    if (!meets(c, p0, n, -e.halfWidth, e.halfWidth)) {
+                        continue;
+                    }
+                    if (vertical) {
+                        if (!meets(c, p0, t, -e.strikeMinus, e.strikePlus)) {
+                            continue;
+                        }
+                    }
+                    else if (std::hypot(c.centre[0] - p0[0], c.centre[1] - p0[1])
+                             > std::max(e.strikeMinus, e.strikePlus)) {
+                        continue;
+                    }
+                    if (wholeColumns) {
+                        columns.insert(c.cart % nxy);
+                    }
+                    else if (!vertical || meets(c, p0, b, -e.heightMinus, e.heightPlus)) {
+                        group.insert(c.cart);
+                        ++bandCells;
+                    }
+                }
+                if (wholeColumns) {
+                    for (const auto& c : cells) {
+                        if (columns.count(c.cart % nxy) > 0) {
+                            group.insert(c.cart);
+                            ++bandCells;
+                        }
+                    }
+                }
+            }
+            const int i = seed.cart % dims[0], j = (seed.cart % nxy) / dims[0], k = seed.cart / nxy;
+            OpmLog::info(fmt::format("Fracture partition region at seed ({},{},{}): {} cells "
+                                     "({} in the plane band).", i + 1, j + 1, k + 1,
+                                     group.size(), bandCells));
             maxGroup = std::max(maxGroup, group.size());
         }
-        if (!centres.empty()) {
-            OpmLog::info(fmt::format("Keeping the cells within {} m of {} fracture seed cell(s) on one "
-                                     "rank each (largest region {} of {} cells).",
-                                     radius, seeds.size(), maxGroup, centres.size()));
+        if (!cells.empty()) {
+            OpmLog::info(fmt::format("Keeping the fracture region of {} seed cell(s) on one rank each "
+                                     "(largest region {} of {} cells).",
+                                     seeds.size(), maxGroup, cells.size()));
         }
         this->grid_->setPartitionCellGroups(std::move(groups),
                                             std::max(halo, this->grid_->partitionCellGroupHalo()));
@@ -536,15 +666,15 @@ public:
         }
         const auto& comm = this->grid_->comm();
         const auto largest = comm.max(maxRegion);
-        const auto total = comm.max(centres.size());
+        const auto total = comm.max(cells.size());
         const double share = this->imbalanceTol() * static_cast<double>(total) / comm.size();
         if (static_cast<double>(largest) > share) {
             OPM_THROW(std::invalid_argument,
-                      fmt::format("--fracture-partition-radius={} keeps {} of {} cells on one rank "
+                      fmt::format("The fracture partition regions keep {} of {} cells on one rank "
                                   "(seed boxes, LGR boxes and their overlap-layer halo, merged where "
                                   "they touch), more than a rank's share times the imbalance tolerance "
-                                  "({:.0f}). Use fewer ranks or a smaller radius.",
-                                  radius, largest, total, share));
+                                  "({:.0f}). Use fewer ranks or smaller regions.",
+                                  largest, total, share));
         }
         return true;
     }
