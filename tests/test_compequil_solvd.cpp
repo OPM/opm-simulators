@@ -396,6 +396,51 @@ AQUCON
     BOOST_CHECK_CLOSE(output.pressure[cell] - output.pcow[cell], 230.0, 1e-5);
 }
 
+BOOST_AUTO_TEST_CASE(SolvdWaterDensityUsesWaterPressureOnlyAtMaximumWaterSaturation)
+{
+    const auto output = run("SOLVD_PC", deck("RESTART=2 SOLVD", nonzeroPc));
+    if (Opm::FlowGenericVanguard::comm().rank() != 0) {
+        return;
+    }
+
+    const auto reports = printedReports(output.prt);
+    BOOST_REQUIRE_EQUAL(reports.size(), 2u);
+    for (const auto& report : reports) {
+        BOOST_REQUIRE_EQUAL(report.rows.size(), 50u);
+    }
+
+    // PVTW and DENSITY above. The report rounds pressure and density to
+    // three decimal places.
+    const auto checkDensity = [](const auto& row, const double pressure) {
+        const double x = 4.0e-5 * (pressure - 200.0);
+        const double density = 1000.0 * (1.0 + x + 0.5 * x * x) / 1.01;
+        BOOST_TEST_CONTEXT("Depth " << row[Depth]) {
+            BOOST_CHECK_SMALL(row[Denw] - density, 0.001);
+        }
+    };
+
+    // Both the constant curve and the transition zone use the oil column
+    // until water reaches its maximum, which can happen above the contact.
+    bool transition = false;
+    bool filledAboveContact = false;
+    for (std::size_t r = 0; r < reports.size(); ++r) {
+        const auto& rows = reports[r].rows;
+        BOOST_REQUIRE_EQUAL(rows.front()[Swat], connateWater[r]);
+        for (const auto& row : rows) {
+            const bool maxWater = row[Swat] == 1.0;
+            checkDensity(row, maxWater ? row[Pwat] : row[Poil]);
+            if (!maxWater && row[Swat] > connateWater[r]) {
+                transition = true;
+            }
+            if (maxWater && row[Depth] < waterOilContact[r]) {
+                filledAboveContact = true;
+            }
+        }
+    }
+    BOOST_CHECK(transition);
+    BOOST_CHECK(filledAboveContact);
+}
+
 // Without the SOLVD mnemonic there is no report.
 BOOST_AUTO_TEST_CASE(NoReportUnlessRequested)
 {
