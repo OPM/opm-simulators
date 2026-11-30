@@ -64,12 +64,19 @@ struct TestFluidSystem
         unsigned pvtRegionIdx_ = 0;
     };
 
-    // Water is 100 kg/m3 denser in each further PVT region.
+    // Water is 100 kg/m3 denser in each further PVT region. With a non-zero
+    // compressibility its density changes with its pressure about 10 MPa.
+    static inline double waterCompressibility = 0.0; // 1/Pa
+
     template<class FluidState, class Cache>
-    static auto density(const FluidState&, const Cache& cache, unsigned phase)
+    static auto density(const FluidState& fs, const Cache& cache, unsigned phase)
     {
-        return typename FluidState::ValueType{
-            phase == waterPhaseIdx ? 1000.0 + 100.0 * cache.pvtRegionIndex() : 1000.0};
+        using Value = typename FluidState::ValueType;
+        if (phase != waterPhaseIdx) {
+            return Value{1000.0};
+        }
+        return Value{1000.0 + 100.0 * cache.pvtRegionIndex()}
+            * (1.0 + waterCompressibility * (fs.pressure(waterPhaseIdx) - 1.0e7));
     }
 
     template<class FluidState, class Cache>
@@ -102,6 +109,20 @@ struct TestMaterialLaw
         for (unsigned phase = 0; phase < values.size(); ++phase) {
             values[phase] = fs.saturation(phase);
         }
+    }
+
+    // Pcow falls linearly from pcowAtNoWater at Sw = 0 to zero at Sw = 1, and
+    // the gas-oil capillary pressure is pcgo. Each phase pressure is the oil
+    // pressure plus its entry less the oil entry, as in the material laws.
+    static inline double pcowAtNoWater = 0.0;
+    static inline double pcgo = 0.0;
+
+    template<class Values, class FluidState>
+    static void capillaryPressures(Values& values, const Params&, const FluidState& fs)
+    {
+        values[0] = 0.0;
+        values[1] = pcgo;
+        values[2] = -pcowAtNoWater * (1.0 - fs.saturation(2));
     }
 };
 
@@ -332,4 +353,78 @@ BOOST_AUTO_TEST_CASE(WaterPropertiesTakeTheCellsPvtRegion)
     iq.update(context, 0, 0);
     BOOST_CHECK_EQUAL(iq.fluidState().density(2).value(), 1100.0);
     BOOST_CHECK_EQUAL(iq.fluidState().density(0).value(), 1000.0);
+}
+
+namespace {
+
+// Capillary pressures and a compressible water for one test.
+struct CapillaryPressureSetup
+{
+    CapillaryPressureSetup(const double pcowAtNoWater, const double pcgo)
+    {
+        TestMaterialLaw::pcowAtNoWater = pcowAtNoWater;
+        TestMaterialLaw::pcgo = pcgo;
+        TestFluidSystem<true>::waterCompressibility = 1.0e-9;
+    }
+
+    ~CapillaryPressureSetup()
+    {
+        TestMaterialLaw::pcowAtNoWater = 0.0;
+        TestMaterialLaw::pcgo = 0.0;
+        TestFluidSystem<true>::waterCompressibility = 0.0;
+    }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(WaterPressureIsTheHydrocarbonPressureLessPcow)
+{
+    // Pcow(0.5) = 1 bar, and a gas-oil capillary pressure of 1 bar.
+    const CapillaryPressureSetup setup(2.0e5, 1.0e5);
+    TestContext<true> context;
+    context.priVars.values[2] = 0.5;
+    IntensiveQuantities<true> iq;
+    FixedFlash::liquidFraction = 0.4;
+    iq.update(context, 0, 0);
+    const auto& fs = iq.fluidState();
+
+    // Oil and gas take the primary pressure the flash runs at.
+    for (unsigned phase = 0; phase < 2; ++phase) {
+        BOOST_CHECK_EQUAL(fs.pressure(phase).value(), 1.0e7);
+        BOOST_CHECK_EQUAL(fs.pressure(phase).derivative(0), 1.0);
+        BOOST_CHECK_EQUAL(fs.pressure(phase).derivative(2), 0.0);
+    }
+
+    // The water pressure is that less Pcow(Sw), which falls with the water.
+    BOOST_CHECK_CLOSE(fs.pressure(2).value(), 1.0e7 - 1.0e5, 1e-12);
+    BOOST_CHECK_EQUAL(fs.pressure(2).derivative(0), 1.0);
+    BOOST_CHECK_CLOSE(fs.pressure(2).derivative(2), 2.0e5, 1e-12);
+
+    // The water density is taken at the water pressure.
+    BOOST_CHECK_CLOSE(fs.density(2).value(), 1000.0 * (1.0 - 1.0e-4), 1e-12);
+    BOOST_CHECK_CLOSE(fs.density(2).derivative(2), 1000.0 * 1.0e-9 * 2.0e5, 1e-10);
+}
+
+BOOST_AUTO_TEST_CASE(PureWaterTakesThePrimaryPressure)
+{
+    // At Sw = 1 the curve has no capillary pressure left, apart from the
+    // hydrocarbon floor's share of the pore space.
+    const CapillaryPressureSetup setup(2.0e5, 0.0);
+    TestContext<true> context;
+    IntensiveQuantities<true> iq;
+    iq.update(context, 0, 0);
+    BOOST_CHECK_CLOSE(iq.fluidState().pressure(2).value(), 1.0e7, 1e-6);
+    BOOST_CHECK_CLOSE(iq.fluidState().density(2).value(), 1000.0, 1e-6);
+}
+
+BOOST_AUTO_TEST_CASE(WithoutWaterOilAndGasShareThePrimaryPressure)
+{
+    const CapillaryPressureSetup setup(2.0e5, 1.0e5);
+    TestContext<false> context;
+    IntensiveQuantities<false> iq;
+    FixedFlash::liquidFraction = 0.4;
+    iq.update(context, 0, 0);
+    for (unsigned phase = 0; phase < 2; ++phase) {
+        BOOST_CHECK_EQUAL(iq.fluidState().pressure(phase).value(), 1.0e7);
+    }
 }
