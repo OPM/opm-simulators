@@ -204,6 +204,7 @@ public:
         }
         this->updateNum("EOSNUM", eosnum_, eclState.getTableManager().getTabdims().getNumEosRes());
         this->initializeModelProperties_();
+        warnUnusedGasOilCapillaryPressure_();
 
         // write the static output files (EGRID, INIT)
         if (enableEclOutput_) {
@@ -562,10 +563,9 @@ protected:
 
         initialFluidStates_ = std::move(initialState.fluidStates());
         twoPhaseCheckRegions_ = std::move(initialState.twoPhaseCheckRegions());
-        // The current flash has one pressure for all phases. Adapt the
-        // independent equilibrium columns here, using the water column below
-        // the contact. Once phase-pressure differences are supported by the
-        // flash, the equilibrated phase pressures can be used directly.
+        // The primary variable is the pressure the flash runs at, and the model
+        // derives the water pressure from it and the water-oil capillary
+        // pressure, so all phases start from that pressure.
         for (std::size_t cell = 0; cell < initialFluidStates_.size(); ++cell) {
             for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
                 initialFluidStates_[cell].setPressure(phaseIdx,
@@ -617,6 +617,28 @@ protected:
                                      aquCell->J + 1,
                                      aquCell->K + 1,
                                      aquCell->aquifer_id));
+        }
+    }
+
+    // The flash gives oil and gas one pressure, so a gas-oil capillary
+    // pressure in the saturation functions is not used. Check every table
+    // value: a curve can be non-zero away from its end point.
+    void warnUnusedGasOilCapillaryPressure_() const
+    {
+        const auto& tables = this->simulator().vanguard().eclState().getTableManager();
+        const auto nonZero = [](const double pc) { return pc != 0.0; };
+        const auto nonZeroPcog = [nonZero](const auto& container) {
+            return std::ranges::any_of(container.tables(), [nonZero](const auto& table) {
+                return std::ranges::any_of(table.second->getColumn("PCOG"), nonZero);
+            });
+        };
+        const bool nonZeroLetPc = std::ranges::any_of(tables.getSgofletTable(),
+            [](const auto& record) { return record.pcir_pc != 0.0 || record.pct_pc != 0.0; });
+        if (nonZeroPcog(tables.getSgofTables()) || nonZeroPcog(tables.getSlgofTables()) ||
+            nonZeroPcog(tables.getSgfnTables()) || nonZeroLetPc) {
+            OpmLog::warning("The saturation functions give a non-zero gas-oil capillary "
+                            "pressure. Compositional runs do not use it: oil and gas share "
+                            "the pressure of the flash.");
         }
     }
 
