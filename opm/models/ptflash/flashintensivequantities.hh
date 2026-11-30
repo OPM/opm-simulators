@@ -282,7 +282,10 @@ private:
             fluidState_.setMoleFraction(compIdx, z[compIdx]);
         }
 
-        Evaluation p = priVars.makeEvaluation(pressure0Idx, timeIdx);
+        // The primary variable is the hydrocarbon pressure. The flash gives oil
+        // and gas this one pressure, so a gas-oil capillary pressure is not
+        // used; the water pressure is set once the saturations are known.
+        const Evaluation p = priVars.makeEvaluation(pressure0Idx, timeIdx);
         for (int phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
             fluidState_.setPressure(phaseIdx, p);
         }
@@ -370,6 +373,15 @@ private:
         if constexpr (waterEnabled) {
             Sw /= sumS;
             fluidState_.setSaturation(FluidSystem::waterPhaseIdx, Sw);
+
+            // The water pressure is the hydrocarbon pressure less the water-oil
+            // capillary pressure. The water density and viscosity below are
+            // taken at this pressure.
+            std::array<Evaluation, numPhases> pC{};
+            MaterialLaw::capillaryPressures(pC, materialParams, fluidState_);
+            fluidState_.setPressure(FluidSystem::waterPhaseIdx,
+                                    p + (pC[FluidSystem::waterPhaseIdx]
+                                         - pC[FluidSystem::oilPhaseIdx]));
         }
 
         // The compressibility factor comes from the unshifted EOS root, unlike

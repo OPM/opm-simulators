@@ -53,6 +53,7 @@
 #include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquifers.hpp>
 #include <opm/input/eclipse/Schedule/BCState.hpp>
 #include <opm/input/eclipse/Schedule/RPTConfig.hpp>
+#include <opm/input/eclipse/Units/Units.hpp>
 
 #include <dune/grid/common/rangegenerators.hh>
 
@@ -200,6 +201,7 @@ public:
         }
         this->updateNum("EOSNUM", eosnum_, eclState.getTableManager().getTabdims().getNumEosRes());
         this->initializeModelProperties_();
+        warnUnusedGasOilCapillaryPressure_();
 
         // write the static output files (EGRID, INIT)
         if (enableEclOutput_) {
@@ -539,10 +541,9 @@ protected:
 
         initialFluidStates_ = std::move(initialState.fluidStates());
         twoPhaseCheckRegions_ = std::move(initialState.twoPhaseCheckRegions());
-        // The current flash has one pressure for all phases. Adapt the
-        // independent equilibrium columns here, using the water column below
-        // the contact. Once phase-pressure differences are supported by the
-        // flash, the equilibrated phase pressures can be used directly.
+        // The primary variable is the pressure the flash runs at, and the model
+        // derives the water pressure from it and the water-oil capillary
+        // pressure, so all phases start from that pressure.
         for (std::size_t cell = 0; cell < initialFluidStates_.size(); ++cell) {
             for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
                 initialFluidStates_[cell].setPressure(phaseIdx,
@@ -594,6 +595,25 @@ protected:
                                      aquCell->J + 1,
                                      aquCell->K + 1,
                                      aquCell->aquifer_id));
+        }
+    }
+
+    // The flash gives oil and gas one pressure, so a gas-oil capillary
+    // pressure in the saturation functions is not used.
+    void warnUnusedGasOilCapillaryPressure_() const
+    {
+        const auto& materialLawManager = this->materialLawManager();
+        Scalar maxPcgo = 0;
+        for (std::size_t cell = 0; cell < this->model().numGridDof(); ++cell) {
+            maxPcgo = std::max(maxPcgo,
+                               materialLawManager.oilWaterScaledEpsInfoDrainage(cell).maxPcgo);
+        }
+        maxPcgo = this->simulator().vanguard().grid().comm().max(maxPcgo);
+        if (maxPcgo > 0) {
+            OpmLog::warning(fmt::format("The saturation functions give a gas-oil capillary "
+                                        "pressure of up to {:.4g} bar. Compositional runs do not "
+                                        "use it: oil and gas share the pressure of the flash.",
+                                        unit::convert::to(maxPcgo, unit::barsa)));
         }
     }
 
