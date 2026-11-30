@@ -1440,6 +1440,10 @@ private:
             for (auto& nbInfo : nbInfos) {
                 const unsigned globJ = nbInfo.neighbor;
                 nbInfo.res_nbinfo.trans = problem_().transmissibility(globI, globJ);
+                if constexpr (enableFullyImplicitThermal) {
+                    nbInfo.res_nbinfo.inAlpha = problem_().thermalHalfTransmissibility(globI, globJ);
+                    nbInfo.res_nbinfo.outAlpha = problem_().thermalHalfTransmissibility(globJ, globI);
+                }
             }
         }
     }
