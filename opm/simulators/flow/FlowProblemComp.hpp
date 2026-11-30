@@ -519,6 +519,11 @@ protected:
                     EQUIL::Comp::swatinitScaling<FluidSystem>(this->materialLawManager());
             }
         }
+        typename StateComputer::WaterOilCapillaryPressure waterOilPc;
+        if constexpr (Indices::waterEnabled) {
+            waterOilPc =
+                EQUIL::Comp::waterOilCapillaryPressure<FluidSystem>(this->materialLawManager());
+        }
 
         StateComputer initialState(
             eclState,
@@ -532,7 +537,8 @@ protected:
             connateWater,
             maxWater,
             swatinit,
-            std::move(scaleSwatinit));
+            std::move(scaleSwatinit),
+            std::move(waterOilPc));
 
         const auto& rptsol = vanguard.schedule().initialReportConfiguration();
         if (rptsol.has_value() && rptsol->contains("SOLVD") && (rptsol->at("SOLVD") > 0)) {
