@@ -32,12 +32,14 @@ namespace Opm::Amg
 /// Options for the numerical true-IMPES CPR weights, read from the
 /// preconditioner sub-tree of the linear solver configuration:
 ///
-///   "weight_scaling": "max_abs" (default) or "pore_volume"
+///   "weight_scaling":       "max_abs" (default) or "pore_volume"
+///   "partial_volume_limit": number (default 50), non-positive disables
 struct TrueImpesWeightsOptions
 {
     /// How the weights of each cell are scaled.
     enum class Scaling {
-        /// Largest weight of each cell has unit magnitude.
+        /// Largest weight of each cell has unit magnitude, except in cells
+        /// exceeding partial_volume_limit, which use PoreVolume.
         MaxAbs,
         /// The weighted storage of the mass conservation equations equals the
         /// porosity, i.e. the pressure equation is in reservoir volume units in
@@ -49,6 +51,13 @@ struct TrueImpesWeightsOptions
 
     Scaling scaling = Scaling::MaxAbs;
 
+    /// With max-abs scaling, use pore volume scaling in cells where the
+    /// largest partial volume of the stored fluid amounts (reservoir volume
+    /// per surface volume) exceeds this value.  Physical partial volumes are
+    /// of order one; a much larger one makes the max-abs scaled row much
+    /// weaker than its neighbours.  A non-positive value disables the check.
+    double partial_volume_limit = 50.0;
+
     static std::string toString(const Scaling scaling)
     {
         return scaling == Scaling::MaxAbs ? "max_abs" : "pore_volume";
@@ -58,6 +67,7 @@ struct TrueImpesWeightsOptions
     void put(PropertyTree& prm, const std::string& prefix) const
     {
         prm.put(prefix + "weight_scaling", toString(scaling));
+        prm.put(prefix + "partial_volume_limit", partial_volume_limit);
     }
 
     /// Read the options from a preconditioner sub-tree, using the defaults
@@ -77,6 +87,8 @@ struct TrueImpesWeightsOptions
                       "Unknown preconditioner.weight_scaling '" + scaling
                       + "'. Valid values are 'pore_volume' and 'max_abs'.");
         }
+        options.partial_volume_limit =
+            prm.get<double>("partial_volume_limit", options.partial_volume_limit);
         return options;
     }
 };
