@@ -177,6 +177,7 @@ struct BasicEquilFixture
     /// \param eosnum  Zero-based EOS region of each cell, empty for one region.
     /// \param swatinit, scaleSwatinit  Per-cell SWATINIT water and the
     ///        capillary pressure scaling that holds it.
+    /// \param waterOilPc  Water-oil capillary pressure of each cell.
     Computer compute(const std::vector<int>& eqlnum,
                      const std::vector<Scalar>& connateWater = {},
                      const std::vector<Scalar>& maxWater = {},
@@ -184,7 +185,8 @@ struct BasicEquilFixture
                      const std::vector<int>& eosnum = {},
                      const std::vector<Scalar>& swatinit = {},
                      typename Computer::SwatinitScaling scaleSwatinit = {},
-                     const int numSamplePoints = 100) const
+                     const int numSamplePoints = 100,
+                     typename Computer::WaterOilCapillaryPressure waterOilPc = {}) const
     {
         return Computer(eclState,
                         eosnum,
@@ -197,7 +199,8 @@ struct BasicEquilFixture
                         connateWater,
                         maxWater,
                         swatinit,
-                        std::move(scaleSwatinit));
+                        std::move(scaleSwatinit),
+                        std::move(waterOilPc));
     }
 
     Opm::Deck deck;
@@ -1889,8 +1892,8 @@ BOOST_AUTO_TEST_CASE(DatumBelowWaterOilContact)
 BOOST_AUTO_TEST_CASE(WaterOilCapillaryPressureIsPreserved)
 {
     // Retain both pressure columns even in the water zone. A separate reference
-    // pressure supplies the single-pressure flash until it supports capillarity.
-    // Exercise both directions of anchoring the columns at the contact.
+    // pressure gives the pressure the flash starts from. Exercise both
+    // directions of anchoring the columns at the contact.
     for (const Scalar datum : std::array{2010.0, 2062.5}) {
         BOOST_TEST_CONTEXT("Datum depth " << datum) {
             const WaterEquilFixture fix(waterDeckString(
@@ -2226,6 +2229,59 @@ BOOST_AUTO_TEST_CASE(SwatinitAtTheMaximumWaterIsReadOffTheCurve)
         }
     }
     BOOST_CHECK_GT(states[9].saturation(WaterFluidSystem::waterPhaseIdx), 0.5);
+}
+
+BOOST_AUTO_TEST_CASE(WaterFilledCellsStartTheFlashFromTheWaterColumn)
+{
+    // The model takes the water pressure as the flash pressure less the
+    // water-oil capillary pressure. Where the water fills its maximum
+    // saturation, the flash therefore starts from the water column plus the
+    // capillary pressure there, the 0.5 bar this curve keeps at full water
+    // saturation. Elsewhere it starts from the hydrocarbon column, and the
+    // fluid states keep both columns.
+    const Scalar pcAtFullWater = 0.5 * barsa;
+    const WaterEquilFixture fix(deckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                           "EQLDIMS\n/\n", "",
+                                           "ZMFVD\n 2000 0 0.7 0.3\n 2100 0 0.3 0.7 /\n",
+                                           "RTEMP\n100\n/\n",
+                                           "OIL\nGAS\nWATER\n",
+                                           "SWFN\n 0.1 0.0 2.0\n 0.5 0.2 1.0\n 1.0 1.0 0.5 /\n"
+                                           "SGFN\n 0.0 0.0 0.0\n 0.9 1.0 0.0 /\n"
+                                           "SOF3\n 0.0 0.0 0.0\n 0.9 1.0 1.0 /\n"));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+    const auto waterOilPc =
+        Opm::EQUIL::Comp::waterOilCapillaryPressure<WaterFluidSystem>(manager);
+    BOOST_CHECK_CLOSE(waterOilPc(0, 1.0), pcAtFullWater, 1e-10);
+    BOOST_CHECK_CLOSE(waterOilPc(0, 0.5), 1.0 * barsa, 1e-10);
+
+    const auto computer = fix.compute(std::vector<int>(20, 0),
+                                      std::vector<Scalar>(20, swatinitConnateSw),
+                                      std::vector<Scalar>(20, 1.0),
+                                      /*pvtnum=*/{},
+                                      /*eosnum=*/{},
+                                      /*swatinit=*/{},
+                                      /*scaleSwatinit=*/{},
+                                      /*numSamplePoints=*/100,
+                                      waterOilPc);
+    const auto& states = computer.fluidStates();
+    const auto& flashPressures = computer.referencePressures();
+    for (std::size_t c = 0; c < states.size(); ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            const auto& fs = states[c];
+            if (fix.depths[c] > 2050.0) {
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 1.0, 1e-10);
+                BOOST_CHECK_CLOSE(flashPressures[c],
+                                  fs.pressure(WaterFluidSystem::waterPhaseIdx) + pcAtFullWater,
+                                  1e-10);
+            }
+            else {
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx),
+                                  swatinitConnateSw, 1e-10);
+                BOOST_CHECK_EQUAL(flashPressures[c], fs.pressure(WaterFluidSystem::oilPhaseIdx));
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(PpcwmaxCapsTheScaledCapillaryPressure)
