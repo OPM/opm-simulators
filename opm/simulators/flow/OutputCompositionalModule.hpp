@@ -446,6 +446,27 @@ public:
                           oilWaterScaledEpsInfoDrainage(ectx.globalDofIdx).maxPcow;
                   }}
             },
+            Entry{ScalarEntry{&this->pcgw_,
+                  [](const ExtractContext& ectx)
+                  {
+                      return getValue(ectx.fs.pressure(gasPhaseIdx)) -
+                             getValue(ectx.fs.pressure(waterPhaseIdx));
+                  }}
+            },
+            Entry{ScalarEntry{&this->pcow_,
+                  [](const ExtractContext& ectx)
+                  {
+                      return getValue(ectx.fs.pressure(oilPhaseIdx)) -
+                             getValue(ectx.fs.pressure(waterPhaseIdx));
+                  }}
+            },
+            Entry{ScalarEntry{&this->pcog_,
+                  [](const ExtractContext& ectx)
+                  {
+                      return getValue(ectx.fs.pressure(gasPhaseIdx)) -
+                             getValue(ectx.fs.pressure(oilPhaseIdx));
+                  }}
+            },
         };
 
         this->extractors_ = Extractor::removeInactive(extractors);
