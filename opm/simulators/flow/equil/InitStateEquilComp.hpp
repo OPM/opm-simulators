@@ -1779,8 +1779,9 @@ void reportTwoPhaseCells(const std::vector<int>& checkRegions,
 /// The SWATINIT scaling of \p materialLawManager for InitialStateComputer.
 /// Where EclMaterialLawManager::applySwatinit() cannot scale the curve to hold
 /// the SWATINIT water (at or below the free water level, where the curve has no
-/// capillary pressure at that water, or where PPCWMAX limits the scaling), the
-/// water is read off the resulting curve, as in the black-oil equilibration.
+/// capillary pressure at that water, or where PPCWMAX caps the scaling without
+/// raising the connate water), the water is read off the resulting curve, as in
+/// the black-oil equilibration.
 template <class FluidSystem, class MaterialLawManager>
 typename InitialStateComputer<FluidSystem>::SwatinitScaling
 swatinitScaling(MaterialLawManager& materialLawManager)
