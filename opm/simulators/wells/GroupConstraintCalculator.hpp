@@ -188,6 +188,8 @@ public:
         );
         std::optional<ConstraintInfo> calculateGroupConstraintRecursive_(
             const Group& group, const Scalar efficiency_factor);
+        bool hasControllingGroupAbove_(const Group& group);
+        bool hasIndividualControl_(const Group& group);
         const Group& parentGroup(const Group& group) const {
             return this->schedule().getGroup(group.parent(), this->reportStepIdx());
         }
