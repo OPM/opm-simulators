@@ -446,7 +446,14 @@ public:
         Scalar swu{1};
         /// Zero-based PVT region whose water column is reported.
         unsigned pvtRegion{};
+        /// The water at each report depth, read off the capillary pressure
+        /// curve of the representative cell by reportWater(). Empty for a
+        /// sharp contact at the end-points.
+        std::vector<Scalar> swat{};
     };
+
+    /// Depths per region in the composition versus depth report.
+    static constexpr int numReportDepths{50};
 
     /// One depth of the composition versus depth report.
     using ReportRow = CompositionVersusDepthRow<Scalar, FluidSystem::numComponents>;
@@ -457,10 +464,11 @@ public:
     /// bottom of the region the pressure and density of the oil, water and
     /// gas columns, the nominal saturations ahead of the flash, the bubble
     /// point of the liquid and the saturation pressure COMPVD states, and the
-    /// oil, gas and total compositions. The water saturations are those of a
-    /// sharp contact, the end-points of the cell that represents the region;
-    /// cells start from their own end-points, and from their SWATINIT water or
-    /// capillary pressure curve.
+    /// oil, gas and total compositions. The water saturations are those of the
+    /// cell that represents the region: read off its capillary pressure curve
+    /// where ReportRegion::swat gives them, and a sharp contact at its
+    /// end-points otherwise. Cells start from their own end-points, SWATINIT
+    /// water and curve.
     ///
     /// Each column is integrated anew over the reported depths from the depth
     /// and pressure the equilibration anchored it at, which leaves the initial
@@ -478,7 +486,8 @@ public:
     /// the datum lies in an oil zone under a gas cap.
     ///
     /// \param[in] regions Depth range, water end-points and PVT region of each
-    ///                    equilibration region.
+    ///                    equilibration region, and the water read off the
+    ///                    curve of its representative cell.
     ///
     /// \return The rows of each equilibration region, none for a region
     ///         without cells.
@@ -493,6 +502,35 @@ public:
             }
         }
         return rows;
+    }
+
+    /// The water at the depths of the composition versus depth report of
+    /// region \p regionIdx, for ReportRegion::swat. It is read off the water-oil
+    /// capillary pressure curve of \p cell, the cell that represents the region,
+    /// at the hydrocarbon pressure less the water pressure of the report's
+    /// columns. Every process integrates those columns alike, so the process
+    /// that holds \p cell can give the water to the one that prints the report.
+    ///
+    /// \return One saturation per report depth, or none without a water column
+    ///         or where the curve is constant, which gives a sharp contact.
+    std::vector<Scalar> reportWater(const std::size_t regionIdx,
+                                    const ReportRegion& where,
+                                    const std::size_t cell) const
+    {
+        const auto& reg = regions_.at(regionIdx);
+        // A constant curve gives no water off it.
+        if (!reg.oilPressure.has_value() || reg.waterPressure.empty()
+            || !waterOffCurve(cell, Scalar{0}).has_value())
+        {
+            return {};
+        }
+        std::vector<Scalar> water;
+        water.reserve(numReportDepths);
+        for (const auto& row : reportRows(reg, where)) {
+            const Scalar hydrocarbon = isInGasZone(reg, row.depth) ? row.pgas : row.poil;
+            water.push_back(*waterOffCurve(cell, hydrocarbon - row.pwat));
+        }
+        return water;
     }
 
 private:
@@ -1586,9 +1624,6 @@ private:
         return press;
     }
 
-    /// Depths per region in the composition versus depth report.
-    static constexpr int numReportDepths{50};
-
     /// The bubble point and incipient vapour of \p liquid at the temperature
     /// of \p depth, or no value when the calculation does not converge.
     std::optional<std::pair<Scalar, CompVec>> bubblePoint(const Region& reg,
@@ -1702,10 +1737,12 @@ private:
                 }
             }
 
-            // The nominal saturations that assignCell() gives a cell at this
-            // depth at a sharp contact.
+            // The nominal saturations of the representative cell, read off its
+            // curve or at a sharp contact.
             if (waterActive) {
-                row.swat = (depth > reg.zwoc) ? where.swu : where.swl;
+                row.swat = !where.swat.empty() ? where.swat[i]
+                         : (depth > reg.zwoc) ? where.swu
+                                              : where.swl;
             }
             const auto hydrocarbonPhase = inGasZone ? FluidSystem::gasPhaseIdx
                                                     : reg.nominalPhaseIdx;

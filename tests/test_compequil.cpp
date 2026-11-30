@@ -2784,6 +2784,67 @@ BOOST_AUTO_TEST_CASE(SolvdReportOfWaterZone)
                       compressibility(25, 49, &ReportRow::pwat), 0.1);
 }
 
+BOOST_AUTO_TEST_CASE(SolvdReportReadsTheWaterOffTheRepresentativeCurve)
+{
+    // With a capillary pressure curve the report reads the water of each row
+    // off the curve of the cell that represents the region, at the oil
+    // pressure less the water pressure, as the cells take theirs. A constant
+    // curve leaves the report a sharp contact.
+    using ReportRegion = WaterEquilFixture::Computer::ReportRegion;
+    const unsigned representative = 19;
+    const auto reportOf = [](const bool capillaryPressure) {
+        const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                       /*swatinit=*/"", capillaryPressure));
+        auto manager = std::make_unique<MaterialLawManager>();
+        initMaterialLaw(*manager, fix.eclState, fix.depths.size());
+        const auto computer =
+            fix.compute(std::vector<int>(20, 0),
+                        std::vector<Scalar>(20, swatinitConnateSw),
+                        std::vector<Scalar>(20, 1.0),
+                        /*pvtnum=*/{},
+                        /*eosnum=*/{},
+                        /*swatinit=*/{},
+                        /*scaleSwatinit=*/{},
+                        /*numSamplePoints=*/100,
+                        Opm::EQUIL::Comp::waterOilCapillaryPressure<WaterFluidSystem>(*manager));
+        ReportRegion region{2000.0, 2100.0, swatinitConnateSw, 1.0, 0};
+        region.swat = computer.reportWater(0, region, representative);
+        auto rows = computer.compositionVersusDepth({region}).front();
+        return std::tuple{std::move(manager), std::move(region), std::move(rows)};
+    };
+
+    const auto [manager, region, rows] = reportOf(/*capillaryPressure=*/true);
+    BOOST_REQUIRE_EQUAL(region.swat.size(), numReportDepths);
+    int numInTransition = 0;
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_TEST_CONTEXT("Row " << i) {
+            const auto& row = rows[i];
+            BOOST_CHECK_EQUAL(row.swat, region.swat[i]);
+            BOOST_CHECK_SMALL(row.swat + row.soil + row.sgas - 1.0, 1.0e-12);
+            const Scalar pcow = row.poil - row.pwat;
+            if (reportDepth(i) > 2050.0) {
+                BOOST_CHECK_EQUAL(row.swat, 1.0);
+            }
+            else if (row.swat > swatinitConnateSw) {
+                ++numInTransition;
+                BOOST_CHECK_CLOSE(waterOilPc(*manager, representative, row.swat), pcow, 1e-6);
+            }
+            else {
+                BOOST_CHECK_GE(pcow, waterOilPc(*manager, representative, swatinitConnateSw));
+            }
+        }
+    }
+    BOOST_CHECK_GT(numInTransition, 0);
+
+    const auto [constantManager, constantRegion, constantRows] =
+        reportOf(/*capillaryPressure=*/false);
+    BOOST_CHECK(constantRegion.swat.empty());
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_CHECK_EQUAL(constantRows[i].swat,
+                          (reportDepth(i) > 2050.0) ? 1.0 : swatinitConnateSw);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(SolvdReportGivesTheWaterZoneCompositionUnderAGasCap)
 {
     // A gas cap above 2020 m and water below 2050 m: only a datum in the oil

@@ -1054,10 +1054,8 @@ private:
         comm.max(swl.data(), count);
         comm.max(swu.data(), count);
 
-        if (comm.rank() != 0) {
-            return;
-        }
-        using ReportRegion = typename EQUIL::Comp::InitialStateComputer<FluidSystem>::ReportRegion;
+        using StateComputer = EQUIL::Comp::InitialStateComputer<FluidSystem>;
+        using ReportRegion = typename StateComputer::ReportRegion;
         std::vector<ReportRegion> regions(numRegions);
         for (std::size_t r = 0; r < numRegions; ++r) {
             // A region without cells is left out of the report.
@@ -1068,6 +1066,33 @@ private:
                                       waterActive ? swl[r] : Scalar{0},
                                       waterActive ? swu[r] : Scalar{1},
                                       static_cast<unsigned>(pvtRegion[r])};
+        }
+
+        // The process that holds a region's representative cell reads the
+        // water at the report depths off that cell's capillary pressure curve.
+        // The lowest value marks a region without one.
+        constexpr auto numDepths = static_cast<std::size_t>(StateComputer::numReportDepths);
+        std::vector<Scalar> water(numRegions * numDepths, std::numeric_limits<Scalar>::lowest());
+        if (waterActive) {
+            for (const auto& element : elements(vanguard.gridView())) {
+                const auto cell = this->elementMapper().index(element);
+                const auto r = static_cast<std::size_t>(eqlnum[cell]);
+                if (representativeRank(vanguard.cartesianIndex(cell)) == lastCell[r]) {
+                    std::ranges::copy(initialState.reportWater(r, regions[r], cell),
+                                      water.begin() + r * numDepths);
+                }
+            }
+        }
+        comm.max(water.data(), static_cast<int>(water.size()));
+
+        if (comm.rank() != 0) {
+            return;
+        }
+        for (std::size_t r = 0; r < numRegions; ++r) {
+            const auto first = water.begin() + r * numDepths;
+            if (*first > std::numeric_limits<Scalar>::lowest()) {
+                regions[r].swat.assign(first, first + numDepths);
+            }
         }
         std::array<std::string_view, FluidSystem::numComponents> componentNames{};
         for (unsigned c = 0; c < componentNames.size(); ++c) {
