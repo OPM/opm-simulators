@@ -1229,9 +1229,9 @@ private:
     /// capillary pressure curve of the cell to hold its SWATINIT water there.
     /// Where the curve cannot be scaled to hold it (at or below the free water
     /// level, where the curve has no capillary pressure at that water, or where
-    /// PPCWMAX limits the scaling), the water is read off the resulting curve,
-    /// as in the black-oil equilibration. The cell keeps \p endPoint without
-    /// SWATINIT.
+    /// PPCWMAX caps the scaling without raising the connate water), the water
+    /// is read off the resulting curve, as in the black-oil equilibration. The
+    /// cell keeps \p endPoint without SWATINIT.
     template <class MaterialLawManager>
     Scalar swatinitWater([[maybe_unused]] MaterialLawManager* materialLawManager,
                          [[maybe_unused]] const std::size_t cell,
