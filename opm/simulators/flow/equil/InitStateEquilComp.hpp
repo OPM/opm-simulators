@@ -33,6 +33,7 @@
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
+#include <opm/common/utility/numeric/RootFinders.hpp>
 
 #include <opm/material/common/Tabulated1DFunction.hpp>
 #include <opm/material/constraintsolvers/SaturationPressure.hpp>
@@ -239,12 +240,14 @@ private:
  * Each equilibration region is integrated with one equation of state, so its
  * cells must belong to a single reservoir EOS region.
  *
- * Above the water-oil contact a cell keeps its connate water, unless SWATINIT
- * gives the water instead. As in the black-oil equilibration, the water-oil
- * capillary pressure curve of such a cell is then scaled so that it holds that
- * water at the pressure difference between the hydrocarbon and the water.
- * Where the curve cannot be scaled to hold it, the cell takes the water at
- * which the resulting curve reaches that difference.
+ * As in the black-oil equilibration, a cell reads its water off its water-oil
+ * capillary pressure curve at the pressure difference between the hydrocarbon
+ * and the water, between its connate and maximum water. A constant curve gives
+ * a sharp contact instead: the maximum water below the water-oil contact and
+ * the connate water above it. Where SWATINIT gives the water, the curve of the
+ * cell is scaled so that it holds that water at the pressure difference. Where
+ * the curve cannot be scaled to hold it, the cell takes the water at which the
+ * resulting curve reaches that difference.
  */
 template <class FluidSystem>
 class InitialStateComputer
@@ -284,7 +287,8 @@ public:
     /// \param[in] scaleSwatinit   Capillary pressure scaling that holds the
     ///                            SWATINIT water, required with \p swatinit.
     /// \param[in] waterOilPc      Water-oil capillary pressure of each cell,
-    ///                            taken as zero when empty.
+    ///                            taken as zero when empty. Without SWATINIT
+    ///                            the cells read their water off it.
     InitialStateComputer(const EclipseState& inputState,
                          const std::vector<int>& eosnum,
                          const std::vector<Scalar>& cellCenterDepth,
@@ -453,9 +457,10 @@ public:
     /// bottom of the region the pressure and density of the oil, water and
     /// gas columns, the nominal saturations ahead of the flash, the bubble
     /// point of the liquid and the saturation pressure COMPVD states, and the
-    /// oil, gas and total compositions. The water saturations are the
-    /// end-points of the cell that represents the region; cells with other
-    /// end-points start from their own.
+    /// oil, gas and total compositions. The water saturations are those of a
+    /// sharp contact, the end-points of the cell that represents the region;
+    /// cells start from their own end-points, and from their SWATINIT water or
+    /// capillary pressure curve.
     ///
     /// Each column is integrated anew over the reported depths from the depth
     /// and pressure the equilibration anchored it at, which leaves the initial
@@ -1239,14 +1244,16 @@ private:
     }
 
     /// The water of \p cell at \p pcow, the hydrocarbon pressure less the water
-    /// pressure, given its SWATINIT water; see SwatinitScaling. The cell keeps
-    /// \p endPoint without SWATINIT.
-    Scalar swatinitWater(const std::size_t cell,
-                         const Scalar pcow,
-                         const Scalar endPoint) const
+    /// pressure. With SWATINIT the cell holds its SWATINIT water; see
+    /// SwatinitScaling. Without it, the cell reads its water off its water-oil
+    /// capillary pressure curve, and keeps \p contactWater, its water at a
+    /// sharp contact, where that curve is constant.
+    Scalar initialWater(const std::size_t cell,
+                        const Scalar pcow,
+                        const Scalar contactWater) const
     {
         if (swatinit_.empty()) {
-            return endPoint;
+            return waterOffCurve(cell, pcow).value_or(contactWater);
         }
         return scaleSwatinit_(static_cast<unsigned>(cell), pcow, swatinit_[cell]);
     }
@@ -1256,6 +1263,37 @@ private:
     Scalar waterOilPcAt(const std::size_t cell, const Scalar sw) const
     {
         return waterOilPc_ ? waterOilPc_(static_cast<unsigned>(cell), sw) : Scalar{0};
+    }
+
+    /// The water at which the water-oil capillary pressure curve of \p cell
+    /// reaches \p pcow, held between its connate and maximum water as in the
+    /// black-oil equilibration. Empty where the curve is constant, which gives
+    /// no transition zone.
+    std::optional<Scalar> waterOffCurve(const std::size_t cell, const Scalar pcow) const
+    {
+        const Scalar connate = waterLimit(connateWater_, cell, Scalar{0});
+        const Scalar maximum = waterLimit(maxWater_, cell, Scalar{1});
+        // The capillary pressure falls as the water rises.
+        const Scalar pcAtConnate = waterOilPcAt(cell, connate);
+        const Scalar pcAtMaximum = waterOilPcAt(cell, maximum);
+        if (std::abs(pcAtConnate - pcAtMaximum) < std::numeric_limits<Scalar>::epsilon()) {
+            return std::nullopt;
+        }
+        if (pcow >= pcAtConnate) {
+            return connate;
+        }
+        if (pcow <= pcAtMaximum) {
+            return maximum;
+        }
+        const auto residual = [this, cell, pcow](const Scalar sw)
+        { return waterOilPcAt(cell, sw) - pcow; };
+        // The black-oil equilibration's tolerance, and an iteration limit that
+        // bisection alone stays within.
+        constexpr Scalar tolerance = 1.0e-10;
+        const int maxIterations = -2 * static_cast<int>(std::log2(tolerance)) + 10;
+        int iterations = -1;
+        return RegulaFalsiBisection<ThrowOnError>::solve(residual, connate, maximum,
+                                                         maxIterations, tolerance, iterations);
     }
 
     /// EQUIL item 10 type 1: the table gives the total composition and the
@@ -1502,9 +1540,12 @@ private:
             }
         }
 
-        // Below the water-oil contact the pore space holds water alone; above
-        // it the hydrocarbon leaves room for the connate water, or for the
-        // SWATINIT water where it is given.
+        // The water follows from the hydrocarbon pressure less the water
+        // pressure: SWATINIT gives it where it is given, and the cell's
+        // water-oil capillary pressure curve otherwise. A constant curve gives
+        // a sharp contact: below the water-oil contact the pore space holds
+        // water alone, and above it the hydrocarbon leaves room for the
+        // connate water.
         //
         // The flash runs at the hydrocarbon pressure, and the model takes the
         // water pressure as that less the water-oil capillary pressure. Where
@@ -1514,16 +1555,16 @@ private:
         Scalar press = hydrocarbonPressure;
         Scalar sWat = 0.0;
         if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
-            // The saturation function's own endpoints, per cell: below the
-            // contact the water fills what it can, above it only the connate
-            // water remains.
+            // A sharp contact takes the saturation function's own endpoints,
+            // per cell: below the contact the water fills what it can, above
+            // it only the connate water remains.
             const Scalar maxSw = waterLimit(maxWater_, cell, Scalar{1});
             sWat = (depth > reg.zwoc) ? maxSw
                                       : waterLimit(connateWater_, cell, Scalar{0});
             if (waterPressure != nullptr) {
                 const Scalar waterPhasePressure = waterPressure->value(depth);
                 fs.setPressure(FluidSystem::waterPhaseIdx, waterPhasePressure);
-                sWat = swatinitWater(cell, hydrocarbonPressure - waterPhasePressure, sWat);
+                sWat = initialWater(cell, hydrocarbonPressure - waterPhasePressure, sWat);
                 // The black-oil equilibration's tolerance on the maximum.
                 constexpr Scalar maxWaterTolerance = 1.0e-6;
                 if (sWat + maxWaterTolerance > maxSw) {
@@ -1661,7 +1702,8 @@ private:
                 }
             }
 
-            // The nominal saturations that assignCell() gives a cell at this depth.
+            // The nominal saturations that assignCell() gives a cell at this
+            // depth at a sharp contact.
             if (waterActive) {
                 row.swat = (depth > reg.zwoc) ? where.swu : where.swl;
             }
