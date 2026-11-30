@@ -2139,8 +2139,10 @@ BOOST_AUTO_TEST_CASE(SaturatedType1GasCapIsNotReportedAsTwoPhase)
 BOOST_AUTO_TEST_CASE(SwatinitBelowTheConnateWaterKeepsTheConnateWater)
 {
     // No cell holds less than its connate water, so SWATINIT below it raises
-    // the water to the connate saturation, where the scaled curve then reaches
-    // the pressure difference between the hydrocarbon and the water.
+    // the water to the connate saturation. The scaled curve then reaches the
+    // pressure difference between the hydrocarbon and the water there, but
+    // never exceeds the input maximum of 2 bar.
+    const Scalar maxPc = 2.0 * barsa;
     const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
                                                    "20*0.05"));
     MaterialLawManager manager;
@@ -2154,17 +2156,21 @@ BOOST_AUTO_TEST_CASE(SwatinitBelowTheConnateWaterKeepsTheConnateWater)
                                     std::vector<Scalar>(20, 0.05),
                                     swatinitScaling(manager)).fluidStates();
 
+    std::array<int, 2> numCells{}; // Cells below and above the input maximum.
     for (unsigned c = 0; fix.depths[c] < 2050.0; ++c) {
         BOOST_TEST_CONTEXT("Cell " << c) {
             const auto& fs = states[c];
+            const Scalar pcow = fs.pressure(WaterFluidSystem::oilPhaseIdx)
+                              - fs.pressure(WaterFluidSystem::waterPhaseIdx);
+            ++numCells[pcow > maxPc];
             BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx),
                               swatinitConnateSw, 1e-10);
             BOOST_CHECK_CLOSE(waterOilPc(manager, c, swatinitConnateSw),
-                              fs.pressure(WaterFluidSystem::oilPhaseIdx)
-                                  - fs.pressure(WaterFluidSystem::waterPhaseIdx),
-                              1e-8);
+                              std::min(pcow, maxPc), 1e-8);
         }
     }
+    BOOST_CHECK_GT(numCells[0], 0);
+    BOOST_CHECK_GT(numCells[1], 0);
 }
 
 BOOST_AUTO_TEST_CASE(SwatinitNeedsCapillaryPressure)
@@ -2269,9 +2275,11 @@ BOOST_AUTO_TEST_CASE(PpcwmaxCapsTheScaledCapillaryPressure)
 
 BOOST_AUTO_TEST_CASE(PpcwmaxCanRaiseTheConnateWaterInstead)
 {
-    // As above, but the capped cells keep the input maximum capillary pressure
-    // and take the SWATINIT water as their connate water. Their water is read
-    // off that curve, so it is no less than the SWATINIT water.
+    // As above, but the capped cells take the SWATINIT water as their connate
+    // water instead and hold it there. Their maximum capillary pressure is
+    // scaled down to the hydrocarbon pressure less the water pressure where
+    // that is below the input maximum of 2 bar.
+    const Scalar maxPc = 2.0 * barsa;
     const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
                                                    "20*0.3", /*capillaryPressure=*/true,
                                                    "PPCWMAX\n 1.5 YES /\n"));
@@ -2286,7 +2294,8 @@ BOOST_AUTO_TEST_CASE(PpcwmaxCanRaiseTheConnateWaterInstead)
                                     std::vector<Scalar>(20, 0.3),
                                     swatinitScaling(manager)).fluidStates();
 
-    std::array<int, 2> numCells{}; // Uncapped and capped cells.
+    // Uncapped cells, and capped cells below and above the input maximum.
+    std::array<int, 3> numCells{};
     for (unsigned c = 0; fix.depths[c] < 2050.0; ++c) {
         BOOST_TEST_CONTEXT("Cell " << c) {
             const auto& fs = states[c];
@@ -2294,12 +2303,11 @@ BOOST_AUTO_TEST_CASE(PpcwmaxCanRaiseTheConnateWaterInstead)
                               - fs.pressure(WaterFluidSystem::waterPhaseIdx);
             const auto& eps = manager.oilWaterScaledEpsInfoDrainage(c);
             const bool capped = 1.6 * pcow > 1.5 * barsa;
-            ++numCells[capped];
+            ++numCells[capped ? 1 + (pcow > maxPc) : 0];
             if (capped) {
                 BOOST_CHECK_CLOSE(eps.Swl, 0.3, 1e-10);
-                BOOST_CHECK_CLOSE(eps.maxPcow, 2.0 * barsa, 1e-10);
-                BOOST_CHECK_GE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 0.3);
-                checkWaterOnCurve(manager, c, fs);
+                BOOST_CHECK_CLOSE(eps.maxPcow, std::min(pcow, maxPc), 1e-8);
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 0.3, 1e-10);
             }
             else {
                 BOOST_CHECK_CLOSE(eps.Swl, swatinitConnateSw, 1e-10);
@@ -2310,6 +2318,7 @@ BOOST_AUTO_TEST_CASE(PpcwmaxCanRaiseTheConnateWaterInstead)
     }
     BOOST_CHECK_GT(numCells[0], 0);
     BOOST_CHECK_GT(numCells[1], 0);
+    BOOST_CHECK_GT(numCells[2], 0);
 }
 
 BOOST_AUTO_TEST_CASE(SwatinitMustCoverEveryCellAndComeWithItsScaling)
