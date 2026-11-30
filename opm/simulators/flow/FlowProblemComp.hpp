@@ -606,9 +606,14 @@ protected:
             fs.setSaturation(gasPhaseIdx, 0.0);
             fs.setSaturation(waterPhaseIdx, 1.0);
             if (aquCell->init_pressure) {
-                for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
-                    fs.setPressure(phaseIdx, *aquCell->init_pressure);
-                }
+                // AQUNUM specifies water pressure. The flash takes the hydrocarbon
+                // pressure and subtracts Pcow to recover the water pressure.
+                using StateComputer = EQUIL::Comp::InitialStateComputer<FluidSystem>;
+                const Scalar pcow = StateComputer::waterOilPcAt(&this->materialLawManager(),
+                                                                 cell, Scalar{1});
+                fs.setPressure(oilPhaseIdx, *aquCell->init_pressure + pcow);
+                fs.setPressure(gasPhaseIdx, *aquCell->init_pressure + pcow);
+                fs.setPressure(waterPhaseIdx, *aquCell->init_pressure);
             }
 
             OpmLog::info(fmt::format("FOR AQUIFER CELL AT ({}, {}, {}) OF NUMERICAL "
