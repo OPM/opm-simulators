@@ -26,6 +26,8 @@
 #endif
 #define HAVE_DUNE_FEM 0
 
+#include <flow/flow_gpu.hpp>
+
 #include <opm/common/utility/gpuDecorators.hpp>
 #include <opm/material/common/ResetLocale.hpp>
 #include <opm/material/fluidmatrixinteractions/EclDefaultMaterial.hpp>
@@ -91,6 +93,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <new>
@@ -403,6 +406,9 @@ static void initSimulatorOnce()
     using ProductionTypeTag = Opm::Properties::TTag::FlowGasWaterEnergyProblem;
     AdaptiveTimeStepping<ProductionTypeTag>::registerParameters();
     registerAllParameters_<ProductionTypeTag>(/*finalizeRegistration=*/false);
+    using GpuAssemblyTypeTag = Opm::Properties::TTag::FlowGasWaterEnergyProblemGPU;
+    AdaptiveTimeStepping<GpuAssemblyTypeTag>::registerParameters();
+    registerAllParameters_<GpuAssemblyTypeTag>(/*finalizeRegistration=*/false);
     Parameters::endRegistration();
     done = true;
 }
@@ -656,11 +662,10 @@ struct TemporaryFile {
 };
 
 using ProductionTypeTag = Opm::Properties::TTag::FlowGasWaterEnergyProblem;
-using ProductionSimulator = Opm::GetPropType<ProductionTypeTag, Opm::Properties::Simulator>;
 
-/// Read \p deckPath and set up a simulator for the production TypeTag, with
-/// its initial solution and CPU intensive quantities.
-static std::unique_ptr<ProductionSimulator> makeProductionSimulator(const std::string& deckPath)
+template <class SimulatorTypeTag = ProductionTypeTag>
+static auto makeProductionSimulator(const std::string& deckPath, bool gpuProperties = false,
+                                    bool thermodynamicHints = false)
 {
     Opm::resetLocale();
     initSimulatorOnce();
@@ -669,9 +674,12 @@ static std::unique_ptr<ProductionSimulator> makeProductionSimulator(const std::s
     const char* argv[] = {
         "test_gpu_blackoil_dispatcher",
         filenameArg.c_str(),
-        "--experimental-compute-properties-on-gpu=false",
+        gpuProperties ? "--experimental-compute-properties-on-gpu=true"
+                      : "--experimental-compute-properties-on-gpu=false",
+        thermodynamicHints ? "--enable-thermodynamic-hints=true" : "--enable-thermodynamic-hints=false",
+        "--enable-storage-cache=false",
     };
-    Opm::setupParameters_<ProductionTypeTag>(sizeof(argv) / sizeof(argv[0]),
+    Opm::setupParameters_<SimulatorTypeTag>(sizeof(argv) / sizeof(argv[0]),
                                               argv,
                                               /*registerParams=*/false,
                                               /*allowUnused=*/true,
@@ -679,7 +687,8 @@ static std::unique_ptr<ProductionSimulator> makeProductionSimulator(const std::s
                                               /*myRank=*/0);
 
     Opm::FlowGenericVanguard::readDeck(deckPath, /*ignoredKeywords=*/"");
-    auto sim = std::make_unique<ProductionSimulator>();
+    using Simulator = Opm::GetPropType<SimulatorTypeTag, Opm::Properties::Simulator>;
+    auto sim = std::make_unique<Simulator>();
     sim->model().applyInitialSolution();
     sim->model().invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
     return sim;
@@ -696,33 +705,28 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     const std::size_t numCells = problem.model().numGridDof();
     BOOST_REQUIRE_EQUAL(solution.size(), numCells);
 
-    std::vector<IntensiveQuantities*> intensiveQuantities(numCells);
+    auto intensiveQuantities = problem.model().intensiveQuantityCache()[0];
     std::vector<double> mobilityBefore(numCells * 2u);
     std::vector<double> waterDensityBefore(numCells);
     constexpr unsigned activePhases[] = {FluidSystem::waterPhaseIdx,
                                          FluidSystem::gasPhaseIdx};
     for (std::size_t i = 0; i < numCells; ++i) {
-        intensiveQuantities[i]
-            = const_cast<IntensiveQuantities*>(
-                sim->model().cachedIntensiveQuantities(static_cast<unsigned>(i), 0));
-        BOOST_REQUIRE(intensiveQuantities[i] != nullptr);
         for (unsigned phaseOffset = 0; phaseOffset < 2u; ++phaseOffset) {
             mobilityBefore[2u * i + phaseOffset]
-                = asDouble(intensiveQuantities[i]->mobility(activePhases[phaseOffset]));
+                = asDouble(intensiveQuantities[i].mobility(activePhases[phaseOffset]));
         }
         waterDensityBefore[i]
-            = asDouble(intensiveQuantities[i]->fluidState().density(FluidSystem::waterPhaseIdx));
+            = asDouble(intensiveQuantities[i].fluidState().density(FluidSystem::waterPhaseIdx));
 
         // Ensure the density assertion below proves that the dispatcher
         // writes the GPU result instead of merely leaving the cache alone.
-        intensiveQuantities[i]->fluidState().setDensity(FluidSystem::waterPhaseIdx, -1.0);
+        intensiveQuantities[i].fluidState().setDensity(FluidSystem::waterPhaseIdx, -1.0);
     }
 
     Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcher<ProductionTypeTag> dispatcher;
     dispatcher.update(problem, solution, /*timeIdx=*/0);
     BOOST_CHECK(dispatcher.bridge().hasIntensiveQuantities(/*timeIdx=*/0));
-    dispatcher.materializeHostIntensiveQuantities(
-        /*timeIdx=*/0, intensiveQuantities.data(), numCells);
+    dispatcher.materializeHostIntensiveQuantities(/*timeIdx=*/0, intensiveQuantities);
 
     // Compare two distinct states so slot aliasing or overwriting history fails.
     auto changedSolution = solution;
@@ -751,34 +755,45 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     BOOST_CHECK(currentIqData == dispatcher.bridge().intensiveQuantitiesView(0).data());
     BOOST_CHECK(previousIqData == dispatcher.bridge().intensiveQuantitiesView(1).data());
     dispatcher.bridge().waitForAssembly(/*timeIdx=*/0);
-    dispatcher.materializeHostIntensiveQuantities(
-        /*timeIdx=*/0, intensiveQuantities.data(), numCells);
+    dispatcher.materializeHostIntensiveQuantities(/*timeIdx=*/0, intensiveQuantities);
     for (std::size_t i = 0; i < numCells; ++i) {
         for (const unsigned phaseIdx : activePhases) {
             BOOST_CHECK_CLOSE(asDouble(changedReference[i].mobility(phaseIdx)),
-                              asDouble(intensiveQuantities[i]->mobility(phaseIdx)), 1e-6);
+                              asDouble(intensiveQuantities[i].mobility(phaseIdx)), 1e-6);
             BOOST_CHECK_CLOSE(asDouble(changedReference[i].fluidState().density(phaseIdx)),
-                              asDouble(intensiveQuantities[i]->fluidState().density(phaseIdx)), 1e-6);
+                              asDouble(intensiveQuantities[i].fluidState().density(phaseIdx)), 1e-6);
         }
     }
     for (std::size_t i = 0; i < numCells; ++i) {
-        intensiveQuantities[i]->fluidState().setDensity(FluidSystem::waterPhaseIdx, -1.0);
+        intensiveQuantities[i].fluidState().setDensity(FluidSystem::waterPhaseIdx, -1.0);
     }
-    dispatcher.materializeHostIntensiveQuantities(
-        /*timeIdx=*/1, intensiveQuantities.data(), numCells);
+    dispatcher.materializeHostIntensiveQuantities(/*timeIdx=*/1, intensiveQuantities);
 
     for (std::size_t i = 0; i < numCells; ++i) {
         for (unsigned phaseOffset = 0; phaseOffset < 2u; ++phaseOffset) {
             BOOST_CHECK_CLOSE(mobilityBefore[2u * i + phaseOffset],
-                              asDouble(intensiveQuantities[i]->mobility(
+                              asDouble(intensiveQuantities[i].mobility(
                                   activePhases[phaseOffset])),
                               1e-6);
         }
         BOOST_CHECK_CLOSE(waterDensityBefore[i],
-                          asDouble(intensiveQuantities[i]->fluidState().density(
+                          asDouble(intensiveQuantities[i].fluidState().density(
                               FluidSystem::waterPhaseIdx)),
                           1e-6);
     }
+    // The rejected current slot must not supply IQs to host reads or history.
+    dispatcher.bridge().invalidateIntensiveQuantities(0);
+    BOOST_CHECK(!dispatcher.bridge().hasIntensiveQuantities(0));
+    BOOST_CHECK(dispatcher.bridge().hasIntensiveQuantities(1));
+
+    dispatcher.advanceTimeLevel();
+    BOOST_CHECK(!dispatcher.bridge().hasIntensiveQuantities(1));
+
+    dispatcher.update(problem, solution, 0);
+    BOOST_CHECK(dispatcher.bridge().hasIntensiveQuantities(0));
+    BOOST_CHECK(!dispatcher.hasDeviceModelView());
+    dispatcher.advanceTimeLevel();
+    BOOST_CHECK(dispatcher.hasDeviceModelView());
 }
 
 /// Check that the production dispatcher refuses \p deckPath before it does
@@ -1108,6 +1123,98 @@ BOOST_AUTO_TEST_CASE(TestProductionGpuDispatcherContract)
         f << deckString1;
     }
     runProductionDispatcherTest(tempFile.path.string());
+}
+
+static void checkWaterProperties(const std::array<double, 2>& actual, const std::array<double, 2>& expected)
+{
+    BOOST_CHECK_CLOSE(actual[0], expected[0], 1e-6);
+    BOOST_CHECK_CLOSE(actual[1], expected[1], 1e-6);
+}
+
+BOOST_AUTO_TEST_CASE(TestModelOwnedGpuIntensiveQuantities)
+{
+    using GpuAssemblyTypeTag = Opm::Properties::TTag::FlowGasWaterEnergyProblemGPU;
+    using Indices = Opm::GetPropType<GpuAssemblyTypeTag, Opm::Properties::Indices>;
+    const TemporaryFile deck("test_model_owned_gpu_intensive_quantities.DATA");
+    {
+        std::ofstream file(deck.path);
+        file << deckString1;
+    }
+
+    const auto changePressure = [](auto& model, double factor) {
+        for (auto& pv : model.solution(0)) {
+            pv[Indices::pressureSwitchIdx] *= factor;
+        }
+        model.invalidateAndUpdateIntensiveQuantities(0);
+    };
+    const auto waterProperties = [](const auto& iq) {
+        return std::array{asDouble(iq.fluidState().density(FluidSystem::waterPhaseIdx)),
+                          asDouble(iq.mobility(FluidSystem::waterPhaseIdx))};
+    };
+
+    BOOST_CHECK_EXCEPTION(makeProductionSimulator<GpuAssemblyTypeTag>(deck.path.string(),
+                                                                      /*gpuProperties=*/true,
+                                                                      /*thermodynamicHints=*/true),
+                          std::logic_error, [](const std::logic_error& error) {
+                              const std::string_view message{error.what()};
+                              return message.find("--enable-thermodynamic-hints=true") != std::string_view::npos
+                                  && message.find("--experimental-compute-properties-on-gpu=true") != std::string_view::npos;
+                          });
+
+    // Use the same production TypeTag and deck for the CPU reference.
+    const auto [initial, changed] = [&] {
+        const auto sim = makeProductionSimulator<GpuAssemblyTypeTag>(deck.path.string(),
+                                                                     /*gpuProperties=*/false,
+                                                                     /*thermodynamicHints=*/true);
+        auto& model = sim->model();
+        const auto initial = waterProperties(model.intensiveQuantities(0, 0));
+        changePressure(model, 1.1);
+        return std::pair{initial, waterProperties(model.intensiveQuantities(0, 0))};
+    }();
+    BOOST_REQUIRE_GT(std::abs(changed[0] - initial[0]), 1e-6 * std::abs(initial[0]));
+
+    const auto sim = makeProductionSimulator<GpuAssemblyTypeTag>(deck.path.string(), true);
+    auto& model = sim->model();
+    // The base accessor checks the host cache without triggering a download.
+    const auto& hostCache = static_cast<const Opm::FvBaseDiscretization<GpuAssemblyTypeTag>&>(model);
+    model.advanceTimeLevel();
+    BOOST_REQUIRE(model.hasGpuPropertyAssemblyBridge());
+    changePressure(model, 1.1);
+    BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(0, 0) == nullptr);
+    checkWaterProperties(waterProperties(model.intensiveQuantities(0, 0)), changed);
+    BOOST_CHECK(hostCache.cachedIntensiveQuantities(0, 0) != nullptr);
+    checkWaterProperties(waterProperties(model.intensiveQuantities(0, 1)), initial);
+
+    model.updateFailed();
+    checkWaterProperties(waterProperties(model.intensiveQuantities(0, 0)), initial);
+    checkWaterProperties(waterProperties(model.intensiveQuantities(0, 1)), initial);
+
+    changePressure(model, 1.1);
+    BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(0, 0) == nullptr);
+    model.prepareHostIntensiveQuantities(0);
+    model.prepareHostIntensiveQuantities(0);
+    for (unsigned cell = 0; cell < model.numGridDof(); ++cell) {
+        BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(cell, 0) != nullptr);
+    }
+    checkWaterProperties(waterProperties(model.intensiveQuantities(0, 0)), changed);
+
+    // Advance with a cold host slot to verify that device history can still
+    // be read after a different solution replaces the current slot.
+    model.invalidateAndUpdateIntensiveQuantities(0);
+    BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(0, 0) == nullptr);
+    model.advanceTimeLevel();
+    changePressure(model, 1.0 / 1.1);
+    BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(0, 1) == nullptr);
+    BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(0, 0) == nullptr);
+    // Unprepared readers can request either cold slot concurrently.
+    const auto readSlot = [&](unsigned timeIdx) {
+        return waterProperties(model.intensiveQuantities(0, timeIdx));
+    };
+    auto previous = std::async(std::launch::async, readSlot, 1);
+    auto current = std::async(std::launch::async, readSlot, 0);
+    checkWaterProperties(readSlot(0), initial);
+    checkWaterProperties(current.get(), initial);
+    checkWaterProperties(previous.get(), changed);
 }
 
 BOOST_AUTO_TEST_CASE(TestProductionGpuDispatcherRejectsEndscale)

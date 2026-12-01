@@ -27,6 +27,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <span>
 
 namespace Opm::Parameters {
 
@@ -121,8 +122,9 @@ public:
 
     /// Explicit CPU-boundary materialization for legacy CPU consumers.
     void materializeHostIntensiveQuantities(unsigned timeIdx,
-                                            IntensiveQuantities* const* destination,
-                                            std::size_t numDof);
+                                            std::span<IntensiveQuantities> destination);
+
+    bool hasIntensiveQuantities(unsigned timeIdx) const;
 
     void advanceTimeLevel();
 
