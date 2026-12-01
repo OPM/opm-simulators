@@ -504,7 +504,6 @@ public:
         const auto& viscosityMultiplierTable = params_.plyviscViscosityMultiplierTable_[pvtnumRegionIdx];
         const Evaluation viscosityMultiplier =
             viscosityMultiplierTable.eval(polymerConcentration, /*extrapolate=*/true);
-        // No shortcut for P = 1: Z is 1 there, but dZ/dP = M(v) - 1 is not zero.
         const Scalar viscosityMultiplierValue = scalarValue(viscosityMultiplier);
 
         const std::vector<Scalar>& shearEffectRefLogVelocity =
@@ -529,6 +528,26 @@ public:
             [&shearEffectRefMultiplier](const auto& P, const std::size_t i) {
                 return log((1.0 + (P - 1.0) * shearEffectRefMultiplier[i]) / P);
             };
+        // log(Z) as a function of u = log(v) on table segment segIdx, where it is linear in u
+        const auto logShearEffectMultiplierOnSegment = [&](const std::size_t segIdx) {
+            const Scalar u0 = shearEffectRefLogVelocity[segIdx];
+            const Scalar u1 = shearEffectRefLogVelocity[segIdx + 1];
+            const Evaluation logZ0 = logShearEffectMultiplierAt(viscosityMultiplier, segIdx);
+            const Evaluation logZ1 = logShearEffectMultiplierAt(viscosityMultiplier, segIdx + 1);
+            return [=](const auto& u) { return logZ0 + (logZ1 - logZ0) * (u - u0) / (u1 - u0); };
+        };
+
+        // Without polymer effect (P = 1) log(Z) is zero and u = log(|v0|), so neither the
+        // table nor the Newton solve is needed, but log(Z) keeps its derivative (M(v) - 1) dP.
+        if (std::abs(viscosityMultiplierValue - 1.0) < 1e-14) {
+            const Scalar u = scalarValue(v0AbsLog);
+            // segment of u, extrapolating beyond the last entry
+            const auto upper = std::upper_bound(shearEffectRefLogVelocity.begin() + 1,
+                                                shearEffectRefLogVelocity.end() - 1, u);
+            const auto segIdx =
+                static_cast<std::size_t>(upper - shearEffectRefLogVelocity.begin()) - 1;
+            return exp(logShearEffectMultiplierOnSegment(segIdx)(u));
+        }
 
         std::vector<Scalar> shearEffectMultiplier(numTableEntries, 1.0);
         for (std::size_t i = 0; i < numTableEntries; ++i) {
@@ -574,15 +593,8 @@ public:
 
         // log(Z) is linear in u on the segment of the solution. One Newton step with the
         // derivatives of v0 and P from the converged u gives u its derivatives.
-        const std::size_t segIdx =
-            logShearEffectMultiplier.findSegmentIndex(u, /*extrapolate=*/true).value;
-        const Scalar u0 = shearEffectRefLogVelocity[segIdx];
-        const Scalar u1 = shearEffectRefLogVelocity[segIdx + 1];
-        const Evaluation logZ0 = logShearEffectMultiplierAt(viscosityMultiplier, segIdx);
-        const Evaluation logZ1 = logShearEffectMultiplierAt(viscosityMultiplier, segIdx + 1);
-        const auto logZ = [&](const auto& uu) {
-            return logZ0 + (logZ1 - logZ0) * (uu - u0) / (u1 - u0);
-        };
+        const auto logZ = logShearEffectMultiplierOnSegment(
+            logShearEffectMultiplier.findSegmentIndex(u, /*extrapolate=*/true).value);
         const Evaluation uEval = u - (u + logZ(u) - v0AbsLog) / dF(u);
 
         // return the shear factor
