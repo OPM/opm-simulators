@@ -60,6 +60,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -68,6 +69,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -190,6 +192,7 @@ public:
         this->initializeSimulatorTime_();
 
         this->initFluidSystem_();
+        this->validateCmpSource_();
         if (eclState.getSimulationConfig().rock_config().active()) {
             throw std::runtime_error("Rock compaction (ROCKCOMP) is not supported "
                                      "by compositional modeling yet");
@@ -418,9 +421,31 @@ public:
         values.assignNaive(fs);
     }
 
-    void addToSourceDense(RateVector&, unsigned, unsigned) const override
+    /*!
+     * \brief Mass sources of the keyword CMPSOURCE.
+     *
+     * A record gives a mass rate [mass/time] of one component of the deck, by its name in CNAMES (or WATER, with the water
+     * equation), into one cell. The rate is a plain source term in the mass equation of that component: a positive rate injects
+     * the component, a negative rate removes it, and a removal is not limited to what the cell contains. The model has no
+     * energy equation, so HRATE and TEMP are not used. The keyword SOURCE is not used by this model.
+     */
+    void addToSourceDense(RateVector& rate, unsigned globalDofIdx, unsigned /*timeIdx*/) const override
     {
-        // we do nothing for now
+        if (!hasCmpSource_) {
+            return;
+        }
+        const auto& cmpsource = this->simulator().vanguard().schedule()[this->episodeIndex()].cmpsource();
+        std::array<int, 3> ijk;
+        this->simulator().vanguard().cartesianCoordinate(globalDofIdx, ijk);
+        if (!cmpsource.hasSource(ijk)) {
+            return;
+        }
+
+        // the rates of the equations are per unit of bulk volume
+        const Scalar volume = this->model().dofTotalVolume(globalDofIdx);
+        for (const auto& item : cmpsource.cell(ijk)) {
+            rate[Indices::conti0EqIdx + sourceEquations_.at(item.component)] += item.rate / volume;
+        }
     }
 
     const InitialFluidState& initialFluidState(unsigned globalDofIdx) const
@@ -891,6 +916,55 @@ protected:
     }
 
 private:
+    //! The index (from conti0EqIdx) of the conservation equation of the component of CMPSOURCE with this name.
+    static unsigned sourceEquation_(const std::string& name)
+    {
+        const auto upper = [](std::string_view text) {
+            std::string result(text);
+            std::ranges::transform(result, result.begin(), [](const unsigned char c) { return std::toupper(c); });
+            return result;
+        };
+        const std::string wanted = upper(name);
+        std::string known;
+        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            if (upper(FluidSystem::componentName(compIdx)) == wanted) {
+                return compIdx;
+            }
+            known += std::string(FluidSystem::componentName(compIdx)) + " ";
+        }
+        if constexpr (Indices::waterEnabled) {
+            if (wanted == "WATER") {
+                return numComponents;
+            }
+            known += "WATER";
+        }
+        throw std::runtime_error("CMPSOURCE: unknown component " + name + ", the components are " + known);
+    }
+
+    //! The components of all CMPSOURCE records, in every report step, have to be components of the deck (or WATER): checked, and
+    //! the equation of each name found, before the run starts (single-threaded, so that the assembly only looks them up).
+    void validateCmpSource_()
+    {
+        const auto& schedule = this->simulator().vanguard().schedule();
+        bool energyGiven = false;
+        for (std::size_t step = 0; step < schedule.size(); ++step) {
+            const auto& cmpsource = schedule[step].cmpsource();
+            hasCmpSource_ = hasCmpSource_ || cmpsource.size() > 0;
+            for (const auto& cell : cmpsource) {
+                for (const auto& item : cell.second) {
+                    sourceEquations_.try_emplace(item.component, sourceEquation_(item.component)); // throws for an unknown name
+                    energyGiven = energyGiven || item.hrate || item.temperature;
+                }
+            }
+        }
+        if (energyGiven) {
+            OpmLog::warning("CMPSOURCE: HRATE and TEMP are ignored, the model has no energy equation");
+        }
+    }
+
+    bool hasCmpSource_ = false;
+    std::unordered_map<std::string, unsigned> sourceEquations_; // the equation (from conti0EqIdx) of each component name of CMPSOURCE
+
 
     /// Warn about the type-1 EQUIL cells that the initial flash split into gas
     /// and liquid.
