@@ -293,8 +293,10 @@ public:
      * \tparam UpEval Evaluation if upstream cell is the derivative cell, Scalar otherwise
      * \param[in,out] flux Rate vector with the water flux, the polymer flux is written to
      * \param waterVolumeFlux Water volume flux over the face
-     * \param waterShearFactor Shear factor the water flux is divided by
-     * \param polymerShearFactor Shear factor the polymer flux is divided by
+     * \param waterShearFactor Shear factor the water flux is divided by, with the derivatives
+     *                         of the flux
+     * \param polymerShearFactor Shear factor the polymer flux is divided by, with the
+     *                           derivatives of the flux
      * \param up Intensive quantities of the upstream cell of the water flux
      */
     template <class UpEval>
@@ -309,11 +311,11 @@ public:
 
         flux[contiPolymerEqIdx] = waterVolumeFlux
             * decay<UpEval>(up.fluidState().invB(waterPhaseIdx))
-            * decay<UpEval>(up.polymerViscosityCorrection()) / decay<UpEval>(polymerShearFactor)
+            * decay<UpEval>(up.polymerViscosityCorrection()) / polymerShearFactor
             * decay<UpEval>(up.polymerConcentration());
 
         // modify water
-        flux[contiWaterEqIdx] /= decay<UpEval>(waterShearFactor);
+        flux[contiWaterEqIdx] /= waterShearFactor;
 
         // flux related to transport of polymer molecular weight
         if constexpr (enablePolymerMolarWeight) {
@@ -500,12 +502,13 @@ public:
         using ToolboxLocal = MathToolbox<Evaluation>;
 
         const auto& viscosityMultiplierTable = params_.plyviscViscosityMultiplierTable_[pvtnumRegionIdx];
-        const Scalar viscosityMultiplier =
-            viscosityMultiplierTable.eval(scalarValue(polymerConcentration), /*extrapolate=*/true);
+        const Evaluation viscosityMultiplier =
+            viscosityMultiplierTable.eval(polymerConcentration, /*extrapolate=*/true);
+        const Scalar viscosityMultiplierValue = scalarValue(viscosityMultiplier);
 
         const Scalar eps = 1e-14;
         // return 1.0 if the polymer has no effect on the water.
-        if (std::abs((viscosityMultiplier - 1.0)) < eps) {
+        if (std::abs((viscosityMultiplierValue - 1.0)) < eps) {
             return ToolboxLocal::createConstant(v0, 1.0);
         }
 
@@ -526,11 +529,15 @@ public:
         const std::size_t numTableEntries = shearEffectRefLogVelocity.size();
         assert(shearEffectRefMultiplier.size() == numTableEntries);
 
+        // log(Z) at table entry i, for P as a value or with its derivatives
+        const auto logShearEffectMultiplierAt =
+            [&shearEffectRefMultiplier](const auto& P, const std::size_t i) {
+                return log((1.0 + (P - 1.0) * shearEffectRefMultiplier[i]) / P);
+            };
+
         std::vector<Scalar> shearEffectMultiplier(numTableEntries, 1.0);
         for (std::size_t i = 0; i < numTableEntries; ++i) {
-            shearEffectMultiplier[i] = (1.0 + (viscosityMultiplier - 1.0) *
-                                               shearEffectRefMultiplier[i]) / viscosityMultiplier;
-            shearEffectMultiplier[i] = log(shearEffectMultiplier[i]);
+            shearEffectMultiplier[i] = logShearEffectMultiplierAt(viscosityMultiplierValue, i);
         }
         // store the logarithmic velocity and logarithmic multipliers in a table for easy look up and
         // linear interpolation in the logarithmic space.
@@ -543,24 +550,25 @@ public:
 
         // Set up the function
         // u = log(v)
-        auto F = [&logShearEffectMultiplier, &v0AbsLog](const Evaluation& u) {
-            return u + logShearEffectMultiplier.eval(u, true) - v0AbsLog;
+        const Scalar v0AbsLogValue = scalarValue(v0AbsLog);
+        auto F = [&logShearEffectMultiplier, v0AbsLogValue](const Scalar u) {
+            return u + logShearEffectMultiplier.eval(u, true) - v0AbsLogValue;
         };
         // and its derivative
-        auto dF = [&logShearEffectMultiplier](const Evaluation& u) {
+        auto dF = [&logShearEffectMultiplier](const Scalar u) {
             return 1 + logShearEffectMultiplier.evalDerivative(u, true);
         };
 
         // Solve F = 0 using Newton
         // Use log(v0) as initial value for u
-        auto u = v0AbsLog;
+        Scalar u = v0AbsLogValue;
         bool converged = false;
         // TODO make this into parameters
         for (int i = 0; i < 20; ++i) {
             const auto f = F(u);
             const auto df = dF(u);
             u -= f / df;
-            if (std::abs(scalarValue(f)) < 1e-12) {
+            if (std::abs(f) < 1e-12) {
                 converged = true;
                 break;
             }
@@ -569,8 +577,21 @@ public:
             throw std::runtime_error("Not able to compute shear velocity. \n");
         }
 
+        // log(Z) is linear in u on the segment of the solution. One Newton step with the
+        // derivatives of v0 and P from the converged u gives u its derivatives.
+        const std::size_t segIdx =
+            logShearEffectMultiplier.findSegmentIndex(u, /*extrapolate=*/true).value;
+        const Scalar u0 = shearEffectRefLogVelocity[segIdx];
+        const Scalar u1 = shearEffectRefLogVelocity[segIdx + 1];
+        const Evaluation logZ0 = logShearEffectMultiplierAt(viscosityMultiplier, segIdx);
+        const Evaluation logZ1 = logShearEffectMultiplierAt(viscosityMultiplier, segIdx + 1);
+        const auto logZ = [&](const auto& uu) {
+            return logZ0 + (logZ1 - logZ0) * (uu - u0) / (u1 - u0);
+        };
+        const Evaluation uEval = u - (u + logZ(u) - v0AbsLog) / dF(u);
+
         // return the shear factor
-        return exp(logShearEffectMultiplier.eval(u, /*extrapolate=*/true));
+        return exp(logZ(uEval));
     }
 
     Scalar molarMass() const
@@ -873,11 +894,17 @@ public:
                                        const Scalar dist)
     {
         const IntensiveQuantities& up = upIsIn ? intQuantsIn : intQuantsEx;
+        // The flux carries the derivatives of the interior cell, so the exterior cell only
+        // contributes its values.
+        const auto upEval = [upIsIn](const Evaluation& x) {
+            return upIsIn ? x : Evaluation(getValue(x));
+        };
 
         // compute water velocity from flux
-        const Evaluation poroAvg = intQuantsIn.porosity() * 0.5 + intQuantsEx.porosity() * 0.5;
+        const Evaluation poroAvg =
+            intQuantsIn.porosity() * 0.5 + getValue(intQuantsEx.porosity()) * 0.5;
         const unsigned pvtnumRegionIdx = up.pvtRegionIndex();
-        const Evaluation& Sw = up.fluidState().saturation(waterPhaseIdx);
+        const Evaluation Sw = upEval(up.fluidState().saturation(waterPhaseIdx));
 
         // guard against zero porosity and no mobile water
         const Evaluation denom = max(poroAvg * (Sw - up.Swcr()), 1e-12);
@@ -885,7 +912,7 @@ public:
 
         // if shrate is specified. Compute shrate based on the water velocity
         if (PolymerModule::hasShrate()) {
-            const Evaluation& relWater = up.relativePermeability(waterPhaseIdx);
+            const Evaluation relWater = upEval(up.relativePermeability(waterPhaseIdx));
             if (trans > 0.0) {
                 // compute permeability from transmissibility.
                 const Scalar absPerm = trans / faceArea * dist;
@@ -896,12 +923,13 @@ public:
         }
 
         // compute share factors for water and polymer
+        const Evaluation polymerConcentration = upEval(up.polymerConcentration());
         waterShearFactor = PolymerModule::computeShearFactor(
-            up.polymerConcentration(), pvtnumRegionIdx, waterVolumeVelocity);
+            polymerConcentration, pvtnumRegionIdx, waterVolumeVelocity);
         polymerShearFactor = PolymerModule::computeShearFactor(
-            up.polymerConcentration(),
+            polymerConcentration,
             pvtnumRegionIdx,
-            waterVolumeVelocity * up.polymerViscosityCorrection());
+            waterVolumeVelocity * upEval(up.polymerViscosityCorrection()));
     }
 
     const Evaluation& polymerShearFactor() const
