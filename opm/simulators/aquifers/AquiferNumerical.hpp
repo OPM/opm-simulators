@@ -34,8 +34,9 @@
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace Opm
@@ -49,6 +50,7 @@ public:
     using ExtensiveQuantities = GetPropType<TypeTag, Properties::ExtensiveQuantities>;
     using FluidSystem = GetPropType<TypeTag, Properties::FluidSystem>;
     using GridView = GetPropType<TypeTag, Properties::GridView>;
+    using EntitySeed = typename GridView::Grid::template Codim<0>::EntitySeed;
     using IntensiveQuantities = GetPropType<TypeTag, Properties::IntensiveQuantities>;
     using MaterialLaw = GetPropType<TypeTag, Properties::MaterialLaw>;
     using Simulator = GetPropType<TypeTag, Properties::Simulator>;
@@ -73,29 +75,37 @@ public:
         , cumulative_flux_(0.0)
         , init_pressure_  (aquifer.numCells(), 0.0)
     {
-        this->cell_to_aquifer_cell_idx_.resize(this->simulator_.gridView().size(/*codim=*/0), -1);
-        this->aquifer_connection_cells_.resize(this->cell_to_aquifer_cell_idx_.size(), false);
-
-        for (const auto& connection : aquifer.connections()) {
-            const int compressed_idx = simulator.vanguard().compressedIndex(connection.global_index);
-            if (compressed_idx >= 0) {
-                this->aquifer_connection_cells_[compressed_idx] = true;
-            }
-        }
+        const auto& vanguard = simulator.vanguard();
 
         for (std::size_t idx = 0; idx < aquifer.numCells(); ++idx) {
-            const auto* cell = aquifer.getCellPrt(idx);
-
-            // Include overlap cells so that internal aquifer faces remain identifiable
-            // when their cells are owned by different processes.
-            const int compressed_idx = simulator.vanguard().compressedIndex(cell->global_index);
-            if (compressed_idx >= 0) {
-                this->cell_to_aquifer_cell_idx_[compressed_idx] = idx;
+            const int compressed_idx
+                = vanguard.compressedIndexForInterior(aquifer.getCellPrt(idx)->global_index);
+            if (compressed_idx < 0) {
+                continue;
             }
 
+            this->interior_cells_.emplace_back(static_cast<unsigned>(compressed_idx), idx);
             if (idx == 0) {
-                this->connects_to_reservoir_
-                    = simulator.vanguard().compressedIndexForInterior(cell->global_index) >= 0;
+                // Find the first cell's element once; the flux is computed on its faces.
+                const auto& dof_mapper = simulator.model().dofMapper();
+                for (const auto& elem : elements(simulator.gridView(), Dune::Partitions::interior)) {
+                    if (static_cast<int>(dof_mapper.index(elem)) == compressed_idx) {
+                        this->first_cell_seed_ = elem.seed();
+                        this->connects_to_reservoir_ = true;
+                        break;
+                    }
+                }
+            }
+        }
+        // Grid order, so that the pressure is summed as in a loop over the grid.
+        std::ranges::sort(this->interior_cells_);
+
+        // Overlap cells count, since the first aquifer cell may be interior while
+        // its connection cell is not.
+        for (const auto& connection : aquifer.connections()) {
+            const int compressed_idx = vanguard.compressedIndex(connection.global_index);
+            if (compressed_idx >= 0) {
+                this->connection_cells_.insert(static_cast<unsigned>(compressed_idx));
             }
         }
     }
@@ -209,21 +219,11 @@ private:
         Scalar sum_pressure_watervolume = 0.;
         Scalar sum_watervolume = 0.;
 
-        ElementContext  elem_ctx(this->simulator_);
-        const auto& gridView = this->simulator_.gridView();
+        const auto& model = this->simulator_.model();
         OPM_BEGIN_PARALLEL_TRY_CATCH();
 
-        for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
-            elem_ctx.updatePrimaryStencil(elem);
-
-            const std::size_t cell_index = elem_ctx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
-            const int idx = this->cell_to_aquifer_cell_idx_[cell_index];
-            if (idx < 0) {
-                continue;
-            }
-
-            elem_ctx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
-            const auto& iq0 = elem_ctx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0);
+        for (const auto& [cell_index, idx] : this->interior_cells_) {
+            const auto& iq0 = model.intensiveQuantities(cell_index, /*timeIdx=*/0);
             const auto& fs = iq0.fluidState();
 
             // TODO: the porosity of the cells are still wrong for numerical aquifer cells
@@ -231,7 +231,7 @@ private:
             // The pore volume is correct. Extra efforts will be done to get sensible porosity value here later.
             const Scalar water_saturation = fs.saturation(this->phaseIdx_()).value();
             const Scalar porosity = iq0.porosity().value();
-            const Scalar volume = elem_ctx.dofTotalVolume(0, 0);
+            const Scalar volume = model.dofTotalVolume(cell_index);
             // TODO: not sure we should use water pressure here
             const Scalar water_pressure_reservoir = fs.pressure(this->phaseIdx_()).value();
             const Scalar water_volume = volume * porosity * water_saturation;
@@ -286,50 +286,35 @@ private:
             return aquifer_flux;
         }
 
+        // we only need the first aquifer cell
+        const auto elem = this->simulator_.vanguard().grid().entity(this->first_cell_seed_);
         ElementContext elem_ctx(this->simulator_);
-        const auto& gridView = this->simulator_.gridView();
-        for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
-            elem_ctx.updatePrimaryStencil(elem);
-            const std::size_t cell_index = elem_ctx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
-            const int idx = this->cell_to_aquifer_cell_idx_[cell_index];
-            // we only need the first aquifer cell
-            if (idx != 0) {
+        elem_ctx.updateStencil(elem);
+        const std::size_t num_interior_faces = elem_ctx.numInteriorFaces(/*timeIdx*/ 0);
+        const auto& stencil = elem_ctx.stencil(0);
+        elem_ctx.updateAllIntensiveQuantities();
+        elem_ctx.updateAllExtensiveQuantities();
+
+        for (std::size_t face_idx = 0; face_idx < num_interior_faces; ++face_idx) {
+            const auto& face = stencil.interiorFace(face_idx);
+            // dof index
+            const std::size_t i = face.interiorIndex();
+            const std::size_t j = face.exteriorIndex();
+            // compressed index
+            // const std::size_t I = stencil.globalSpaceIndex(i);
+            const std::size_t J = stencil.globalSpaceIndex(j);
+
+            // ANQR and ANQT only include AQUCON connections, not other
+            // reservoir neighbours or internal aquifer connections.
+            if (!this->connection_cells_.contains(J)) {
                 continue;
             }
 
-            elem_ctx.updateStencil(elem);
-            const std::size_t num_interior_faces = elem_ctx.numInteriorFaces(/*timeIdx*/ 0);
-            const auto& stencil = elem_ctx.stencil(0);
-            elem_ctx.updateAllIntensiveQuantities();
-            elem_ctx.updateAllExtensiveQuantities();
-
-            for (std::size_t face_idx = 0; face_idx < num_interior_faces; ++face_idx) {
-                const auto& face = stencil.interiorFace(face_idx);
-                // dof index
-                const std::size_t i = face.interiorIndex();
-                const std::size_t j = face.exteriorIndex();
-                // compressed index
-                // const std::size_t I = stencil.globalSpaceIndex(i);
-                const std::size_t J = stencil.globalSpaceIndex(j);
-
-                assert(stencil.globalSpaceIndex(i) == cell_index);
-
-                // ANQR and ANQT only include AQUCON connections, not other
-                // reservoir neighbours or internal aquifer connections.
-                if (!this->aquifer_connection_cells_[J] ||
-                    this->cell_to_aquifer_cell_idx_[J] >= 0) {
-                    continue;
-                }
-
-                const Scalar water_flux = getWaterFlux(elem_ctx,face_idx);
-                const std::size_t up_id = water_flux >= 0.0 ? i : j;
-                const Scalar invB = this->inverseFormationVolumeFactor(elem_ctx, up_id);
-                const Scalar face_area = face.area();
-                aquifer_flux += water_flux * invB * face_area;
-            }
-
-            // we only need to handle the first aquifer cell, we can exit loop here
-            break;
+            const Scalar water_flux = getWaterFlux(elem_ctx,face_idx);
+            const std::size_t up_id = water_flux >= 0.0 ? i : j;
+            const Scalar invB = this->inverseFormationVolumeFactor(elem_ctx, up_id);
+            const Scalar face_area = face.area();
+            aquifer_flux += water_flux * invB * face_area;
         }
 
         return aquifer_flux;
@@ -341,10 +326,12 @@ private:
     Scalar pressure_; // aquifer pressure
     bool solution_set_from_restart_ {false};
     bool connects_to_reservoir_ {false};
+    EntitySeed first_cell_seed_ {}; // element of the first aquifer cell, if connects_to_reservoir_
 
-    // TODO: maybe unordered_map can also do the work to save memory?
-    std::vector<int> cell_to_aquifer_cell_idx_;
-    std::vector<bool> aquifer_connection_cells_;
+    // Interior aquifer cells of this process: local index and aquifer cell index.
+    std::vector<std::pair<unsigned, std::size_t>> interior_cells_;
+    // Local indices of the reservoir cells that AQUCON connects to.
+    std::unordered_set<unsigned> connection_cells_;
 };
 
 } // namespace Opm
