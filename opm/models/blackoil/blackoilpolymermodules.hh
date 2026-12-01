@@ -504,13 +504,8 @@ public:
         const auto& viscosityMultiplierTable = params_.plyviscViscosityMultiplierTable_[pvtnumRegionIdx];
         const Evaluation viscosityMultiplier =
             viscosityMultiplierTable.eval(polymerConcentration, /*extrapolate=*/true);
+        // No shortcut for P = 1: Z is 1 there, but dZ/dP = M(v) - 1 is not zero.
         const Scalar viscosityMultiplierValue = scalarValue(viscosityMultiplier);
-
-        const Scalar eps = 1e-14;
-        // return 1.0 if the polymer has no effect on the water.
-        if (std::abs((viscosityMultiplierValue - 1.0)) < eps) {
-            return ToolboxLocal::createConstant(v0, 1.0);
-        }
 
         const std::vector<Scalar>& shearEffectRefLogVelocity =
             params_.plyshlogShearEffectRefLogVelocity_[pvtnumRegionIdx];
