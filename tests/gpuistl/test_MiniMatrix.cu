@@ -21,10 +21,8 @@
 #define BOOST_TEST_MODULE TestMiniMatrix
 
 #include <boost/test/unit_test.hpp>
-#include <cuda_runtime.h>
 #include <opm/simulators/linalg/gpuistl/MiniMatrix.hpp>
 #include <opm/simulators/linalg/gpuistl/MiniVector.hpp>
-#include <opm/simulators/linalg/gpuistl/detail/gpu_safe_call.hpp>
 
 #include "GpuTestHelpers.hpp"
 
