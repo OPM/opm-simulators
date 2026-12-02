@@ -29,8 +29,6 @@
 
 #define BOOST_TEST_MODULE TestGpuEclMaterialLawManager
 
-#include <cuda_runtime.h>
-
 #include <boost/mpl/list.hpp>
 #include <boost/test/unit_test.hpp>
 
@@ -67,7 +65,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -447,52 +447,72 @@ typename Types::GpuManagerBuf buildGpuManager(const typename Types::CpuManager& 
 }
 
 // ---------------------------------------------------------------------------
-// Kernels
+// Pointwise evaluation (see GpuTestHelpers.hpp)
+//
+// The CPU manager's accessors are host only, so the functors that take a
+// manager are GPU only; the CPU side uses lambdas around the same
+// evaluateMaterialLaw().
 // ---------------------------------------------------------------------------
 
 template <class Types>
-__global__ void evaluateMaterialLawKernel(typename Types::GpuManagerView manager,
-                                          const SaturationPoint<typename Types::Traits::Scalar>* points,
-                                          std::size_t numPoints,
-                                          typename Types::PhaseValues* kr,
-                                          typename Types::PhaseValues* pc)
-{
-    using Evaluation = typename Types::Evaluation;
-    using Law = typename Types::GpuMaterialLaw;
+struct KrAndPc {
+    typename Types::PhaseValues kr;
+    typename Types::PhaseValues pc;
+};
 
-    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i >= numPoints) {
-        return;
-    }
-    const auto fs = makeFluidState<Evaluation>(points[i]);
-    const auto& params = manager.materialLawParams(points[i].cell);
-    Law::relativePermeabilities(kr[i], params, fs);
-    Law::capillaryPressures(pc[i], params, fs);
+//! The material law \p Law with the parameters \p params at one point.
+template <class Types, class Law, class Params>
+OPM_HOST_DEVICE KrAndPc<Types>
+evaluateMaterialLaw(const Params& params, const SaturationPoint<typename Types::Traits::Scalar>& p)
+{
+    const auto fs = makeFluidState<typename Types::Evaluation>(p);
+    KrAndPc<Types> out;
+    Law::relativePermeabilities(out.kr, params, fs);
+    Law::capillaryPressures(out.pc, params, fs);
+    return out;
 }
 
-template <class ManagerView>
-__global__ void satnumRegionKernel(ManagerView manager, int* regions, std::size_t numCells)
-{
-    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < numCells) {
-        regions[i] = manager.satnumRegionIdx(static_cast<unsigned>(i));
+template <class Types>
+struct GpuMaterialLawAtPoint {
+    OPM_HOST_DEVICE KrAndPc<Types>
+    operator()(const typename Types::GpuManagerView& manager,
+               const SaturationPoint<typename Types::Traits::Scalar>& p) const
+    {
+        return evaluateMaterialLaw<Types, typename Types::GpuMaterialLaw>(
+            manager.materialLawParams(p.cell), p);
     }
-}
+};
 
-template <class ManagerView, class Scalar>
-__global__ void assembledParamsKernel(ManagerView manager,
-                                      AssembledParams<Scalar>* out,
-                                      std::size_t numCells)
-{
-    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < numCells) {
-        const auto params = manager.materialLawParams(static_cast<unsigned>(i));
-        out[i].gasOilScaled = params.gasOilParams().scaledPoints();
-        out[i].oilWaterScaled = params.oilWaterParams().scaledPoints();
-        out[i].gasOilUnscaled = params.gasOilParams().unscaledPoints();
-        out[i].oilWaterUnscaled = params.oilWaterParams().unscaledPoints();
-        out[i].swl = params.Swl();
+struct GpuSatnumRegion {
+    template <class ManagerView>
+    OPM_HOST_DEVICE int operator()(const ManagerView& manager, unsigned cell) const
+    {
+        return manager.satnumRegionIdx(cell);
     }
+};
+
+template <class Scalar>
+struct GpuAssembledParams {
+    template <class ManagerView>
+    OPM_HOST_DEVICE AssembledParams<Scalar> operator()(const ManagerView& manager,
+                                                       unsigned cell) const
+    {
+        const auto params = manager.materialLawParams(cell);
+        AssembledParams<Scalar> out;
+        out.gasOilScaled = params.gasOilParams().scaledPoints();
+        out.oilWaterScaled = params.oilWaterParams().scaledPoints();
+        out.gasOilUnscaled = params.gasOilParams().unscaledPoints();
+        out.oilWaterUnscaled = params.oilWaterParams().unscaledPoints();
+        out.swl = params.Swl();
+        return out;
+    }
+};
+
+std::vector<unsigned> allCells(std::size_t numCells)
+{
+    std::vector<unsigned> cells(numCells);
+    std::iota(cells.begin(), cells.end(), 0u);
+    return cells;
 }
 
 // ---------------------------------------------------------------------------
@@ -823,45 +843,52 @@ PcCoverage compareWithCpu(const typename Types::CpuManager& cpuManager,
                           const std::vector<double>& cellSwl,
                           bool saturationIsMapped)
 {
-    using Scalar = typename Types::Traits::Scalar;
-    using Evaluation = typename Types::Evaluation;
-    using PhaseValues = typename Types::PhaseValues;
+    const auto gpu = Opm::gpuistl::test::evaluateOnGpu(GpuMaterialLawAtPoint<Types>{},
+                                                       gpuManagerView, points);
+    // The CPU multiplexer, i.e. the path flow uses.
+    const auto cpu = Opm::gpuistl::test::evaluateOnCpu(
+        [](const auto& manager, const auto& p) {
+            return evaluateMaterialLaw<Types, typename Types::CpuMaterialLaw>(
+                manager.materialLawParams(p.cell), p);
+        },
+        cpuManager,
+        points);
 
-    const std::size_t numPoints = points.size();
-    const Opm::gpuistl::GpuBuffer<SaturationPoint<Scalar>> gpuPoints(points);
-    Opm::gpuistl::GpuBuffer<PhaseValues> gpuKr(numPoints);
-    Opm::gpuistl::GpuBuffer<PhaseValues> gpuPc(numPoints);
-
-    evaluateMaterialLawKernel<Types><<<Opm::gpuistl::test::numBlocks(numPoints),
-                                       Opm::gpuistl::test::defaultThreadsPerBlock>>>(
-        gpuManagerView, gpuPoints.data(), numPoints, gpuKr.data(), gpuPc.data());
-    Opm::gpuistl::test::checkLaunchAndSynchronize();
-
-    const auto hostKr = gpuKr.asStdVector();
-    const auto hostPc = gpuPc.asStdVector();
-
-    // Compare with the CPU multiplexer, i.e. the path flow uses.
     PcCoverage coverage;
-    for (std::size_t i = 0; i < numPoints; ++i) {
+    for (std::size_t i = 0; i < points.size(); ++i) {
         const auto& p = points[i];
-        const auto fs = makeFluidState<Evaluation>(p);
-        const auto& cpuParams = cpuManager.materialLawParams(p.cell);
-
-        PhaseValues cpuKr;
-        PhaseValues cpuPc;
-        Types::CpuMaterialLaw::relativePermeabilities(cpuKr, cpuParams, fs);
-        Types::CpuMaterialLaw::capillaryPressures(cpuPc, cpuParams, fs);
-
-        checkPhaseValues(cpuKr, hostKr[i], "kr", p.cell, p.sw, p.sg,
+        checkPhaseValues(cpu[i].kr, gpu[i].kr, "kr", p.cell, p.sw, p.sg,
                          oilKrToleranceFactor(p.sw, p.sg, cellSwl[p.cell]), !p.valueOnly,
                          saturationIsMapped);
-        checkPhaseValues(cpuPc, hostPc[i], "pc", p.cell, p.sw, p.sg, 1.0, !p.valueOnly,
+        checkPhaseValues(cpu[i].pc, gpu[i].pc, "pc", p.cell, p.sw, p.sg, 1.0, !p.valueOnly,
                          saturationIsMapped);
 
-        coverage.anyNonZeroPcow = coverage.anyNonZeroPcow || cpuPc[waterPhaseIdx].value() != 0;
-        coverage.anyNonZeroPcgo = coverage.anyNonZeroPcgo || cpuPc[gasPhaseIdx].value() != 0;
+        coverage.anyNonZeroPcow = coverage.anyNonZeroPcow || cpu[i].pc[waterPhaseIdx].value() != 0;
+        coverage.anyNonZeroPcgo = coverage.anyNonZeroPcgo || cpu[i].pc[gasPhaseIdx].value() != 0;
     }
     return coverage;
+}
+
+/*!
+ * \brief Compare the SATNUM region of every cell on the GPU with the CPU
+ *        manager. Returns the GPU's regions.
+ */
+template <class CpuManager, class GpuManagerView>
+std::vector<int> checkSatnumRegions(const CpuManager& cpuManager,
+                                    const GpuManagerView& gpuManagerView,
+                                    std::size_t numCells)
+{
+    const auto cells = allCells(numCells);
+    const auto cpu = Opm::gpuistl::test::evaluateOnCpu(
+        [](const auto& manager, unsigned cell) { return manager.satnumRegionIdx(cell); },
+        cpuManager,
+        cells);
+    auto gpu = Opm::gpuistl::test::evaluateOnGpu(GpuSatnumRegion{}, gpuManagerView, cells);
+    Opm::gpuistl::test::checkResults(
+        cpu, gpu, std::equal_to<>{},
+        [&cells](std::size_t i) { return "cell " + std::to_string(cells[i]); },
+        "SATNUM region");
+    return gpu;
 }
 
 template <class Scalar>
@@ -923,21 +950,12 @@ PcCoverage checkEpsManagerMatchesCpu(const typename Types::CpuManager& cpuManage
     BOOST_CHECK_EQUAL(gpuManagerBuf.hasPerCellEndpoints(), expectPerCellEndpoints);
     BOOST_CHECK_EQUAL(gpuManagerBuf.numMaterialLawRegions(), 2u);
 
-    // SATNUM lookup.
-    Opm::gpuistl::GpuBuffer<int> regions(numCells);
-    satnumRegionKernel<<<1, 32>>>(gpuManagerView, regions.data(), numCells);
-    Opm::gpuistl::test::checkLaunchAndSynchronize();
-    const auto hostRegions = regions.asStdVector();
-    for (unsigned cell = 0; cell < numCells; ++cell) {
-        BOOST_CHECK_EQUAL(hostRegions[cell], cpuManager.satnumRegionIdx(cell));
-    }
+    checkSatnumRegions(cpuManager, gpuManagerView, numCells);
 
     // Assembled parameters, field by field. They are copies of the CPU
     // values, so they must match exactly.
-    Opm::gpuistl::GpuBuffer<AssembledParams<Scalar>> assembled(numCells);
-    assembledParamsKernel<<<1, 32>>>(gpuManagerView, assembled.data(), numCells);
-    Opm::gpuistl::test::checkLaunchAndSynchronize();
-    const auto hostAssembled = assembled.asStdVector();
+    const auto hostAssembled = Opm::gpuistl::test::evaluateOnGpu(
+        GpuAssembledParams<Scalar>{}, gpuManagerView, allCells(numCells));
     for (unsigned cell = 0; cell < numCells; ++cell) {
         const auto& gpu = hostAssembled[cell];
         const auto& cpuGasOil = cpuGasOilEpsParams(cpuManager, cell);
@@ -986,14 +1004,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SatnumRegionLookupMatchesCpu, Scalar, ScalarTypes)
     auto gpuManagerView = Opm::gpuistl::make_view(gpuManagerBuf);
     BOOST_CHECK_EQUAL(gpuManagerBuf.numMaterialLawRegions(), 2u);
 
-    Opm::gpuistl::GpuBuffer<int> regions(numCells);
-    satnumRegionKernel<<<1, 32>>>(gpuManagerView, regions.data(), numCells);
-    Opm::gpuistl::test::checkLaunchAndSynchronize();
-
-    const auto hostRegions = regions.asStdVector();
-    for (std::size_t cell = 0; cell < numCells; ++cell) {
-        BOOST_CHECK_EQUAL(hostRegions[cell], cpuManager.satnumRegionIdx(static_cast<unsigned>(cell)));
-    }
+    const auto hostRegions = checkSatnumRegions(cpuManager, gpuManagerView, numCells);
     // SATNUM 1 2 2 1, zero-based.
     BOOST_CHECK_EQUAL(hostRegions[0], 0);
     BOOST_CHECK_EQUAL(hostRegions[1], 1);
