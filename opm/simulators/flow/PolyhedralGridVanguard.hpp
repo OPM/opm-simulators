@@ -112,6 +112,7 @@ public:
         : FlowBaseVanguard<TypeTag>(simulator)
         , simulator_(simulator)
     {
+        FlowGenericVanguard::refuseDualContinuum(this->eclState(), "PolyhedralGrid");
         this->callImplementationInit();
         // add a copy in standard vector format to fullfill new interface
         const int* globalcellorg = this->grid().globalCell();

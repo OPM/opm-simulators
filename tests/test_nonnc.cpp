@@ -35,6 +35,8 @@
 
 #include <opm/simulators/flow/Transmissibility.hpp>
 
+#include "TestTransmissibility.hpp"
+
 using namespace Opm;
 
 const int dimWorld = 3;
@@ -64,27 +66,6 @@ init_unit_test_func()
 {
     return true;
 }
-
-// Class extending EclTransmissibility, such that we can access the protected member trans_ to check its contents
-template<class Grid, class GridView, class ElementMapper, class CartesianIndexMapper, class Scalar>
-class TestTransmissibility : public Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>
-{
-    using ParentType = Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>;
-    public:
-        TestTransmissibility(const EclipseState& eclState,
-                             const GridView& gridView,
-                             const CartesianIndexMapper& cartMapper,
-                             const Grid& grid,
-                             std::function<std::array<double,dimWorld>(int)> centroids,
-                             bool enableEnergy,
-                             bool enableDiffusivity,
-                             bool enableDispersivity)
-            : ParentType(eclState,gridView,cartMapper,grid,centroids,
-                         enableEnergy,enableDiffusivity,enableDispersivity) {}
-        auto getTransmissibilitymap() {
-            return this->trans_;
-        }
-};
 
 BOOST_AUTO_TEST_CASE(NoNNC)
 {

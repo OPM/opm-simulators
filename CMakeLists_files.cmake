@@ -508,6 +508,8 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_group_control_retention.cpp
   tests/test_group_higher_constraints.cpp
   tests/test_drsdt_initial_rs.cpp
+  tests/test_dualporosity_keywords.cpp
+  tests/test_dualporosity_trans.cpp
   tests/test_numaquifer_equilibration.cpp
   tests/test_equil.cpp
   tests/test_explicitinitialsaturations.cpp
