@@ -20,12 +20,14 @@
 
 #define BOOST_TEST_MODULE TestDualPorosityKeywords
 
+#include <opm/simulators/flow/FlowGenericVanguard.hpp>
 #include <opm/simulators/flow/KeywordValidation.hpp>
 #include <opm/simulators/utils/UnsupportedFlowKeywords.hpp>
 
 #include <opm/common/utility/OpmInputError.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
+#include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/Parser/ErrorGuard.hpp>
 #include <opm/input/eclipse/Parser/ParseContext.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
@@ -33,6 +35,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <initializer_list>
+#include <stdexcept>
 #include <string>
 
 // The dual-continuum keywords as flow validates a deck: the supported ones pass, and each one that is
@@ -111,4 +114,51 @@ BOOST_AUTO_TEST_CASE(DeferredDualPorosityKeywordsStopTheRun)
         BOOST_CHECK_MESSAGE(!hasErrors(deck, /*lowStrictness=*/true),
                             std::string{kw.name} + " must only warn with --parsing-strictness=low");
     }
+}
+
+namespace {
+
+Opm::EclipseState dualContinuumState(const std::string& runspec, const std::string& props = "")
+{
+    const std::string deck = "RUNSPEC\nOIL\nWATER\nDIMENS\n 2 1 4 /\nDUALPORO\n" + runspec + R"(GRID
+DX
+ 8*100. /
+DY
+ 8*100. /
+DZ
+ 8*10. /
+TOPS
+ 2*2000. 2*2010. 2*2000. 2*2010. /
+PORO
+ 8*0.2 /
+PERMX
+ 8*1.0 /
+SIGMA
+ 0.12 /
+)" + props + "END";
+    return Opm::EclipseState(Opm::Parser{}.parseString(deck));
+}
+
+} // namespace
+
+// Heat conduction, diffusion and dispersion have no matrix-fracture coupling, so they are refused.
+BOOST_AUTO_TEST_CASE(DualContinuumWithThermalDiffusionOrDispersionIsRefused)
+{
+    using Opm::FlowGenericVanguard;
+
+    FlowGenericVanguard::checkDualContinuumSupport(dualContinuumState(""));
+
+    BOOST_CHECK_THROW(FlowGenericVanguard::checkDualContinuumSupport(dualContinuumState("THERMAL\n")),
+                      std::runtime_error);
+    BOOST_CHECK_THROW(FlowGenericVanguard::checkDualContinuumSupport(dualContinuumState("DIFFUSE\n")),
+                      std::runtime_error);
+    BOOST_CHECK_THROW(FlowGenericVanguard::checkDualContinuumSupport(dualContinuumState("", "DISPERC\n 8*0.5 /\n")),
+                      std::runtime_error);
+}
+
+// Only the CpGrid vanguard builds the dual grid.
+BOOST_AUTO_TEST_CASE(DualContinuumIsRefusedOnOtherGrids)
+{
+    BOOST_CHECK_THROW(Opm::FlowGenericVanguard::refuseDualContinuum(dualContinuumState(""), "PolyhedralGrid"),
+                      std::runtime_error);
 }

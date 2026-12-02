@@ -38,6 +38,8 @@
 #include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquiferCell.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/EclipseState/Runspec.hpp>
+#include <opm/input/eclipse/EclipseState/SimulationConfig/RockConfig.hpp>
+#include <opm/input/eclipse/EclipseState/SimulationConfig/SimulationConfig.hpp>
 #include <opm/input/eclipse/EclipseState/SummaryConfig/SummaryConfig.hpp>
 
 #include <opm/input/eclipse/Python/Python.hpp>
@@ -308,6 +310,34 @@ void FlowGenericVanguard::updateOutputDir_(std::string outputDir,
     ioConfig.setEclCompatibleRST(enableEclCompatFile);
 }
 
+void FlowGenericVanguard::checkDualContinuumSupport(const EclipseState& eclState)
+{
+    if (!eclState.runspec().porosityModel().dualContinuum()) {
+        return;
+    }
+
+    const auto& config = eclState.getSimulationConfig();
+    const char* keyword = config.isThermal() ? "THERMAL"
+        : config.isDiffusive() ? "DIFFUSE"
+        : config.rock_config().dispersion() ? "DISPERC"
+        : nullptr;
+    if (keyword) {
+        OPM_THROW(std::runtime_error,
+                  std::string{keyword} + " cannot be combined with DUALPORO or DUALPERM: the "
+                  "matrix-fracture coupling is a transmissibility only, it has no heat conduction, "
+                  "diffusion or dispersion.");
+    }
+}
+
+void FlowGenericVanguard::refuseDualContinuum(const EclipseState& eclState, const std::string& gridName)
+{
+    if (eclState.runspec().porosityModel().dualContinuum()) {
+        OPM_THROW(std::runtime_error,
+                  "DUALPORO and DUALPERM cannot be run on the " + gridName + ": only the CpGrid "
+                  "builds the dual grid.");
+    }
+}
+
 void FlowGenericVanguard::init()
 {
     // Make proper case name.
@@ -346,6 +376,7 @@ void FlowGenericVanguard::init()
         this->defineSimulationModel(std::move(this->modelParams_));
     }
 
+    checkDualContinuumSupport(*this->eclState_);
 
     if (!this->summaryState_) {
         this->summaryState_ = std::make_unique<SummaryState>

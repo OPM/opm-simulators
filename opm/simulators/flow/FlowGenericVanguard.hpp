@@ -124,6 +124,22 @@ public:
     static SimulationModelParams modelParams_;
 
     /*!
+     * \brief Refuses a dual-continuum run with a transfer that has no matrix-fracture coupling.
+     *
+     * The matrix-fracture coupling is a transmissibility only. Heat conduction, diffusion and
+     * dispersion between the matrix and the fracture are not defined, so THERMAL, DIFFUSE and
+     * DISPERC are refused when the deck has DUALPORO or DUALPERM.
+     */
+    static void checkDualContinuumSupport(const EclipseState& eclState);
+
+    /*!
+     * \brief Refuses a dual-continuum run on a grid that is not a CpGrid.
+     *
+     * Only the CpGrid vanguard builds the dual grid, with a continuum per half of the layers.
+     */
+    static void refuseDualContinuum(const EclipseState& eclState, const std::string& gridName);
+
+    /*!
      * \brief Constructor.
      * \details Needs to be in compile unit.
      */

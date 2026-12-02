@@ -119,6 +119,7 @@ public:
     explicit AluGridVanguard(Simulator& simulator)
         : FlowBaseVanguard<TypeTag>(simulator)
     {
+        FlowGenericVanguard::refuseDualContinuum(this->eclState(), "ALUGrid");
       this->mpiRank = FlowGenericVanguard::comm().rank();
       this->callImplementationInit();
     }
