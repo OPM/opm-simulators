@@ -24,10 +24,9 @@
 #include <cuda_runtime.h>
 #include <opm/simulators/linalg/gpuistl/MiniMatrix.hpp>
 #include <opm/simulators/linalg/gpuistl/MiniVector.hpp>
-#include <opm/simulators/linalg/gpuistl/gpu_smart_pointer.hpp>
 #include <opm/simulators/linalg/gpuistl/detail/gpu_safe_call.hpp>
 
-#include <utility> // for std::ignore
+#include "GpuTestHelpers.hpp"
 
 using MatType = Opm::gpuistl::MiniMatrix<double, 3>;
 
@@ -41,9 +40,7 @@ BOOST_AUTO_TEST_CASE(TestPassingMatrixToKernel)
 {
     MatType m{};
     doNothingKernel<<<1, 1>>>(m);
-    std::ignore = cudaDeviceSynchronize();
-    cudaError_t err = cudaGetLastError();
-    BOOST_CHECK(err == cudaSuccess);
+    Opm::gpuistl::test::checkLaunchAndSynchronize();
 }
 
 __global__ void MiniMatrixOperationsInKernel(MatType m1, MatType m2, bool* result)
@@ -74,14 +71,7 @@ BOOST_AUTO_TEST_CASE(TestMiniMatrixOperationsDefined)
 {
     MatType m1 = 1.0;
     MatType m2 = 1.0;
-    auto d_result = Opm::gpuistl::make_gpu_unique_ptr<bool>(true);
-
-    MiniMatrixOperationsInKernel<<<1, 1>>>(m1, m2, d_result.get());
-    std::ignore = cudaDeviceSynchronize();
-    cudaError_t err = cudaGetLastError();
-    BOOST_CHECK(err == cudaSuccess);
-
-    bool h_result = Opm::gpuistl::copyFromGPU(d_result.get());
+    const bool h_result = Opm::gpuistl::test::runSingleThreadKernel<bool>(MiniMatrixOperationsInKernel, m1, m2);
     BOOST_CHECK(h_result);
 }
 
@@ -94,14 +84,7 @@ __global__ void WriteToMatrixInKernel(MatType* m)
 
 BOOST_AUTO_TEST_CASE(TestWritingToMatrixInKernel)
 {
-    auto d_m = Opm::gpuistl::make_gpu_unique_ptr<MatType>();
-
-    WriteToMatrixInKernel<<<1, 1>>>(d_m.get());
-    std::ignore = cudaDeviceSynchronize();
-    cudaError_t err = cudaGetLastError();
-    BOOST_CHECK(err == cudaSuccess);
-
-    MatType h_m = Opm::gpuistl::copyFromGPU(d_m.get());
+    const MatType h_m = Opm::gpuistl::test::runSingleThreadKernel<MatType>(WriteToMatrixInKernel);
 
     BOOST_CHECK(h_m[1][1] == 3.14);
 }
