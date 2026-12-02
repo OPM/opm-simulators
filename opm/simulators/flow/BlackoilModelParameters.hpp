@@ -151,7 +151,7 @@ struct UseImplicitIpr { static constexpr bool value = true; };
 struct CheckGroupConstraintsInnerWellIterations { static constexpr bool value = true; };
 
 // Network solver parameters
-struct InjectionNetworkSolver { static constexpr auto value = "fixedpoint"; };
+struct InjectionNetworkSolver { static constexpr auto value = "newton"; };
 struct NetworkMaxStrictOuterIterations { static constexpr int value = 10; };
 struct NetworkMaxOuterIterations { static constexpr int value = 3; };
 struct NetworkMaxSubIterations { static constexpr int value = 100; };

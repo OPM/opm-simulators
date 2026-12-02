@@ -272,8 +272,9 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::NetworkMaxSubIterations>
         ("Maximum number of sub-iterations to update network pressures (within a single well/group control update)");
     Parameters::Register<Parameters::InjectionNetworkSolver>
-        ("How the injection networks are solved: 'fixedpoint' relaxes the node pressures against the wells, "
-         "'newton' solves for the node pressures, the wells and the sharing of the group targets together. "
+        ("How the injection networks are solved: 'newton' solves for the node pressures, the wells and the "
+         "sharing of the group targets together, and stops the run on what it does not support; "
+         "'fixedpoint' relaxes the node pressures against the wells, as master does. "
          "The production network is always solved by the fixed point");
     Parameters::Register<Parameters::RcNetworkLooseCoupling>
         ("Reservoir coupling: exchange master/slave network pressures and rates only once per master outer "

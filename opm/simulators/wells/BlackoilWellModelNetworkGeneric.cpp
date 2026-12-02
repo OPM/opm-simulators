@@ -496,7 +496,7 @@ solveInjectionNetwork(const details::NetworkDescriptor& descriptor,
     // fixed point without noticing.
     const auto unsupported = [&](const std::string& what) {
         OPM_THROW(std::logic_error,
-                  fmt::format("--injection-network-solver=newton does not support {} "
+                  fmt::format("The Newton solve of injection networks does not support {} "
                               "(the {} injection network at report step {}). "
                               "--injection-network-solver=fixedpoint solves it as master does.",
                               what, is_gas ? "gas" : "water", reportStepIdx + 1));
@@ -941,9 +941,10 @@ reportInjectionSolver()
     this->injection_solver_reported_ = true;
     if (well_model_.terminalOutput()) {
         OpmLog::info(this->newton_injection_
-                     ? "The injection networks are solved by Newton (--injection-network-solver=newton)."
-                     : "The injection networks are solved by the fixed point, as in master. "
-                       "--injection-network-solver=newton solves them by Newton.");
+                     ? "The injection networks are solved by Newton (the default; "
+                       "--injection-network-solver=fixedpoint solves them as master does)."
+                     : "The injection networks are solved by the fixed point, as in master "
+                       "(--injection-network-solver=fixedpoint).");
     }
 }
 
