@@ -820,10 +820,40 @@ getReservoirConvergence(const double reportTime,
     const bool relax_iter_cnv = this->param_.min_strict_cnv_iter_ >= 0 &&
                                 iterCtx.shouldRelax(this->param_.min_strict_cnv_iter_);
 
+    std::vector<Scalar> CNV(numComp);
+    for (int compIdx = 0; compIdx < numComp; ++compIdx) {
+        CNV[compIdx] = B_avg[compIdx] * dt * maxCoeff[compIdx];
+    }
+
+    // Largest CNV value relative to its strict tolerance.
+    const auto scaledMaxCnv = [this, numComp](const std::vector<Scalar>& cnv)
+    {
+        Scalar maxScaled = 0.0;
+        for (int compIdx = 0; compIdx < numComp; ++compIdx) {
+            const Scalar tol = (has_energy_ && compIdx == contiEnergyEqIdx)
+                ? this->param_.tolerance_cnv_energy_
+                : this->param_.tolerance_cnv_;
+            maxScaled = std::max(maxScaled, cnv[compIdx] / tol);
+        }
+        return maxScaled;
+    };
+
+    // Do not use the pore-volume fraction relaxation if the first
+    // Newton update increased the CNV residual.  Otherwise, a state
+    // made worse by a single (inexact) update may be accepted although
+    // the strict CNV tolerance was never met.  This typically happens
+    // when slow pressure transients are not resolved by the first
+    // linear solve, e.g. with large time steps.
+    const bool first_update_increased_cnv =
+        iterCtx.iteration() == 1 && !iterCtx.inLocalSolve() &&
+        this->residual_norms_history_.size() == 1 &&
+        static_cast<int>(this->residual_norms_history_.front().size()) == numComp &&
+        scaledMaxCnv(CNV) > scaledMaxCnv(this->residual_norms_history_.front());
+
     // Note trailing parentheses here, just before the final
     // semicolon.  This is an immediately invoked function
     // expression which calculates a single boolean value.
-    const auto relax_pv_fraction_cnv =
+    const auto pv_fraction_cnv_violation_small =
         [&report, this, eligible = pvSum - numAquiferPvSum]()
     {
         const auto& cnvPvSplit = report.cnvPvSplit().first;
@@ -834,6 +864,8 @@ getReservoirConvergence(const double reportTime,
         return cnvPvSum < this->param_.relaxed_max_pv_fraction_ * eligible &&
             cnvPvSum > 0.0;
     }();
+    const bool relax_pv_fraction_cnv =
+        pv_fraction_cnv_violation_small && !first_update_increased_cnv;
 
     // If tolerances for solution changes are met, we use the
     // relaxed cnv tolerance. Note that all tolerances > 0.0
@@ -882,11 +914,9 @@ getReservoirConvergence(const double reportTime,
     const auto tol_eb = use_relaxed_mb ?  this->param_.tolerance_energy_balance_relaxed_ : this->param_.tolerance_energy_balance_;
 
     // Finish computation
-    std::vector<Scalar> CNV(numComp);
     std::vector<Scalar> mass_balance_residual(numComp);
     for (int compIdx = 0; compIdx < numComp; ++compIdx)
     {
-        CNV[compIdx]                    = B_avg[compIdx] * dt * maxCoeff[compIdx];
         mass_balance_residual[compIdx]  = std::abs(B_avg[compIdx]*R_sum[compIdx]) * dt / pvSum;
         residual_norms.push_back(CNV[compIdx]);
     }
