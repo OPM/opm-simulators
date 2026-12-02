@@ -1490,6 +1490,10 @@ assignGroupValues(const int                               reportStepIdx,
         auto& gdata = gvalues[gname];
         this->assignGroupControl(grup, gdata);
         BlackoilWellModelGuideRates(*this).assignGroupGuideRates(grup, groupGuideRates, gdata);
+
+        if (const auto rate = this->groupState().gconsump_limited_rate(gname); rate.has_value()) {
+            gdata.gasConsumptionRate = static_cast<double>(*rate);
+        }
     }
 }
 
