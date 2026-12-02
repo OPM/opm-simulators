@@ -34,6 +34,7 @@
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
 
+#include <opm/simulators/flow/CnvRelaxation.hpp>
 #include <opm/simulators/flow/countGlobalCells.hpp>
 
 #include <algorithm>
@@ -825,30 +826,13 @@ getReservoirConvergence(const double reportTime,
         CNV[compIdx] = B_avg[compIdx] * dt * maxCoeff[compIdx];
     }
 
-    // Largest CNV value relative to its strict tolerance.
-    const auto scaledMaxCnv = [this, numComp](const std::vector<Scalar>& cnv)
-    {
-        Scalar maxScaled = 0.0;
-        for (int compIdx = 0; compIdx < numComp; ++compIdx) {
-            const Scalar tol = (has_energy_ && compIdx == contiEnergyEqIdx)
-                ? this->param_.tolerance_cnv_energy_
-                : this->param_.tolerance_cnv_;
-            maxScaled = std::max(maxScaled, cnv[compIdx] / tol);
-        }
-        return maxScaled;
-    };
-
-    // Do not use the pore-volume fraction relaxation if the first
-    // Newton update increased the CNV residual.  Otherwise, a state
-    // made worse by a single (inexact) update may be accepted although
-    // the strict CNV tolerance was never met.  This typically happens
-    // when slow pressure transients are not resolved by the first
-    // linear solve, e.g. with large time steps.
     const bool first_update_increased_cnv =
-        iterCtx.iteration() == 1 && !iterCtx.inLocalSolve() &&
-        this->residual_norms_history_.size() == 1 &&
-        static_cast<int>(this->residual_norms_history_.front().size()) == numComp &&
-        scaledMaxCnv(CNV) > scaledMaxCnv(this->residual_norms_history_.front());
+        CnvRelaxation::firstUpdateIncreasedCnv(
+            iterCtx, this->residual_norms_history_, CNV,
+            CnvRelaxation::StrictCnvTolerances<Scalar>{
+                this->param_.tolerance_cnv_,
+                this->param_.tolerance_cnv_energy_,
+                has_energy_ ? static_cast<int>(contiEnergyEqIdx) : -1});
 
     // Note trailing parentheses here, just before the final
     // semicolon.  This is an immediately invoked function
@@ -864,8 +848,6 @@ getReservoirConvergence(const double reportTime,
         return cnvPvSum < this->param_.relaxed_max_pv_fraction_ * eligible &&
             cnvPvSum > 0.0;
     }();
-    const bool relax_pv_fraction_cnv =
-        pv_fraction_cnv_violation_small && !first_update_increased_cnv;
 
     // If tolerances for solution changes are met, we use the
     // relaxed cnv tolerance. Note that all tolerances > 0.0
@@ -886,11 +868,17 @@ getReservoirConvergence(const double reportTime,
             (!use_drv_tol || (maxSolUpd.dRvMax > 0.0 && maxSolUpd.dRvMax < this->param_.tolerance_max_drv_));
     }
 
-    // Determine if relaxed CNV tolerances should be used
-    const bool use_relaxed_cnv = relax_final_iteration_cnv
-        || relax_pv_fraction_cnv
-        || relax_iter_cnv
-        || relax_dsol_cnv;
+    // Determine if relaxed CNV tolerances should be used, and which
+    // condition granted the relaxation.
+    const auto cnv_relax_source = CnvRelaxation::relaxationSource({
+        .finalIteration = relax_final_iteration_cnv,
+        .iterationCount = relax_iter_cnv,
+        .pvFractionSmall = pv_fraction_cnv_violation_small,
+        .firstUpdateIncreasedCnv = first_update_increased_cnv,
+        .solutionChange = relax_dsol_cnv,
+    });
+    const bool use_relaxed_cnv =
+        cnv_relax_source != ConvergenceReport::CnvRelaxSource::None;
 
     // Ensure that CNV convergence criteria is met when max.
     // solution change tolerances have been fulfilled
@@ -899,17 +887,9 @@ getReservoirConvergence(const double reportTime,
     const auto tol_cnv = use_relaxed_cnv ? tolerance_cnv_relaxed : this->param_.tolerance_cnv_;
     const auto tol_mb  = use_relaxed_mb ? this->param_.tolerance_mb_relaxed_ : this->param_.tolerance_mb_;
 
-    // Record which condition granted the relaxation, so the accepted state's quality is
-    // visible in the output. Order mirrors the code's own precedence.
-    {
-        using RS = ConvergenceReport::CnvRelaxSource;
-        const auto source = relax_dsol_cnv          ? RS::SolChange
-                          : relax_pv_fraction_cnv   ? RS::PvFraction
-                          : relax_final_iteration_cnv ? RS::FinalIter
-                          : relax_iter_cnv          ? RS::IterCount
-                                                    : RS::None;
-        report.setCnvRelaxation(source, static_cast<double>(tol_cnv));
-    }
+    // Record the relaxation source, so the accepted state's quality is
+    // visible in the output.
+    report.setCnvRelaxation(cnv_relax_source, static_cast<double>(tol_cnv));
     const auto tol_cnv_energy = use_relaxed_cnv ? this->param_.tolerance_cnv_energy_relaxed_ : this->param_.tolerance_cnv_energy_;
     const auto tol_eb = use_relaxed_mb ?  this->param_.tolerance_energy_balance_relaxed_ : this->param_.tolerance_energy_balance_;
 
