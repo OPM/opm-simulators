@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -223,20 +224,19 @@ update(const bool mandatory_network_balance,
                 well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
             }
         };
-        const bool newton_injection = this->newtonForInjection()
-            && details::anyInjectionNetworkActive(well_model_.schedule(), episodeIdx);
+        const bool injection_networks = details::anyInjectionNetworkActive(well_model_.schedule(), episodeIdx);
+        if (injection_networks) {
+            this->reportInjectionSolver();
+        }
+        const bool newton_injection = this->newtonForInjection() && injection_networks;
         fixed_point_update(newton_injection ? details::DomainScope::Production
                                             : details::DomainScope::All);
         if (newton_injection) {
             // After production, which the groups' injection targets may follow.
             const bool more_production_update = more_network_sub_update;
             const auto production_imbalance = network_imbalance;
-            if (const auto injection = this->updateInjectionNetworks(dt, tolerance, deferred_logger)) {
-                more_network_sub_update = injection->first;
-                network_imbalance = injection->second;
-            } else {
-                fixed_point_update(details::DomainScope::Injection);
-            }
+            std::tie(more_network_sub_update, network_imbalance) =
+                this->updateInjectionNetworks(dt, tolerance, deferred_logger);
             more_network_sub_update = more_network_sub_update || more_production_update;
             network_imbalance = std::max(network_imbalance, production_imbalance);
         }
@@ -278,7 +278,7 @@ refreshInjectorNetworkData(DeferredLogger& deferred_logger)
 }
 
 template<typename TypeTag>
-std::optional<std::pair<bool, typename BlackoilWellModelNetwork<TypeTag>::Scalar>>
+std::pair<bool, typename BlackoilWellModelNetwork<TypeTag>::Scalar>
 BlackoilWellModelNetwork<TypeTag>::
 updateInjectionNetworks(const double dt,
                         const Scalar tolerance,
@@ -298,9 +298,6 @@ updateInjectionNetworks(const double dt,
     for (int round = 0; round < max_rounds; ++round) {
         this->refreshInjectorNetworkData(deferred_logger);
         const auto outcome = this->solveInjectionNetworks(episodeIdx);
-        if (!outcome.solved) {
-            return {};
-        }
         change = outcome.pressure_change;
         const bool same_pressures = change <= tolerance;
         const bool settled = same_pressures && !outcome.controls_changed;

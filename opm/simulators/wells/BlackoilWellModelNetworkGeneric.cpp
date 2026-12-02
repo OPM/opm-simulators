@@ -23,12 +23,15 @@
 #include <config.h>
 #include <opm/simulators/wells/BlackoilWellModelNetworkGeneric.hpp>
 
+#include <opm/common/ErrorMacros.hpp>
+#include <opm/common/Exceptions.hpp>
 #include <opm/common/TimingMacros.hpp>
 
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
 
-#include <opm/input/eclipse/Schedule/Schedule.hpp>
+#include <opm/input/eclipse/Schedule/Group/GroupSatelliteInjection.hpp>
 #include <opm/input/eclipse/Schedule/Network/Balance.hpp>
+#include <opm/input/eclipse/Schedule/Schedule.hpp>
 
 #include <opm/simulators/wells/BlackoilWellModelGeneric.hpp>
 #include <opm/simulators/wells/GroupStateHelper.hpp>
@@ -49,6 +52,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -474,11 +478,10 @@ struct BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::InjectionSolution
 };
 
 template<typename Scalar, typename IndexTraits>
-std::optional<typename BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::InjectionSolution>
+typename BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::InjectionSolution
 BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
 solveInjectionNetwork(const details::NetworkDescriptor& descriptor,
-                      const int reportStepIdx,
-                      std::string& why) const
+                      const int reportStepIdx) const
 {
     OPM_TIMEFUNCTION();
     using System = NetworkSolve::InjectionSystem<Scalar>;
@@ -489,9 +492,17 @@ solveInjectionNetwork(const details::NetworkDescriptor& descriptor,
     const InjectorType injector_type = is_gas ? InjectorType::GAS : InjectorType::WATER;
     const auto& pu = well_model_.phaseUsage();
     const int canonical_phase = is_gas ? IndexTraits::gasPhaseIdx : IndexTraits::waterPhaseIdx;
+    // What the solve does not handle ends the run: a tester must not get the
+    // fixed point without noticing.
+    const auto unsupported = [&](const std::string& what) {
+        OPM_THROW(std::logic_error,
+                  fmt::format("--injection-network-solver=newton does not support {} "
+                              "(the {} injection network at report step {}). "
+                              "--injection-network-solver=fixedpoint solves it as master does.",
+                              what, is_gas ? "gas" : "water", reportStepIdx + 1));
+    };
     if (!pu.phaseIsActive(canonical_phase)) {
-        why = "the injected phase is not active";
-        return {};
+        unsupported("a network of a phase that is not active");
     }
     const int phase_pos = pu.canonicalToActivePhaseIdx(canonical_phase);
 
@@ -502,11 +513,16 @@ solveInjectionNetwork(const details::NetworkDescriptor& descriptor,
     const auto& guide_rate = well_model_.guideRate();
 
     for (const auto& name : schedule.groupNames(reportStepIdx)) {
-        if (schedule.getGroup(name, reportStepIdx).hasSatelliteInjection()) {
-            why = fmt::format("{} has satellite injection", name);
-            return {};
+        if (schedule.getGroup(name, reportStepIdx).hasSatelliteInjection()
+            && schedule[reportStepIdx].satelliteInjection(name).rateIndex(phase).has_value()) {
+            unsupported(fmt::format("satellite injection of the phase (GSATINJE, group {})", name));
         }
     }
+#ifdef RESERVOIR_COUPLING_ENABLED
+    if (helper.rescoup().isMaster()) {
+        unsupported("reservoir coupling");
+    }
+#endif
 
     System system(*well_model_.getVFPProperties().getInj(), phase);
 
@@ -536,8 +552,7 @@ solveInjectionNetwork(const details::NetworkDescriptor& descriptor,
             continue;
         }
         if (!network.node(top).terminal_pressure().has_value()) {
-            why = fmt::format("the tree under {} has no fixed pressure", top);
-            return {};
+            unsupported(fmt::format("a tree without a fixed pressure at its top ({})", top));
         }
         std::size_t next = order.size();
         addNode(top, -1, NetworkSolve::NoTable);
@@ -549,8 +564,7 @@ solveInjectionNetwork(const details::NetworkDescriptor& descriptor,
                     continue;
                 }
                 if (network.node(child).as_choke()) {
-                    why = fmt::format("{} is a choke", child);
-                    return {};
+                    unsupported(fmt::format("an automatic choke ({})", child));
                 }
                 addNode(child, node_index.at(parent), branch.vfp_table().value_or(NetworkSolve::NoTable));
             }
@@ -704,9 +718,9 @@ solveInjectionNetwork(const details::NetworkDescriptor& descriptor,
             w.group = groupIndex(*controlling.group, pvt_region);
             w.group_efficiency = well_efficiency * controlling.efficiency;
             if (controlling.available && controlling.guided) {
-                why = fmt::format("a group between {} and {} has a guide rate of its own",
-                                  well.name(), *controlling.group);
-                return {};
+                unsupported(fmt::format("a guide rate of its own (GCONINJE item 9) for a group between "
+                                        "well {} and group {}, whose target it shares",
+                                        well.name(), *controlling.group));
             }
             w.takes_share = controlling.available && well.predictionMode()
                 && well.isAvailableForGroupControl() && entry[CanFlow] > Scalar{0};
@@ -747,8 +761,8 @@ solveInjectionNetwork(const details::NetworkDescriptor& descriptor,
                 }
             }
             if (!w.takes_share && !w.bhp_limit && !w.rate_limit && w.vfp_table == NetworkSolve::NoTable) {
-                why = fmt::format("{} has no limit", well.name());
-                return {};
+                unsupported(fmt::format("a well without a limit (well {}: no group target, no BHP, "
+                                        "RATE or RESV limit, no tubing table)", well.name()));
             }
         }
         system.addWell(std::move(w));
@@ -785,9 +799,11 @@ solveInjectionNetwork(const details::NetworkDescriptor& descriptor,
         return out;
     };
     if (!result.converged) {
-        why = fmt::format("not converged in {} iterations, residual {:.3g} bar:{}",
-                          result.iterations, result.residual, describe());
-        return {};
+        OPM_THROW(NumericalProblem,
+                  fmt::format("The Newton solve of the {} injection network did not converge "
+                              "at report step {}: {} iterations, residual {:.3g} bar:{}",
+                              is_gas ? "gas" : "water", reportStepIdx + 1,
+                              result.iterations, result.residual, describe()));
     }
     OpmLog::debug(fmt::format("Network: {} injection network solved in {} iterations:{}",
                               is_gas ? "gas" : "water", result.iterations, describe()));
@@ -904,27 +920,31 @@ solveInjectionNetworks(const int reportStepIdx)
     InjectionSolve outcome;
     std::vector<std::pair<details::NetworkDescriptor, InjectionSolution>> solutions;
     for (const auto& network : details::activeNetworks(well_model_.schedule(), reportStepIdx)) {
-        if (network.domain == details::NetworkDomain::Production) {
-            continue;
+        if (network.domain != details::NetworkDomain::Production) {
+            solutions.emplace_back(network, this->solveInjectionNetwork(network, reportStepIdx));
         }
-        std::string why;
-        auto solution = this->solveInjectionNetwork(network, reportStepIdx, why);
-        if (!solution.has_value()) {
-            OpmLog::warning("NETWORK_INJECTION_NOT_SOLVED",
-                            fmt::format("The {} injection network is not solved by Newton at report step {} ({}); "
-                                        "using the fixed point.",
-                                        network.domain == details::NetworkDomain::InjectionGas ? "gas" : "water",
-                                        reportStepIdx + 1, why));
-            return outcome;
-        }
-        solutions.emplace_back(network, std::move(*solution));
     }
     for (const auto& [network, solution] : solutions) {
         this->commitInjectionSolution(network, solution, outcome);
     }
     outcome.controls_changed = well_model_.comm().max(static_cast<int>(outcome.controls_changed)) > 0;
-    outcome.solved = true;
     return outcome;
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+reportInjectionSolver()
+{
+    if (this->injection_solver_reported_) {
+        return;
+    }
+    this->injection_solver_reported_ = true;
+    if (well_model_.terminalOutput()) {
+        OpmLog::info(this->newton_injection_
+                     ? "The injection networks are solved by Newton (--injection-network-solver=newton)."
+                     : "The injection networks are solved by the fixed point, as in master. "
+                       "--injection-network-solver=newton solves them by Newton.");
+    }
 }
 
 template<typename Scalar, typename IndexTraits>

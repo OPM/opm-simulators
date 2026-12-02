@@ -190,8 +190,6 @@ public:
     /// What solveInjectionNetworks() did.
     struct InjectionSolve
     {
-        /// False when some network could not be solved. The state is then as before.
-        bool solved{false};
         /// Largest change of a node pressure.
         Scalar pressure_change{0.0};
         /// The solution holds some well by another control than it was on.
@@ -202,7 +200,13 @@ public:
     /// (SingleWellState::implicit_ipr_a/b, which the caller has to refresh first)
     /// and group targets. Node pressures, THP limits, control modes and group
     /// targets of the wells are set to the solution; the wells' rates are not.
+    /// Throws std::logic_error for what the solve does not support, and
+    /// NumericalProblem when it does not converge. It never hands a network to
+    /// the fixed point.
     InjectionSolve solveInjectionNetworks(const int reportStepIdx);
+
+    /// Say once which solver the injection networks get.
+    void reportInjectionSolver();
 
     void assignNodeAndBranchValues(std::map<std::string, data::NodeData>& nodevalues,
                                    std::map<std::string, data::BranchData>& branchvalues,
@@ -276,12 +280,11 @@ protected:
     /// The solution of one injection network, before it is put into use.
     struct InjectionSolution;
 
-    /// Set up and solve one injection network. Unset when it can't be solved;
-    /// \p why then says why not. The same on all ranks.
-    std::optional<InjectionSolution>
+    /// Set up and solve one injection network. Throws as solveInjectionNetworks(),
+    /// on all ranks alike.
+    InjectionSolution
     solveInjectionNetwork(const details::NetworkDescriptor& network,
-                          const int reportStepIdx,
-                          std::string& why) const;
+                          const int reportStepIdx) const;
 
     /// Put a solution into use: see solveInjectionNetworks().
     void commitInjectionSolution(const details::NetworkDescriptor& network,
@@ -341,6 +344,7 @@ protected:
 
     bool active_{false};
     bool newton_injection_{false};
+    bool injection_solver_reported_{false};
     /// The hydrostatic correction from the datum of a well's VFPINJ table, for
     /// the wells on this rank. Refreshed together with their inflow lines.
     std::map<std::string, Scalar> injector_vfp_dp_;

@@ -29,7 +29,6 @@
 #include <opm/simulators/wells/BlackoilWellModelNetworkGeneric.hpp>
 
 #include <map>
-#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -78,10 +77,10 @@ protected:
     void refreshInjectorNetworkData(DeferredLogger& deferred_logger);
 
     /// Solve the injection networks by Newton and the injectors with the result,
-    /// until the network solution no longer changes. Unset when the networks
-    /// can't be solved that way. Else whether the networks were out of balance to
-    /// begin with, and the last change of a node pressure.
-    std::optional<std::pair<bool, Scalar>>
+    /// until the network solution no longer changes. Returns whether the networks
+    /// were out of balance to begin with, and the last change of a node pressure.
+    /// Throws as BlackoilWellModelNetworkGeneric::solveInjectionNetworks().
+    std::pair<bool, Scalar>
     updateInjectionNetworks(const double dt,
                             const Scalar tolerance,
                             DeferredLogger& deferred_logger);
