@@ -38,6 +38,7 @@
 #include <opm/grid/utility/ElementChunks.hpp>
 
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/TransMult.hpp>
@@ -91,6 +92,18 @@ namespace details {
     std::uint64_t directionalIsId(std::uint32_t elemIdx1, std::uint32_t elemIdx2)
     {
         return (std::uint64_t(elemIdx1) << elemIdxShift) + elemIdx2;
+    }
+
+    bool isFractureCell(const std::array<int,3>& cartDims, const std::size_t cartIdx)
+    {
+        return cartIdx >= EclipseGrid::matrixCellCount(cartDims);
+    }
+
+    bool isTwinPair(const std::array<int,3>& cartDims, const std::size_t cartIdx1, const std::size_t cartIdx2)
+    {
+        const auto [lo, hi] = std::minmax(cartIdx1, cartIdx2);
+        const auto half = EclipseGrid::matrixCellCount(cartDims);
+        return lo < half && hi == lo + half;
     }
 }
 
@@ -306,6 +319,9 @@ update(bool global, const TransUpdateQuantities update_quantities,
     // whether only update the permeability related transmissibility
     const bool onlyTrans = (update_quantities == TransUpdateQuantities::Trans);
     const auto& cartDims = cartMapper_.cartesianDimensions();
+    const auto& porosityModel = eclState_.runspec().porosityModel();
+    const bool dualContinuum = porosityModel.dualContinuum();
+    const bool matrixHasNoFlow = dualContinuum && !porosityModel.dualPermeability();
     const auto& transMult = eclState_.getTransMult();
     const auto& comm = gridView_.comm();
     ElementMapper elemMapper(gridView_, Dune::mcmgElementLayout());
@@ -738,13 +754,30 @@ update(bool global, const TransUpdateQuantities update_quantities,
         // be seen in a parallel. Unfortunately, when we do not use transmissibilities
         // we will only see warnings for the partition of process 0 and also false positives.
         this->applyPinchNncToGridTrans_(globalToLocal, applyNncMultregT);
-        this->applyNncToGridTrans_(globalToLocal);
+        this->applyNncToGridTrans_(globalToLocal, /*reportDroppedTwins=*/global && !onlyTrans);
         this->applyEditNncToGridTrans_(globalToLocal);
         this->applyEditNncrToGridTrans_(globalToLocal);
         if (applyNncMultregT) {
             this->applyNncMultreg_(globalToLocal);
         }
         warnEditNNC_ = false;
+    }
+
+    // The TRANX, TRANY and TRANZ arrays, and the NNC, EDITNNCR and pinch-out connections, assign the
+    // transmissibility of the connections they name, so they would give the matrix of a dual-porosity
+    // run the flow that it does not have, after the faces between its cells were set to zero above.
+    // Matrix-matrix flow comes with dual permeability only, so this comes after all of them.
+    if (matrixHasNoFlow) {
+        for (auto& [id, value] : trans_) {
+            if (value != 0.0) {
+                const auto elements = details::isIdReverse(id);
+                if (!details::isFractureCell(cartDims, cartMapper_.cartesianIndex(elements.first)) &&
+                    !details::isFractureCell(cartDims, cartMapper_.cartesianIndex(elements.second)))
+                {
+                    value = 0.0;
+                }
+            }
+        }
     }
 
     // If disableNNC == true, remove all non-neighbouring transmissibilities.
@@ -788,10 +821,42 @@ extractPermeability_()
 
         // for now we don't care about non-diagonal entries
 
+        this->applyDualPorosityPermScaling_([](const unsigned int i) { return i; });
     }
     else
         throw std::logic_error("Can't read the intrinsic permeability from the ecl state. "
                                "(The PERM{X,Y,Z} keywords are missing)");
+}
+
+template<class Grid, class GridView, class ElementMapper, class CartesianIndexMapper, class Scalar>
+void Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>::
+applyDualPorosityPermScaling_(const std::function<unsigned int(unsigned int)>& map)
+{
+    // The effective permeability of the fracture cells is scaled by their porosity when
+    // PorosityModel::fracturePermeabilityScalingActive() says so, the rule the well connection
+    // factors use as well. The matrix cells and the matrix-fracture coupling are not scaled: the
+    // coupling comes from the matrix permeability and arrives as an input NNC.
+    fracturePermeabilityScale_.clear();
+    if (!eclState_.runspec().porosityModel().fracturePermeabilityScalingActive()) {
+        return;
+    }
+
+    const auto& fp = eclState_.fieldProps();
+    const std::vector<double>& poroData = this->lookUpData_.assignFieldPropsDoubleOnLeaf(fp, "PORO");
+
+    const auto& cartDims = cartMapper_.cartesianDimensions();
+
+    // The porosity must be read through the same element-to-input mapping
+    // the permeability extraction used, so reordered grids scale the right
+    // cells.
+    fracturePermeabilityScale_.assign(permeability_.size(), 1.0);
+    for (std::size_t elemIdx = 0; elemIdx < permeability_.size(); ++elemIdx) {
+        const auto inputDofIdx = map(static_cast<unsigned int>(elemIdx));
+        if (details::isFractureCell(cartDims, cartMapper_.cartesianIndex(elemIdx))) {
+            permeability_[elemIdx] *= poroData[inputDofIdx];
+            fracturePermeabilityScale_[elemIdx] = poroData[inputDofIdx];
+        }
+    }
 }
 
 template<class Grid, class GridView, class ElementMapper, class CartesianIndexMapper, class Scalar>
@@ -835,6 +900,8 @@ extractPermeability_(const std::function<unsigned int(unsigned int)>& map)
         }
 
         // for now we don't care about non-diagonal entries
+
+        this->applyDualPorosityPermScaling_(map);
     }
     else {
         throw std::logic_error("Can't read the intrinsic permeability from the ecl state. "
@@ -891,6 +958,15 @@ void Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>::
 removeNonCartesianTransmissibilities_(bool removeAll)
 {
     const auto& cartDims = cartMapper_.cartesianDimensions();
+
+    // A dual-continuum coupling is a connection between a cell and its twin, exactly
+    // half the Cartesian index range apart. It is the physics of the run, not a sparse
+    // non-neighbour connection the deck happened to add, so it must survive both the
+    // threshold prune and a blanket removal: a tight matrix with a small shape factor
+    // produces a legitimately small transmissibility, and zeroing it would strand the
+    // matrix continuum silently while the run completed and the material balance closed.
+    const bool dualContinuum = eclState_.runspec().porosityModel().dualContinuum();
+
     for (auto&& trans: trans_) {
         //either remove all NNC transmissibilities or those less than the threshold (by default 1e-6 in the deck's unit system)
         if (removeAll || trans.second < transmissibilityThreshold_) {
@@ -903,6 +979,11 @@ removeNonCartesianTransmissibilities_(bool removeAll)
             // When LGRs, all neighbors in the LGR are cartesian neighbours on the level grid representing the LGR.
             // When elements on the leaf grid view have the same parent cell, gc1 and gc2 coincide.
             if (gc2 - gc1 == 1 || gc2 - gc1 == cartDims[0] || gc2 - gc1 == cartDims[0]*cartDims[1] || gc2 - gc1 == 0) {
+                continue;
+            }
+
+            // the matrix-fracture coupling, kept for the reason above
+            if (dualContinuum && details::isTwinPair(cartDims, gc1, gc2)) {
                 continue;
             }
 
@@ -1078,6 +1159,7 @@ resetTransmissibilityFromArrays_(const std::array<bool,3>& is_tran,
 {
     const auto& cartDims = cartMapper_.cartesianDimensions();
     ElementMapper elemMapper(gridView_, Dune::mcmgElementLayout());
+    const bool dualContinuum = eclState_.runspec().porosityModel().dualContinuum();
 
     // compute the transmissibilities for all intersections
     for (const auto& elem : elements(gridView_)) {
@@ -1106,6 +1188,13 @@ resetTransmissibilityFromArrays_(const std::array<bool,3>& is_tran,
                 // We do this when gc1 is smaller than the other to find the
                 // correct place to read in parallel when ghost/overlap elements
                 // are ordered last
+                continue;
+            }
+
+            // A matrix cell and its twin are no neighbours in the sense of the arrays, although with
+            // one layer per continuum their Cartesian indices differ like those of a Z neighbour. The
+            // matrix-fracture coupling comes from SIGMA only.
+            if (dualContinuum && details::isTwinPair(cartDims, gc1, gc2)) {
                 continue;
             }
 
@@ -1252,6 +1341,8 @@ applyPinchNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianTo
     const auto& pinchNnc = eclState_.getPinchNNC();
     const auto& transMult = this->eclState_.getTransMult();
 
+    const auto& cartDims = cartMapper_.cartesianDimensions();
+
     for (const auto& nncEntry : pinchNnc) {
         auto c1 = nncEntry.cell1;
         auto c2 = nncEntry.cell2;
@@ -1283,6 +1374,15 @@ applyPinchNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianTo
                 // the NNC. Overwrite previous value with it.
                 // taking the region multiplier into account.
                 candidate->second = nncEntry.trans;
+                if (!fracturePermeabilityScale_.empty() && details::isFractureCell(cartDims, c1) &&
+                    details::isFractureCell(cartDims, c2)) {
+                    // The pinch processing of the grid reads the permeability of the deck. Between
+                    // fracture cells the connection uses the scaled permeability, as the faces do: the
+                    // harmonic mean of the two scale factors, which is exact when they are equal.
+                    const auto s1 = fracturePermeabilityScale_[low];
+                    const auto s2 = fracturePermeabilityScale_[high];
+                    candidate->second *= (s1 + s2 > 0.0) ? 2.0 * s1 * s2 / (s1 + s2) : 0.0;
+                }
                 if (applyNncMultregT) {
                     const auto mult = transMult.getRegionMultiplierNNC(c1, c2);
                     candidate->second *= mult;
@@ -1295,10 +1395,29 @@ applyPinchNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianTo
 template<class Grid, class GridView, class ElementMapper, class CartesianIndexMapper, class Scalar>
 void
 Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>::
-applyNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianToCompressed)
+applyNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianToCompressed,
+                     const bool reportDroppedTwins)
 {
     // First scale NNCs with EDITNNC.
     const auto& nnc_input = eclState_.getInputNNC().input();
+
+    // Couplings of a dual-continuum run to a cell that was removed after the coupling was
+    // made, e.g. by MINPV.
+    std::size_t numInactiveTwinCouplings = 0;
+    const bool dualContinuum = eclState_.runspec().porosityModel().dualContinuum();
+    const auto& cartDims = cartMapper_.cartesianDimensions();
+
+    // A coupling is counted on the process that owns its cell that is present, so that it is
+    // counted once over all processes: a cell and its twin are on the same process, and the twin
+    // of an overlap cell can be elsewhere without being inactive.
+    std::vector<bool> ownsCell;
+    if (dualContinuum && reportDroppedTwins) {
+        ElementMapper elemMapper(gridView_, Dune::mcmgElementLayout());
+        ownsCell.resize(elemMapper.size(), false);
+        for (const auto& elem : elements(gridView_)) {
+            ownsCell[elemMapper.index(elem)] = (elem.partitionType() == Dune::InteriorEntity);
+        }
+    }
 
     for (const auto& nncEntry : nnc_input) {
         auto c1 = nncEntry.cell1;
@@ -1318,6 +1437,17 @@ applyNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianToCompr
         }
 
         if (low == -1 || high == -1) {
+            // A dual-continuum coupling to a cell that is not here is not an error. The load
+            // balancing keeps a cell and its twin on the same process, so the twin is inactive,
+            // unless the cell is an overlap cell. The coupling is made when both twins are active
+            // in the deck, and a twin removed afterwards, by MINPV, takes its coupling with it.
+            if (dualContinuum && details::isTwinPair(cartDims, c1, c2)) {
+                // low is -1 here, high is the cell that is present
+                if (reportDroppedTwins && ownsCell[high]) {
+                    ++numInactiveTwinCouplings;
+                }
+                continue;
+            }
             // Discard the NNC if it is between active cell and inactive cell
             std::ostringstream sstr;
             sstr << "NNC between active and inactive cells ("
@@ -1357,6 +1487,15 @@ applyNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianToCompr
         //         candidate->second += nncEntry.transDiffusion;
         //     }
         // }
+    }
+
+    if (dualContinuum && reportDroppedTwins) {
+        const auto& comm = gridView_.comm();
+        const auto numDropped = comm.sum(numInactiveTwinCouplings);
+        if (numDropped > 0 && comm.rank() == 0) {
+            OpmLog::info(std::to_string(numDropped) +
+                         " matrix-fracture coupling(s) dropped because a cell is inactive.");
+        }
     }
 }
 
