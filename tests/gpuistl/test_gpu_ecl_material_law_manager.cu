@@ -339,6 +339,26 @@ struct GasWaterTestTypes {
 };
 
 /*!
+ * \brief Whether the CPU-storage, owning and view GpuManagers of \p Types have
+ *        the copy semantics of a GPU port: the owning one holds the sample
+ *        tables its views point into, so it must be move-only.
+ */
+template <class Types>
+constexpr bool hasGpuManagerCopySemantics()
+{
+    using CpuStorageManager = Opm::EclMaterialLaw::
+        GpuManager<typename Types::Traits, typename Types::GasOilLaw, typename Types::OilWaterLaw>;
+    return Opm::gpuistl::test::hasGpuPortCopySemantics<CpuStorageManager,
+                                                       typename Types::GpuManagerBuf,
+                                                       typename Types::GpuManagerView>();
+}
+
+static_assert(hasGpuManagerCopySemantics<TestTypes<double>>());
+static_assert(hasGpuManagerCopySemantics<TestTypes<float>>());
+static_assert(hasGpuManagerCopySemantics<EpsTestTypes<double>>());
+static_assert(hasGpuManagerCopySemantics<EpsTestTypes<float>>());
+
+/*!
  * \brief What materialLawParams() of one cell holds, as seen on the device.
  */
 template <class Scalar>
