@@ -675,7 +675,11 @@ checkGconsaleLimits(const Group& group,
 
     // add import rate and subtract consumption rate for group for gas
     if (phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx)) {
-        const auto& [consumption_rate, import_rate] = this->groupState().gconsump_rates(group.name());
+        const auto& [requested_consumption, import_rate] = this->groupState().gconsump_rates(group.name());
+        // Use the limited consumption, like the reinjection rate that the SALE
+        // injection target is computed from.
+        const Scalar consumption_rate = this->groupState()
+            .gconsump_limited_rate(group.name()).value_or(requested_consumption);
         sales_rate += import_rate;
         sales_rate -= consumption_rate;
         production_target -= import_rate;
@@ -1555,6 +1559,18 @@ updateGroupRates_(const Group& fieldGroup)
 
 template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelGeneric<Scalar, IndexTraits>::
+updateGasConsumption_(const int reportStepIdx)
+{
+    if (!phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx)) {
+        return;
+    }
+    const int gasPos = phase_usage_info_.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
+    this->groupState().update_gconsump_limited(schedule(), reportStepIdx,
+                                               this->summaryState_, gasPos);
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelGeneric<Scalar, IndexTraits>::
 updateGroupRatesFromWellState(const int reportStepIdx)
 {
     OPM_TIMEFUNCTION();
@@ -1566,6 +1582,7 @@ updateGroupRatesFromWellState(const int reportStepIdx)
     this->groupStateHelper().updateGroupTargetReduction(fieldGroup, /*is_injector=*/true);
     this->updateGroupRates_(fieldGroup);
     this->groupState().communicate_rates(comm_);
+    this->updateGasConsumption_(reportStepIdx);
 }
 
 template<typename Scalar, typename IndexTraits>
@@ -1676,6 +1693,7 @@ updateAndCommunicateGroupData(const int reportStepIdx,
     group_state_helper.updateWellRates(fieldGroup, this->nupcolWellState(), this->wellState());
     this->wellState().communicateGroupRates(comm_);
     this->groupState().communicate_rates(comm_);
+    this->updateGasConsumption_(reportStepIdx);
 
     if (iter_ctx_.isFirstGlobalIteration()) {
         group_state_helper.updatePreviousGroupProductionRates(fieldGroup);

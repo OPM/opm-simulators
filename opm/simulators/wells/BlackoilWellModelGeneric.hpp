@@ -749,6 +749,11 @@ private:
     ///   them over the ranks with GroupState::communicate_rates().
     void updateGroupRates_(const Group& fieldGroup);
 
+    /// @brief Limit the gas consumption of each group to its production plus
+    ///   import, and take it out of the reinjection rates.  Call after
+    ///   GroupState::communicate_rates(), which makes those rates global.
+    void updateGasConsumption_(const int reportStepIdx);
+
     template <typename Iter, typename Body>
     void wellUpdateLoop(Iter first, Iter last, const int timeStepIdx, Body&& body);
 

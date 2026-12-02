@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <vector>
 #include <utility>
 
@@ -123,6 +124,29 @@ public:
 
     void update_gconsump(const Schedule& schedule, const int report_step, const SummaryState& summary_state);
     const std::pair<Scalar, Scalar>& gconsump_rates(const std::string& gname) const;
+
+    /// @brief Limit the gas consumption of each group to the gas it has, and
+    ///   take the limited consumption out of the group's reinjection rate.
+    /// @details The gas a group has is its gas production plus import,
+    ///   that is, the gas phase of its reinjection rate before the
+    ///   consumption is taken out.  Child groups are limited first, and the
+    ///   consumption of a group is its own GCONSUMP rate plus the limited
+    ///   consumption of its child groups, each times the child's efficiency
+    ///   factor, limited to the gas of the group.  Call this after the
+    ///   reinjection rates have been summed over the ranks.
+    /// @param schedule The schedule, for the group tree and GCONSUMP.
+    /// @param report_step The current report step.
+    /// @param summary_state For UDA values in GCONSUMP.
+    /// @param gas_pos Active phase index of the gas phase.
+    void update_gconsump_limited(const Schedule& schedule,
+                                 const int report_step,
+                                 const SummaryState& summary_state,
+                                 const int gas_pos);
+
+    /// @brief The limited gas consumption rate of a group and its
+    ///   subordinate groups, or nothing if update_gconsump_limited() has
+    ///   not computed one.
+    std::optional<Scalar> gconsump_limited_rate(const std::string& gname) const;
 
     struct GroupPotential {
         Scalar oil_rate;
@@ -264,6 +288,7 @@ public:
         serializer(injection_controls);
         serializer(gpmaint_state);
         serializer(m_gconsump_rates);
+        serializer(m_gconsump_limited_rates);
         serializer(m_number_of_wells_under_group_control);
         serializer(m_number_of_wells_under_inj_group_control);
     }
@@ -292,6 +317,7 @@ private:
     std::map<std::pair<Phase, std::string>, Group::InjectionCMode> injection_controls;
     WellContainer<GPMaint::State> gpmaint_state;
     std::map<std::string, std::pair<Scalar, Scalar>> m_gconsump_rates; // Pair with {consumption_rate, import_rate} for each group
+    std::map<std::string, Scalar> m_gconsump_limited_rates; // Consumption rate limited to the gas of each group
     static constexpr std::pair<Scalar, Scalar> zero_pair = {0.0, 0.0};
 };
 

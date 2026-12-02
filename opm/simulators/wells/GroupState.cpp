@@ -21,6 +21,7 @@
 #include "config.h"
 #endif // HAVE_CONFIG_H
 
+#include <algorithm>
 #include <iterator>
 
 #include <opm/json/JsonObject.hpp>
@@ -55,6 +56,7 @@ GroupState<Scalar> GroupState<Scalar>::serializationTestObject()
     result.injection_controls = {{{Phase::FOAM, "test12"}, Group::InjectionCMode::REIN}};
     result.gpmaint_state.add("foo", GPMaint::State::serializationTestObject());
     result.m_gconsump_rates = {{"testA", {0.2, 0.1}}};
+    result.m_gconsump_limited_rates = {{"testB", 0.3}};
     result.m_number_of_wells_under_group_control = {{"test13", 3}};
     result.m_number_of_wells_under_inj_group_control = {{ {Phase::WATER, "test14"}, 3}};
 
@@ -80,7 +82,8 @@ bool GroupState<Scalar>::operator==(const GroupState& other) const
            this->m_number_of_wells_under_group_control == m_number_of_wells_under_group_control &&
            this->m_number_of_wells_under_inj_group_control == m_number_of_wells_under_inj_group_control &&
            this->gpmaint_state == other.gpmaint_state &&
-           this->m_gconsump_rates == other.m_gconsump_rates;
+           this->m_gconsump_rates == other.m_gconsump_rates &&
+           this->m_gconsump_limited_rates == other.m_gconsump_limited_rates;
 }
 
 //-------------------------------------------------------------------------
@@ -635,6 +638,59 @@ gconsump_rates(const std::string& gname) const {
         return it->second;
     }
     return zero_pair;
+}
+
+template<class Scalar>
+void GroupState<Scalar>::
+update_gconsump_limited(const Schedule& schedule,
+                        const int report_step,
+                        const SummaryState& summary_state,
+                        const int gas_pos)
+{
+    this->m_gconsump_limited_rates.clear();
+    const auto& sched_state = schedule[report_step];
+    const auto& gconsump = sched_state.gconsump();
+    auto limit_recursive =
+        [this, &sched_state, &gconsump, &summary_state, gas_pos](auto self,
+                                                                 const std::string& group_name) -> Scalar
+        {
+            Scalar consumption = 0.0;
+
+            // Child groups first, each limited to its own gas
+            const auto& group = sched_state.groups(group_name);
+            for (const auto& child_gname : group.groups()) {
+                const auto child_gefac = sched_state.groups(child_gname).getGroupEfficiencyFactor();
+                consumption += static_cast<Scalar>(child_gefac * self(self, child_gname));
+            }
+
+            if (gconsump.has(group_name)) {
+                consumption += static_cast<Scalar>(gconsump.get(group_name, summary_state).consumption_rate);
+            }
+
+            // The gas phase of the reinjection rate is the gas the group
+            // produces and imports.  A group cannot consume more than that.
+            if (auto rein = this->inj_rein_rates.find(group_name); rein != this->inj_rein_rates.end()) {
+                auto& available = rein->second[gas_pos];
+                consumption = std::min(consumption, std::max(available, Scalar{0.0}));
+                available -= consumption;
+            }
+
+            this->m_gconsump_limited_rates.insert_or_assign(group_name, consumption);
+            return consumption;
+        };
+
+    limit_recursive(limit_recursive, "FIELD");
+}
+
+template<class Scalar>
+std::optional<Scalar> GroupState<Scalar>::
+gconsump_limited_rate(const std::string& gname) const
+{
+    const auto it = this->m_gconsump_limited_rates.find(gname);
+    if (it == this->m_gconsump_limited_rates.end()) {
+        return std::nullopt;
+    }
+    return it->second;
 }
 
 template<class Scalar>
