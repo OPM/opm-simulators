@@ -48,9 +48,15 @@ struct TestFluidSystem
 
     static bool phaseIsActive(unsigned phase) { return phase < numPhases; }
     static double molarMass(unsigned) { return 0.02; }
-    static double acentricFactor(unsigned, unsigned) { return 0.0; }
-    static double criticalTemperature(unsigned, unsigned) { return 300.0; }
-    static double criticalPressure(unsigned, unsigned) { return 1.0e6; }
+
+    // The critical pressure is 1 MPa higher in each further EOS region.
+    struct EosRegion {
+        unsigned index;
+        double acentricFactor(unsigned) const { return 0.0; }
+        double criticalTemperature(unsigned) const { return 300.0; }
+        double criticalPressure(unsigned) const { return 1.0e6 * (index + 1); }
+    };
+    static EosRegion eosRegion(unsigned eosRegionIdx) { return {eosRegionIdx}; }
 
     template<class Eval>
     struct ParameterCache {
@@ -80,10 +86,15 @@ struct TestFluidSystem
 struct FixedFlash
 {
     static inline double liquidFraction = 0.4;
+    // the EOS region and first K-value of the last flash
+    static inline unsigned eosRegion = 0;
+    static inline double initialK = 0.0;
 
     template<class FluidState, class Method>
-    static void solve(FluidState& fs, Method, double, unsigned, int)
+    static void solve(FluidState& fs, Method, double, int)
     {
+        eosRegion = fs.eosRegionIndex();
+        initialK = fs.K(0).value();
         fs.setLvalue(Evaluation{liquidFraction});
         for (unsigned phase = 0; phase < 2; ++phase) {
             for (unsigned comp = 0; comp < 2; ++comp) {
@@ -109,6 +120,7 @@ struct TestDiscretization
 {
     template<class Context>
     void update(const Context&, unsigned, unsigned) {}
+    double extrusionFactor_ = 1.0;
 };
 
 struct TestFluxModule
@@ -177,7 +189,7 @@ struct TestProblem
 {
     template<class Context>
     double temperature(const Context&, unsigned, unsigned) const { return 300.0; }
-    unsigned eosRegionIndex(unsigned) const { return 0; }
+    unsigned eosRegionIndex(unsigned) const { return eosRegion; }
     template<class Context>
     TestMaterialLaw::Params materialLawParams(const Context&, unsigned, unsigned) const { return {}; }
     template<class Context>
@@ -191,8 +203,20 @@ struct TestProblem
 
     double compressibility = 0.0; // 1/Pa
     unsigned pvtRegion = 0;
+    unsigned eosRegion = 0;
     template<class Context>
     Dune::FieldMatrix<double, 3, 3> intrinsicPermeability(const Context&, unsigned, unsigned) const
+    { return Dune::FieldMatrix<double, 3, 3>{1.0}; }
+
+    // the same cell for the update without an element context
+    double extrusionFactor() const { return 1.0; }
+    double temperature(unsigned, unsigned) const { return 300.0; }
+    TestMaterialLaw::Params materialLawParams(unsigned) const { return {}; }
+    double porosity(unsigned, unsigned) const { return 0.2; }
+    double rockCompressibility(unsigned) const { return compressibility; }
+    double rockReferencePressure(unsigned) const { return 5.0e6; }
+    unsigned pvtRegionIndex(unsigned) const { return pvtRegion; }
+    Dune::FieldMatrix<double, 3, 3> intrinsicPermeability(unsigned) const
     { return Dune::FieldMatrix<double, 3, 3>{1.0}; }
 };
 
@@ -332,4 +356,29 @@ BOOST_AUTO_TEST_CASE(WaterPropertiesTakeTheCellsPvtRegion)
     iq.update(context, 0, 0);
     BOOST_CHECK_EQUAL(iq.fluidState().density(2).value(), 1100.0);
     BOOST_CHECK_EQUAL(iq.fluidState().density(0).value(), 1000.0);
+}
+
+BOOST_AUTO_TEST_CASE(BothUpdatesFlashInTheCellsEosRegion)
+{
+    // At the critical temperature, a Wilson K-value is the critical pressure
+    // over the pressure, here that of the second EOS region.
+    const double wilsonK = 2.0e6 / 1.0e7;
+    TestContext<true> context;
+    context.priVars.values[2] = 0.5;
+    context.problem_.eosRegion = 1;
+
+    FixedFlash::eosRegion = 0;
+    IntensiveQuantities<true> iq;
+    iq.update(context, 0, 0);
+    BOOST_CHECK_EQUAL(FixedFlash::eosRegion, 1u);
+    BOOST_CHECK_CLOSE(FixedFlash::initialK, wilsonK, 1e-10);
+
+    // flow_comp updates its cells without an element context.
+    FixedFlash::eosRegion = 0;
+    IntensiveQuantities<true> direct;
+    direct.update(context.problem_, context.priVars, 0, 0,
+                  IntensiveQuantities<true>::FlashSettings::fromParameters());
+    BOOST_CHECK_EQUAL(FixedFlash::eosRegion, 1u);
+    BOOST_CHECK_CLOSE(FixedFlash::initialK, wilsonK, 1e-10);
+    BOOST_CHECK_EQUAL(direct.fluidState().eosRegionIndex(), 1u);
 }
