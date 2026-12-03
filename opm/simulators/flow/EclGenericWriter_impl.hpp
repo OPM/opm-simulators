@@ -981,6 +981,8 @@ doWriteOutput(const int                          reportStepNum,
               const UDQState&                    udqState,
               const SummaryState&                summaryState,
               const std::vector<Scalar>&         thresholdPressure,
+              const Inplace*                     initialInPlace,
+              const Inplace&                     inplace,
               Scalar                             curTime,
               Scalar                             nextStepSize,
               bool                               doublePrecision,
@@ -1053,6 +1055,12 @@ doWriteOutput(const int                          reportStepNum,
         restartValues.reserve(1); // minimum size
         restartValues.push_back(std::move(restartValue)); // no LGRs-> only one restart value
     }
+
+    // In-place volumes by region, for the global grid's restart data only.
+    if (initialInPlace != nullptr) {
+        restartValues.front().initial_inplace = *initialInPlace;
+    }
+    restartValues.front().inplace = inplace;
 
     // make sure that the previous I/O request has been completed
     // and the number of incomplete tasklets does not increase between
