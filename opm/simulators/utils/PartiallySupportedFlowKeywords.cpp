@@ -225,6 +225,12 @@ partiallySupported()
             },
          },
          {
+            "SLAVES",
+            {
+               {3,{false, allow_values<std::string> {"*"}, "SLAVES(HOST_NAME): only the default value '*' is supported. The host of each slave is chosen by MPI, and the given host name is ignored."}}, // HOST_NAME
+            },
+         },
+         {
             "SPECGRID",
             {
                {5,{true, allow_values<std::string> {"F"}, "SPECGRID(TYPE): only option F (Cartesian grids supported) supported"}}, // COORD_TYPE
@@ -474,6 +480,12 @@ partiallySupported()
                {6,{false, allow_values<int> {1}, "REGDIMS(NTCREG): COAL regions not supported - value ignored"}}, // NTCREG
                {8,{false, allow_values<int> {0}, "REGDIMS(NWKDREG): should be equal to 0 - value ignored"}}, // MAX_OPERATE_DWORK
                {9,{false, allow_values<int> {0}, "REGDIMS(NWKIREG): should be equal to 0 - value ignored"}}, // MAX_OPERATE_IWORK
+            },
+         },
+         {
+            "SLAVES",
+            {
+               {5,{true, [](int x) { return x >= 1; }, "SLAVES(NUM_PE): the number of processes of a slave must be at least 1"}}, // NUM_PE
             },
          },
          {
