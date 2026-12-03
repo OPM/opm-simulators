@@ -642,10 +642,10 @@ gconsump_rates(const std::string& gname) const {
 
 template<class Scalar>
 void GroupState<Scalar>::
-update_gconsump_limited(const Schedule& schedule,
-                        const int report_step,
-                        const SummaryState& summary_state,
-                        const int gas_pos)
+take_gconsump_out_of_rein_rates(const Schedule& schedule,
+                                const int report_step,
+                                const SummaryState& summary_state,
+                                const int gas_pos)
 {
     if (schedule[report_step].gconsump().size() == 0) {
         this->m_gconsump_limited_rates.clear();

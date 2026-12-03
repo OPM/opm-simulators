@@ -237,9 +237,10 @@ BOOST_AUTO_TEST_CASE(TestGconsumpComplexHierarchy)
     checkRate(field_import_metric, expected_field_import);
 }
 
-//! Test that update_gconsump_limited() limits the consumption of each group
-//! to the gas it has (the gas phase of its reinjection rate, production plus
-//! import), child groups first, and takes it out of the reinjection rate.
+//! Test that take_gconsump_out_of_rein_rates() and update_gconsump_limited()
+//! limit the consumption of each group to the gas it has (production plus
+//! import), child groups first, and that only the former takes it out of the
+//! reinjection rate.
 //!
 //! Same hierarchy as TestGconsumpComplexHierarchy.  GCONSUMP consumption:
 //! FIELD 20, PLAT-A 30, SUB-B 100.  The reinjection gas rates before the
@@ -264,7 +265,8 @@ BOOST_AUTO_TEST_CASE(TestGconsumpLimitedToAvailableGas)
     set_available("PLAT-A", 70.0);
     set_available("FIELD", 100.0);
 
-    group_state().update_gconsump_limited(schedule(), report_step(), summary_state(), gas_pos);
+    group_state().take_gconsump_out_of_rein_rates(
+        schedule(), report_step(), summary_state(), gas_pos);
 
     const auto limited = [this](const std::string& gname)
     {

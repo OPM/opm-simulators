@@ -1569,8 +1569,8 @@ updateGasConsumption_(const int reportStepIdx)
         return;
     }
     const int gasPos = phase_usage_info_.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
-    this->groupState().update_gconsump_limited(schedule(), reportStepIdx,
-                                               this->summaryState_, gasPos);
+    this->groupState().take_gconsump_out_of_rein_rates(schedule(), reportStepIdx,
+                                                       this->summaryState_, gasPos);
 }
 
 template<typename Scalar, typename IndexTraits>

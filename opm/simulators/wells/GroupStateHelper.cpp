@@ -1622,8 +1622,8 @@ GroupStateHelper<Scalar, IndexTraits>::updateREINForGroups(const Group& group,
     }
 
     // Add the gas import rate.  The consumption rate is taken out later, by
-    // GroupState::update_gconsump_limited(), once the rates have been summed
-    // over the ranks: it is limited to the production plus import of the
+    // GroupState::take_gconsump_out_of_rein_rates(), once the rates have been
+    // summed over the ranks: it is limited to the production plus import of the
     // group, which only then is known.
     if (sum_rank) {
         const auto& pu = this->phaseUsage();
