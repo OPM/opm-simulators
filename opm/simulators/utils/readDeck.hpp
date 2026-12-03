@@ -30,6 +30,7 @@
 #include <string>
 
 namespace Opm {
+    class Deck;
     class EclipseState;
     class ErrorGuard;
     class ParseContext;
@@ -105,6 +106,24 @@ void readDeck(Parallel::Communication         comm,
               bool                            keepKeywords,
               const std::optional<int>&       outputInterval,
               bool                            slaveMode);
+
+/// \brief Stops with an error when a reservoir coupling run is restarted.
+///
+/// A run is a coupled one when it is a slave (\p slaveMode), or when its
+/// deck has the SLAVES, GRUPMAST or GRUPSLAV keyword.  Restart of such a run is not
+/// supported yet.  Called only for a deck that requests a restart.
+///
+/// \throw std::logic_error for a coupled run.
+void checkReservoirCouplingRestart(const Deck& deck, bool slaveMode);
+
+/// \brief Stops with an error for reservoir coupling input that the
+/// simulator cannot run yet.
+///
+/// SLAVES, GRUPMAST and GRUPSLAV must be given before the first report
+/// step, and SLAVES needs a build with MPI.
+///
+/// \throw std::logic_error when one of these rules is broken.
+void checkReservoirCouplingSchedule(const Schedule& schedule);
 
 void verifyValidCellGeometry(Parallel::Communication comm,
                              const EclipseState&     eclipseState);

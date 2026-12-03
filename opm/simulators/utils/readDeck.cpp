@@ -71,6 +71,7 @@
 
 #include <opm/simulators/flow/KeywordValidation.hpp>
 #include <opm/simulators/flow/ValidationFunctions.hpp>
+#include <opm/simulators/flow/rescoup/ReservoirCouplingEnabled.hpp>
 #include <opm/simulators/utils/FullySupportedFlowKeywords.hpp>
 #include <opm/simulators/utils/ParallelEclipseState.hpp>
 #include <opm/simulators/utils/ParallelSerialization.hpp>
@@ -276,6 +277,7 @@ namespace {
         if (rescoup.slaveCount() == 0 && rescoup.masterGroupCount() > 0) {
             inconsistentScheduleError("GRUPMAST keyword without SLAVES keyword");
         }
+        Opm::checkReservoirCouplingSchedule(schedule);
     }
 
     bool parentHasResVolControl(const Opm::Schedule& schedule,
@@ -400,6 +402,7 @@ namespace {
             keepKeywords || eclipseState->runspec().frac();
 
         if (eclipseState->getInitConfig().restartRequested()) {
+            Opm::checkReservoirCouplingRestart(deck, slaveMode);
             loadObjectsFromRestart(deck, parser, *parseContext,
                                    initFromRestart, outputInterval,
                                    lowActionParsingStrictness, keepScheduleKeywords,
@@ -894,6 +897,50 @@ void Opm::readDeck(Opm::Parallel::Communication    comm,
         // returns false for cooperative shutdown. In unit tests,
         // Boost.Test catches it and reports a proper test failure.
         throw std::runtime_error(failureMessage);
+    }
+}
+
+void Opm::checkReservoirCouplingRestart(const Deck& deck, const bool slaveMode)
+{
+    if (slaveMode || deck.hasKeyword("SLAVES") || deck.hasKeyword("GRUPMAST") ||
+        deck.hasKeyword("GRUPSLAV"))
+    {
+        OPM_THROW(std::logic_error,
+                  "Restart of a reservoir coupling run is not supported yet");
+    }
+}
+
+void Opm::checkReservoirCouplingSchedule(const Schedule& schedule)
+{
+    const auto& first = schedule[0].rescoup();
+    const auto& last = schedule.back().rescoup();
+
+#ifndef RESERVOIR_COUPLING_ENABLED
+    if (last.slaveCount() > 0) {
+        OPM_THROW(std::logic_error,
+                  "Reservoir coupling (the SLAVES keyword) needs a build "
+                  "of OPM Flow with MPI");
+    }
+#endif
+
+    // The coupling is set up when the first report step starts.  Keywords
+    // that come later are not seen by that setup, so they must be given
+    // before the first DATES or TSTEP keyword of the SCHEDULE section.
+    const auto lateKeyword = [](const std::string& keyword) {
+        OPM_THROW(std::logic_error,
+                  fmt::format("Inconsistent SCHEDULE section: {} must be given "
+                              "before the first DATES or TSTEP keyword. Reservoir "
+                              "coupling that starts after the first report step "
+                              "is not supported yet", keyword));
+    };
+    if (last.slaveCount() > 0 && first.slaveCount() == 0) {
+        lateKeyword("SLAVES");
+    }
+    if (last.masterGroupCount() > 0 && first.masterGroupCount() == 0) {
+        lateKeyword("GRUPMAST");
+    }
+    if (last.grupSlavCount() > 0 && first.grupSlavCount() == 0) {
+        lateKeyword("GRUPSLAV");
     }
 }
 
