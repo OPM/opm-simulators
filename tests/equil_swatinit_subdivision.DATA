@@ -28,8 +28,11 @@ DY
  7*100 /
 DZ
  7*20.0 /
+BOX
+ 1 1 1 1 1 1 /
 TOPS
  1500.0 /
+ENDBOX
 PORO
  7*0.25 /
 PERMX
