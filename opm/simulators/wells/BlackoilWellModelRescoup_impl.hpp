@@ -424,6 +424,10 @@ rescoupSyncSummaryData()
             // too early, wells that open at the start of the step still have zero rate then.
             this->reservoirCouplingMaster().saveGroupFlowsAtStartOfSyncStep();
             this->receiveSlaveGroupData();
+            // The gas production of the master groups has changed, and the
+            // limited gas consumption in the summary output with it.
+            this->well_model_.updateGasConsumptionFromWellState(
+                this->well_model_.simulator().episodeIndex());
             this->reservoirCouplingMaster().updateFlowChangeTimeStepLimit();
             this->reservoirCouplingMaster().setNeedsSlaveDataReceive(false);
         }

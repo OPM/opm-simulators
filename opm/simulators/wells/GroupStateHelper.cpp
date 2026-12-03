@@ -1621,14 +1621,16 @@ GroupStateHelper<Scalar, IndexTraits>::updateREINForGroups(const Group& group,
             /*res_rates=*/false, group, phase, /*injector=*/false, /*network=*/false);
     }
 
-    // add import rate and subtract consumption rate for group for gas
+    // Add the gas import rate.  The consumption rate is taken out later, by
+    // GroupState::take_gconsump_out_of_rein_rates(), once the rates have been
+    // summed over the ranks: it is limited to the production plus import of the
+    // group, which only then is known.
     if (sum_rank) {
         const auto& pu = this->phaseUsage();
         if (pu.phaseIsActive(IndexTraits::gasPhaseIdx)) {
-            const auto& [consumption_rate, import_rate] = this->groupState().gconsump_rates(group.name());
+            const auto import_rate = this->groupState().gconsump_rates(group.name()).second;
             const auto ig = pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
             rein[ig] += import_rate;
-            rein[ig] -= consumption_rate;
         }
     }
 

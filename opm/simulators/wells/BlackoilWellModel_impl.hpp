@@ -800,6 +800,9 @@ namespace Opm {
         const Group& fieldGroup = this->schedule_.getGroup("FIELD", reportStepIdx);
         this->checkGEconLimits(fieldGroup, closure_time,
                                simulator_.episodeIndex(), local_deferredLogger);
+        // The sales check, and the summary output after it, use the converged
+        // well rates, so limit the gas consumption to those.
+        this->updateGasConsumptionFromWellState(reportStepIdx);
         this->checkGconsaleLimits(fieldGroup, this->wellState(),
                                   simulator_.episodeIndex(), local_deferredLogger);
 
