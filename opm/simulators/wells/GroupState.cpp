@@ -647,6 +647,11 @@ update_gconsump_limited(const Schedule& schedule,
                         const SummaryState& summary_state,
                         const int gas_pos)
 {
+    if (schedule[report_step].gconsump().size() == 0) {
+        this->m_gconsump_limited_rates.clear();
+        return;
+    }
+
     // The gas phase of the reinjection rate is the gas the group produces
     // and imports.
     std::map<std::string, Scalar> available_gas;

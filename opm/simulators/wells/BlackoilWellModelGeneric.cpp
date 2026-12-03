@@ -1593,7 +1593,9 @@ template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelGeneric<Scalar, IndexTraits>::
 updateGasConsumptionFromWellState(const int reportStepIdx)
 {
-    if (!phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx)) {
+    if (!phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx) ||
+        schedule()[reportStepIdx].gconsump().size() == 0)
+    {
         return;
     }
     OPM_TIMEFUNCTION();

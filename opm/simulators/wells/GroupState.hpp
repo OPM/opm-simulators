@@ -133,7 +133,10 @@ public:
     ///   consumption of a group is its own GCONSUMP rate plus the limited
     ///   consumption of its child groups, each times the child's efficiency
     ///   factor, limited to the gas of the group.  Call this after the
-    ///   reinjection rates have been summed over the ranks.
+    ///   reinjection rates have been summed over the ranks, and only once
+    ///   for each time they are recomputed: a second call would take the
+    ///   consumption out again.  Without any GCONSUMP record nothing is
+    ///   computed, and gconsump_limited_rate() returns nullopt.
     /// @param schedule The schedule, for the group tree and GCONSUMP.
     /// @param report_step The current report step.
     /// @param summary_state For UDA values in GCONSUMP.
