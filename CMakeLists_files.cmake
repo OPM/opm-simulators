@@ -501,6 +501,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_compwell_pvt_region.cpp
   tests/test_compwell_schedule_stop.cpp
   tests/test_compwell_zero_rate_targets.cpp
+  tests/test_cnv_relaxation.cpp
   tests/test_convergenceoutputconfiguration.cpp
   tests/test_convergencereport.cpp
   tests/test_deferredlogger.cpp
@@ -1118,6 +1119,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/NonlinearSystem_impl.hpp
   opm/simulators/flow/NonlinearSystemCompositional.hpp
   opm/simulators/flow/NonlinearSystemCompositional_impl.hpp
+  opm/simulators/flow/CnvRelaxation.hpp
   opm/simulators/flow/CO2H2Container.hpp
   opm/simulators/flow/CollectDataOnIORank.hpp
   opm/simulators/flow/CollectDataOnIORank_impl.hpp
