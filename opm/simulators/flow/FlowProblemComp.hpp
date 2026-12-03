@@ -53,6 +53,7 @@
 #include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquifers.hpp>
 #include <opm/input/eclipse/Schedule/BCState.hpp>
 #include <opm/input/eclipse/Schedule/RPTConfig.hpp>
+#include <opm/input/eclipse/Units/Units.hpp>
 
 #include <dune/grid/common/rangegenerators.hh>
 
@@ -200,6 +201,7 @@ public:
         }
         this->updateNum("EOSNUM", eosnum_, eclState.getTableManager().getTabdims().getNumEosRes());
         this->initializeModelProperties_();
+        warnUnusedGasOilCapillaryPressure_();
 
         // write the static output files (EGRID, INIT)
         if (enableEclOutput_) {
@@ -497,7 +499,33 @@ protected:
             }
         }
 
-        EQUIL::Comp::InitialStateComputer<FluidSystem> initialState(
+        // SWATINIT is given on the unrefined input grid, like EQLNUM. The
+        // material law scales the capillary pressure curve of each cell to hold
+        // its SWATINIT water (PPCW).
+        using StateComputer = EQUIL::Comp::InitialStateComputer<FluidSystem>;
+        std::vector<Scalar> swatinit;
+        typename StateComputer::SwatinitScaling scaleSwatinit;
+        if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx) &&
+            eclState.fieldProps().has_double("SWATINIT")) {
+            const LookUpData<typename GridView::Grid, GridView>
+                lookUpData(vanguard.gridView());
+            const auto input = lookUpData.assignFieldPropsDoubleOnLeaf(eclState.fieldProps(),
+                                                                        "SWATINIT");
+            swatinit.assign(input.begin(), input.end());
+            // Reading the water off the curve indexes the water phase, so it
+            // is only compiled where that phase is.
+            if constexpr (Indices::waterEnabled) {
+                scaleSwatinit =
+                    EQUIL::Comp::swatinitScaling<FluidSystem>(this->materialLawManager());
+            }
+        }
+        typename StateComputer::WaterOilCapillaryPressure waterOilPc;
+        if constexpr (Indices::waterEnabled) {
+            waterOilPc =
+                EQUIL::Comp::waterOilCapillaryPressure<FluidSystem>(this->materialLawManager());
+        }
+
+        StateComputer initialState(
             eclState,
             eosnum_,
             vanguard.cellCenterDepths(),
@@ -507,7 +535,10 @@ protected:
             this->gravity()[dimWorld - 1],
             this->numPressurePointsEquil(),
             connateWater,
-            maxWater);
+            maxWater,
+            swatinit,
+            std::move(scaleSwatinit),
+            std::move(waterOilPc));
 
         const auto& rptsol = vanguard.schedule().initialReportConfiguration();
         if (rptsol.has_value() && rptsol->contains("SOLVD") && (rptsol->at("SOLVD") > 0)) {
@@ -516,10 +547,9 @@ protected:
 
         initialFluidStates_ = std::move(initialState.fluidStates());
         twoPhaseCheckRegions_ = std::move(initialState.twoPhaseCheckRegions());
-        // The current flash has one pressure for all phases. Adapt the
-        // independent equilibrium columns here, using the water column below
-        // the contact. Once phase-pressure differences are supported by the
-        // flash, the equilibrated phase pressures can be used directly.
+        // The primary variable is the pressure the flash runs at, and the model
+        // derives the water pressure from it and the water-oil capillary
+        // pressure, so all phases start from that pressure.
         for (std::size_t cell = 0; cell < initialFluidStates_.size(); ++cell) {
             for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
                 initialFluidStates_[cell].setPressure(phaseIdx,
@@ -571,6 +601,25 @@ protected:
                                      aquCell->J + 1,
                                      aquCell->K + 1,
                                      aquCell->aquifer_id));
+        }
+    }
+
+    // The flash gives oil and gas one pressure, so a gas-oil capillary
+    // pressure in the saturation functions is not used.
+    void warnUnusedGasOilCapillaryPressure_() const
+    {
+        const auto& materialLawManager = this->materialLawManager();
+        Scalar maxPcgo = 0;
+        for (std::size_t cell = 0; cell < this->model().numGridDof(); ++cell) {
+            maxPcgo = std::max(maxPcgo,
+                               materialLawManager.oilWaterScaledEpsInfoDrainage(cell).maxPcgo);
+        }
+        maxPcgo = this->simulator().vanguard().grid().comm().max(maxPcgo);
+        if (maxPcgo > 0) {
+            OpmLog::warning(fmt::format("The saturation functions give a gas-oil capillary "
+                                        "pressure of up to {:.4g} bar. Compositional runs do not "
+                                        "use it: oil and gas share the pressure of the flash.",
+                                        unit::convert::to(maxPcgo, unit::barsa)));
         }
     }
 
@@ -1005,10 +1054,8 @@ private:
         comm.max(swl.data(), count);
         comm.max(swu.data(), count);
 
-        if (comm.rank() != 0) {
-            return;
-        }
-        using ReportRegion = typename EQUIL::Comp::InitialStateComputer<FluidSystem>::ReportRegion;
+        using StateComputer = EQUIL::Comp::InitialStateComputer<FluidSystem>;
+        using ReportRegion = typename StateComputer::ReportRegion;
         std::vector<ReportRegion> regions(numRegions);
         for (std::size_t r = 0; r < numRegions; ++r) {
             // A region without cells is left out of the report.
@@ -1019,6 +1066,33 @@ private:
                                       waterActive ? swl[r] : Scalar{0},
                                       waterActive ? swu[r] : Scalar{1},
                                       static_cast<unsigned>(pvtRegion[r])};
+        }
+
+        // The process that holds a region's representative cell reads the
+        // water at the report depths off that cell's capillary pressure curve.
+        // The lowest value marks a region without one.
+        constexpr auto numDepths = static_cast<std::size_t>(StateComputer::numReportDepths);
+        std::vector<Scalar> water(numRegions * numDepths, std::numeric_limits<Scalar>::lowest());
+        if (waterActive) {
+            for (const auto& element : elements(vanguard.gridView())) {
+                const auto cell = this->elementMapper().index(element);
+                const auto r = static_cast<std::size_t>(eqlnum[cell]);
+                if (representativeRank(vanguard.cartesianIndex(cell)) == lastCell[r]) {
+                    std::ranges::copy(initialState.reportWater(r, regions[r], cell),
+                                      water.begin() + r * numDepths);
+                }
+            }
+        }
+        comm.max(water.data(), static_cast<int>(water.size()));
+
+        if (comm.rank() != 0) {
+            return;
+        }
+        for (std::size_t r = 0; r < numRegions; ++r) {
+            const auto first = water.begin() + r * numDepths;
+            if (*first > std::numeric_limits<Scalar>::lowest()) {
+                regions[r].swat.assign(first, first + numDepths);
+            }
         }
         std::array<std::string_view, FluidSystem::numComponents> componentNames{};
         for (unsigned c = 0; c < componentNames.size(); ++c) {

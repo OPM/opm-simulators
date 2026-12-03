@@ -33,6 +33,7 @@
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
+#include <opm/common/utility/numeric/RootFinders.hpp>
 
 #include <opm/material/common/Tabulated1DFunction.hpp>
 #include <opm/material/constraintsolvers/SaturationPressure.hpp>
@@ -49,6 +50,7 @@
 #include <opm/input/eclipse/Units/Units.hpp>
 
 #include <opm/simulators/flow/equil/EquilCompReport.hpp>
+#include <opm/simulators/flow/equil/EquilibrationHelpers_impl.hpp>
 #include <opm/simulators/flow/equil/PressureFunction.hpp>
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/ParallelCommunication.hpp>
@@ -225,8 +227,8 @@ private:
  * warns about those that the initial flash splits.
  *
  * Only cell-centre initialization is supported (EQUIL item 9 = 0).
- * Gas-oil contact capillary pressure must be zero: the downstream flash uses
- * a single pressure for all phases.
+ * Gas-oil contact capillary pressure must be zero: the downstream flash gives
+ * oil and gas a single pressure.
  *
  * Each PVT region among the cells of an equilibration region has a water column
  * of its own, integrated with its water, and each cell takes the column of its
@@ -237,6 +239,15 @@ private:
  *
  * Each equilibration region is integrated with one equation of state, so its
  * cells must belong to a single reservoir EOS region.
+ *
+ * As in the black-oil equilibration, a cell reads its water off its water-oil
+ * capillary pressure curve at the pressure difference between the hydrocarbon
+ * and the water, between its connate and maximum water. A constant curve gives
+ * a sharp contact instead: the maximum water below the water-oil contact and
+ * the connate water above it. Where SWATINIT gives the water, the curve of the
+ * cell is scaled so that it holds that water at the pressure difference. Where
+ * the curve cannot be scaled to hold it, the cell takes the water at which the
+ * resulting curve reaches that difference.
  */
 template <class FluidSystem>
 class InitialStateComputer
@@ -244,6 +255,17 @@ class InitialStateComputer
 public:
     using Scalar = typename FluidSystem::Scalar;
     using FluidState = CompositionalFluidState<Scalar, FluidSystem>;
+
+    /// Scales the water-oil capillary pressure curve of a cell (first argument)
+    /// to hold its SWATINIT water (third) at a capillary pressure (second), and
+    /// returns the water saturation the cell takes there. swatinitScaling()
+    /// builds it from the material law.
+    using SwatinitScaling = std::function<Scalar(unsigned, Scalar, Scalar)>;
+
+    /// The water-oil capillary pressure of a cell (first argument) at a water
+    /// saturation (second). waterOilCapillaryPressure() builds it from the
+    /// material law.
+    using WaterOilCapillaryPressure = std::function<Scalar(unsigned, Scalar)>;
 
     /// \param[in] inputState      Input state, provides EQUIL, ZMFVD or COMPVD,
     ///                            RTEMP(VD).
@@ -260,6 +282,13 @@ public:
     ///                            empty when the water phase is inactive.
     /// \param[in] maxWater        Scaled maximum water saturation of each cell,
     ///                            empty when the water phase is inactive.
+    /// \param[in] swatinit        SWATINIT water saturation of each cell, empty
+    ///                            when the input does not give it.
+    /// \param[in] scaleSwatinit   Capillary pressure scaling that holds the
+    ///                            SWATINIT water, required with \p swatinit.
+    /// \param[in] waterOilPc      Water-oil capillary pressure of each cell,
+    ///                            taken as zero when empty. Without SWATINIT
+    ///                            the cells read their water off it.
     InitialStateComputer(const EclipseState& inputState,
                          const std::vector<int>& eosnum,
                          const std::vector<Scalar>& cellCenterDepth,
@@ -269,11 +298,17 @@ public:
                          const Scalar gravity,
                          const int numSamplePoints,
                          const std::vector<Scalar>& connateWater = {},
-                         const std::vector<Scalar>& maxWater = {})
+                         const std::vector<Scalar>& maxWater = {},
+                         const std::vector<Scalar>& swatinit = {},
+                         SwatinitScaling scaleSwatinit = {},
+                         WaterOilCapillaryPressure waterOilPc = {})
         : gravity_(gravity)
         , numSamplePoints_(numSamplePoints)
         , connateWater_(connateWater)
         , maxWater_(maxWater)
+        , swatinit_(swatinit)
+        , scaleSwatinit_(std::move(scaleSwatinit))
+        , waterOilPc_(std::move(waterOilPc))
     {
         const auto& records = inputState.getInitConfig().getEquil();
         const auto& tables = inputState.getTableManager();
@@ -332,13 +367,18 @@ public:
         // The endpoint vectors are optional, but a non-empty one is indexed for
         // every cell.
         for (const auto& [name, limits] : {std::pair{"connate water", std::cref(connateWater)},
-                                           std::pair{"maximum water", std::cref(maxWater)}}) {
+                                           std::pair{"maximum water", std::cref(maxWater)},
+                                           std::pair{"SWATINIT water", std::cref(swatinit)}}) {
             if (!limits.get().empty() &&
                 (limits.get().size() != cellCenterDepth.size())) {
                 OPM_THROW(std::runtime_error,
                           fmt::format("The {} saturation has {} entries for {} cell depths.",
                                       name, limits.get().size(), cellCenterDepth.size()));
             }
+        }
+        if (!swatinit.empty() && !scaleSwatinit_) {
+            OPM_THROW(std::runtime_error,
+                      "SWATINIT needs the capillary pressure scaling that holds its water.");
         }
         OPM_END_PARALLEL_TRY_CATCH("Invalid equilibration input: ", comm);
 
@@ -376,8 +416,10 @@ public:
     const std::vector<FluidState>& fluidStates() const
     { return fluidStates_; }
 
-    /// Pressure of the water column below the water-oil contact, or of the
-    /// hydrocarbon column above it. The current flash uses this common pressure;
+    /// The pressure the flash starts each cell from: that of the hydrocarbon
+    /// column, or, where the water fills its maximum saturation, the water
+    /// column plus the water-oil capillary pressure there. The model takes the
+    /// water pressure as this pressure less the water-oil capillary pressure.
     /// fluidStates() retains the independently integrated phase pressures.
     const std::vector<Scalar>& referencePressures() const
     { return referencePressures_; }
@@ -404,7 +446,14 @@ public:
         Scalar swu{1};
         /// Zero-based PVT region whose water column is reported.
         unsigned pvtRegion{};
+        /// The water at each report depth, read off the capillary pressure
+        /// curve of the representative cell by reportWater(). Empty for a
+        /// sharp contact at the end-points.
+        std::vector<Scalar> swat{};
     };
+
+    /// Depths per region in the composition versus depth report.
+    static constexpr int numReportDepths{50};
 
     /// One depth of the composition versus depth report.
     using ReportRow = CompositionVersusDepthRow<Scalar, FluidSystem::numComponents>;
@@ -415,9 +464,11 @@ public:
     /// bottom of the region the pressure and density of the oil, water and
     /// gas columns, the nominal saturations ahead of the flash, the bubble
     /// point of the liquid and the saturation pressure COMPVD states, and the
-    /// oil, gas and total compositions. The water saturations are the
-    /// end-points of the cell that represents the region; cells with other
-    /// end-points start from their own.
+    /// oil, gas and total compositions. The water saturations are those of the
+    /// cell that represents the region: read off its capillary pressure curve
+    /// where ReportRegion::swat gives them, and a sharp contact at its
+    /// end-points otherwise. Cells start from their own end-points, SWATINIT
+    /// water and curve.
     ///
     /// Each column is integrated anew over the reported depths from the depth
     /// and pressure the equilibration anchored it at, which leaves the initial
@@ -435,7 +486,8 @@ public:
     /// the datum lies in an oil zone under a gas cap.
     ///
     /// \param[in] regions Depth range, water end-points and PVT region of each
-    ///                    equilibration region.
+    ///                    equilibration region, and the water read off the
+    ///                    curve of its representative cell.
     ///
     /// \return The rows of each equilibration region, none for a region
     ///         without cells.
@@ -450,6 +502,35 @@ public:
             }
         }
         return rows;
+    }
+
+    /// The water at the depths of the composition versus depth report of
+    /// region \p regionIdx, for ReportRegion::swat. It is read off the water-oil
+    /// capillary pressure curve of \p cell, the cell that represents the region,
+    /// at the hydrocarbon pressure less the water pressure of the report's
+    /// columns. Every process integrates those columns alike, so the process
+    /// that holds \p cell can give the water to the one that prints the report.
+    ///
+    /// \return One saturation per report depth, or none without a water column
+    ///         or where the curve is constant, which gives a sharp contact.
+    std::vector<Scalar> reportWater(const std::size_t regionIdx,
+                                    const ReportRegion& where,
+                                    const std::size_t cell) const
+    {
+        const auto& reg = regions_.at(regionIdx);
+        // A constant curve gives no water off it.
+        if (!reg.oilPressure.has_value() || reg.waterPressure.empty()
+            || !waterOffCurve(cell, Scalar{0}).has_value())
+        {
+            return {};
+        }
+        std::vector<Scalar> water;
+        water.reserve(numReportDepths);
+        for (const auto& row : reportRows(reg, where)) {
+            const Scalar hydrocarbon = isInGasZone(reg, row.depth) ? row.pgas : row.poil;
+            water.push_back(*waterOffCurve(cell, hydrocarbon - row.pwat));
+        }
+        return water;
     }
 
 private:
@@ -1200,6 +1281,59 @@ private:
         return limits.empty() ? fallback : limits[cell];
     }
 
+    /// The water of \p cell at \p pcow, the hydrocarbon pressure less the water
+    /// pressure. With SWATINIT the cell holds its SWATINIT water; see
+    /// SwatinitScaling. Without it, the cell reads its water off its water-oil
+    /// capillary pressure curve, and keeps \p contactWater, its water at a
+    /// sharp contact, where that curve is constant.
+    Scalar initialWater(const std::size_t cell,
+                        const Scalar pcow,
+                        const Scalar contactWater) const
+    {
+        if (swatinit_.empty()) {
+            return waterOffCurve(cell, pcow).value_or(contactWater);
+        }
+        return scaleSwatinit_(static_cast<unsigned>(cell), pcow, swatinit_[cell]);
+    }
+
+    /// The water-oil capillary pressure of \p cell at water saturation \p sw,
+    /// zero without a capillary pressure function.
+    Scalar waterOilPcAt(const std::size_t cell, const Scalar sw) const
+    {
+        return waterOilPc_ ? waterOilPc_(static_cast<unsigned>(cell), sw) : Scalar{0};
+    }
+
+    /// The water at which the water-oil capillary pressure curve of \p cell
+    /// reaches \p pcow, held between its connate and maximum water as in the
+    /// black-oil equilibration. Empty where the curve is constant, which gives
+    /// no transition zone.
+    std::optional<Scalar> waterOffCurve(const std::size_t cell, const Scalar pcow) const
+    {
+        const Scalar connate = waterLimit(connateWater_, cell, Scalar{0});
+        const Scalar maximum = waterLimit(maxWater_, cell, Scalar{1});
+        // The capillary pressure falls as the water rises.
+        const Scalar pcAtConnate = waterOilPcAt(cell, connate);
+        const Scalar pcAtMaximum = waterOilPcAt(cell, maximum);
+        if (std::abs(pcAtConnate - pcAtMaximum) < std::numeric_limits<Scalar>::epsilon()) {
+            return std::nullopt;
+        }
+        if (pcow >= pcAtConnate) {
+            return connate;
+        }
+        if (pcow <= pcAtMaximum) {
+            return maximum;
+        }
+        const auto residual = [this, cell, pcow](const Scalar sw)
+        { return waterOilPcAt(cell, sw) - pcow; };
+        // The black-oil equilibration's tolerance, and an iteration limit that
+        // bisection alone stays within.
+        constexpr Scalar tolerance = 1.0e-10;
+        const int maxIterations = -2 * static_cast<int>(std::log2(tolerance)) + 10;
+        int iterations = -1;
+        return RegulaFalsiBisection<ThrowOnError>::solve(residual, connate, maximum,
+                                                         maxIterations, tolerance, iterations);
+    }
+
     /// EQUIL item 10 type 1: the table gives the total composition and the
     /// pressure is integrated from the datum with the EOS density; the
     /// subsequent flash determines the phase split.
@@ -1430,18 +1564,11 @@ private:
                       "Evaluating the equilibrated pressure of a region without cells.");
         }
 
-        // The common pressure used by the current flash follows the water
-        // column below the contact, including when the scaled maximum water
-        // saturation leaves some residual hydrocarbon. Keep this separate from
-        // the phase pressures so equilibration retains the capillary offset.
         const Scalar hydrocarbonPressure = pressFunc->value(depth);
         // The water column of the cell's own PVT region.
         const auto water = reg.waterPressure.find(pvtRegion);
         const WaterPressFunc* waterPressure =
             (water != reg.waterPressure.end()) ? &water->second : nullptr;
-        const bool inWaterZone = (depth > reg.zwoc) && (waterPressure != nullptr);
-        const Scalar press = inWaterZone ? waterPressure->value(depth)
-                                         : hydrocarbonPressure;
 
         fs.setTemperature(Details::evalDepthTable(reg.tempVdTable, depth));
         for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
@@ -1451,19 +1578,38 @@ private:
             }
         }
 
-        // Below the water-oil contact the pore space holds water alone; above
-        // it the hydrocarbon leaves room for the connate water only.
+        // The water follows from the hydrocarbon pressure less the water
+        // pressure: SWATINIT gives it where it is given, and the cell's
+        // water-oil capillary pressure curve otherwise. A constant curve gives
+        // a sharp contact: below the water-oil contact the pore space holds
+        // water alone, and above it the hydrocarbon leaves room for the
+        // connate water.
+        //
+        // The flash runs at the hydrocarbon pressure, and the model takes the
+        // water pressure as that less the water-oil capillary pressure. Where
+        // the water fills its maximum saturation, including when that leaves
+        // some residual hydrocarbon, the water column sets the flash pressure
+        // instead, as in the black-oil equilibration.
+        Scalar press = hydrocarbonPressure;
         Scalar sWat = 0.0;
         if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
-            // The saturation function's own endpoints, per cell: below the
-            // contact the water fills what it can, above it only the connate
-            // water remains.
-            sWat = (depth > reg.zwoc) ? waterLimit(maxWater_, cell, Scalar{1})
+            // A sharp contact takes the saturation function's own endpoints,
+            // per cell: below the contact the water fills what it can, above
+            // it only the connate water remains.
+            const Scalar maxSw = waterLimit(maxWater_, cell, Scalar{1});
+            sWat = (depth > reg.zwoc) ? maxSw
                                       : waterLimit(connateWater_, cell, Scalar{0});
-            fs.setSaturation(FluidSystem::waterPhaseIdx, sWat);
             if (waterPressure != nullptr) {
-                fs.setPressure(FluidSystem::waterPhaseIdx, waterPressure->value(depth));
+                const Scalar waterPhasePressure = waterPressure->value(depth);
+                fs.setPressure(FluidSystem::waterPhaseIdx, waterPhasePressure);
+                sWat = initialWater(cell, hydrocarbonPressure - waterPhasePressure, sWat);
+                // The black-oil equilibration's tolerance on the maximum.
+                constexpr Scalar maxWaterTolerance = 1.0e-6;
+                if (sWat + maxWaterTolerance > maxSw) {
+                    press = waterPhasePressure + waterOilPcAt(cell, sWat);
+                }
             }
+            fs.setSaturation(FluidSystem::waterPhaseIdx, sWat);
         }
 
         // Set a nominal single-phase saturation for the hydrocarbon using the
@@ -1477,9 +1623,6 @@ private:
         }
         return press;
     }
-
-    /// Depths per region in the composition versus depth report.
-    static constexpr int numReportDepths{50};
 
     /// The bubble point and incipient vapour of \p liquid at the temperature
     /// of \p depth, or no value when the calculation does not converge.
@@ -1594,9 +1737,12 @@ private:
                 }
             }
 
-            // The nominal saturations that assignCell() gives a cell at this depth.
+            // The nominal saturations of the representative cell, read off its
+            // curve or at a sharp contact.
             if (waterActive) {
-                row.swat = (depth > reg.zwoc) ? where.swu : where.swl;
+                row.swat = !where.swat.empty() ? where.swat[i]
+                         : (depth > reg.zwoc) ? where.swu
+                                              : where.swl;
             }
             const auto hydrocarbonPhase = inGasZone ? FluidSystem::gasPhaseIdx
                                                     : reg.nominalPhaseIdx;
@@ -1643,6 +1789,9 @@ private:
     std::vector<Scalar> connateWater_;
     std::vector<Scalar> maxWater_;
     std::vector<Region> regions_;
+    std::vector<Scalar> swatinit_;
+    SwatinitScaling scaleSwatinit_;
+    WaterOilCapillaryPressure waterOilPc_;
     std::vector<FluidState> fluidStates_;
     std::vector<Scalar> referencePressures_;
     std::vector<int> twoPhaseCheckRegions_;
@@ -1729,6 +1878,47 @@ void reportTwoPhaseCells(const std::vector<int>& checkRegions,
                                     depthRange(shallowest[r], deepest[r]),
                                     (least == most) ? least : least + " to " + most));
     }
+}
+
+/// The SWATINIT scaling of \p materialLawManager for InitialStateComputer.
+/// Where EclMaterialLawManager::applySwatinit() cannot scale the curve to hold
+/// the SWATINIT water (at or below the free water level, where the curve has no
+/// capillary pressure at that water, or where PPCWMAX caps the scaling without
+/// raising the connate water), the water is read off the resulting curve, as in
+/// the black-oil equilibration.
+template <class FluidSystem, class MaterialLawManager>
+typename InitialStateComputer<FluidSystem>::SwatinitScaling
+swatinitScaling(MaterialLawManager& materialLawManager)
+{
+    using Scalar = typename FluidSystem::Scalar;
+    return [&materialLawManager](const unsigned cell, const Scalar pcow, const Scalar swatinit)
+    {
+        const auto [sw, fromCurve] = materialLawManager.applySwatinit(cell, pcow, swatinit);
+        return fromCurve ? satFromPc<FluidSystem>(materialLawManager,
+                                                  FluidSystem::waterPhaseIdx,
+                                                  static_cast<int>(cell), pcow)
+                         : sw;
+    };
+}
+
+/// The water-oil capillary pressure of \p materialLawManager for
+/// InitialStateComputer, with the hydrocarbon taken as oil.
+template <class FluidSystem, class MaterialLawManager>
+typename InitialStateComputer<FluidSystem>::WaterOilCapillaryPressure
+waterOilCapillaryPressure(const MaterialLawManager& materialLawManager)
+{
+    using Scalar = typename FluidSystem::Scalar;
+    using MaterialLaw = typename MaterialLawManager::MaterialLaw;
+    return [&materialLawManager](const unsigned cell, const Scalar sw)
+    {
+        CompositionalFluidState<Scalar, FluidSystem> fs;
+        fs.setSaturation(FluidSystem::waterPhaseIdx, sw);
+        fs.setSaturation(FluidSystem::oilPhaseIdx, 1 - sw);
+        fs.setSaturation(FluidSystem::gasPhaseIdx, 0);
+        std::array<Scalar, FluidSystem::numPhases> pc{};
+        MaterialLaw::capillaryPressures(pc, materialLawManager.materialLawParams(cell), fs);
+        return pc[FluidSystem::oilPhaseIdx] - pc[FluidSystem::waterPhaseIdx];
+    };
 }
 
 } // namespace Opm::EQUIL::Comp
