@@ -24,9 +24,6 @@
 set(abs_tol 2e-2)
 set(rel_tol 1e-5)
 
-# SLAVES and GRUPMAST are flagged as unsupported keywords, so the coupled
-# decks need --parsing-strictness=low. The slaves receive the master's
-# options, including these.
 add_test_compare_rescoup_simulation(
   CASENAME
     rc_m1
@@ -59,7 +56,6 @@ add_test_compare_rescoup_simulation(
   REL_TOL
     ${rel_tol}
   TEST_ARGS
-    --parsing-strictness=low
     --enable-tuning=true
 )
 
@@ -103,7 +99,6 @@ function(add_rc_m2_test case_dir master res1)
     REL_TOL
       ${rel_tol}
     TEST_ARGS
-      --parsing-strictness=low
       --enable-tuning=true
     ${ARGN}
   )
@@ -174,6 +169,5 @@ add_test_compare_rescoup_simulation(
   REL_TOL
     ${rel_tol}
   TEST_ARGS
-    --parsing-strictness=low
     --enable-tuning=true
 )
