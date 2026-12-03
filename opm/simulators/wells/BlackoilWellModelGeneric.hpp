@@ -370,6 +370,15 @@ public:
     ///   the end of a sync step.  Must be called on all ranks.
     void updateGroupRatesFromWellState(const int reportStepIdx);
 
+    /// @brief Recompute the limited gas consumption of each group from the
+    ///   current well state.
+    /// @details updateAndCommunicateGroupData() limits the consumption to the
+    ///   gas production of the NUPCOL well state.  Once the step has converged,
+    ///   this limits it to the converged production, which is what the sales
+    ///   check and the summary output use.  The other group rates, including
+    ///   the reinjection rates, are not changed.  Must be called on all ranks.
+    void updateGasConsumptionFromWellState(const int reportStepIdx);
+
     const NewtonIterationContext& iterationContext() const
     { return iter_ctx_; }
 

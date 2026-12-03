@@ -1591,6 +1591,36 @@ updateGroupRatesFromWellState(const int reportStepIdx)
 
 template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelGeneric<Scalar, IndexTraits>::
+updateGasConsumptionFromWellState(const int reportStepIdx)
+{
+    if (!phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx)) {
+        return;
+    }
+    OPM_TIMEFUNCTION();
+    const int gasPos = phase_usage_info_.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
+
+    // Gas production plus import of each group.  The import rate is the same
+    // on all ranks, so it is added after the sum.
+    const auto group_names = schedule().groupNames(reportStepIdx);
+    std::vector<Scalar> gas_rates;
+    gas_rates.reserve(group_names.size());
+    for (const auto& group_name : group_names) {
+        gas_rates.push_back(this->groupStateHelper().sumWellSurfaceRates(
+            schedule().getGroup(group_name, reportStepIdx), gasPos, /*is_injector=*/false));
+    }
+    comm_.sum(gas_rates.data(), gas_rates.size());
+
+    std::map<std::string, Scalar> available_gas;
+    for (std::size_t i = 0; i < group_names.size(); ++i) {
+        available_gas.emplace(group_names[i],
+                              gas_rates[i] + this->groupState().gconsump_rates(group_names[i]).second);
+    }
+    this->groupState().update_gconsump_limited(schedule(), reportStepIdx,
+                                               this->summaryState_, available_gas);
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelGeneric<Scalar, IndexTraits>::
 updateAndCommunicateGroupData(const int reportStepIdx,
                               const bool update_wellgrouptarget)
 {

@@ -143,6 +143,15 @@ public:
                                  const SummaryState& summary_state,
                                  const int gas_pos);
 
+    /// @brief Limit the gas consumption of each group to a given amount of
+    ///   gas.  The same rule as above, without changing the reinjection rates.
+    /// @param available_gas Gas production plus import of each group, summed
+    ///   over the ranks.  A group that is not in the map is not limited.
+    void update_gconsump_limited(const Schedule& schedule,
+                                 const int report_step,
+                                 const SummaryState& summary_state,
+                                 const std::map<std::string, Scalar>& available_gas);
+
     /// @brief The limited gas consumption rate of a group and its
     ///   subordinate groups, or nothing if update_gconsump_limited() has
     ///   not computed one.

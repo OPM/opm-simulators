@@ -647,12 +647,33 @@ update_gconsump_limited(const Schedule& schedule,
                         const SummaryState& summary_state,
                         const int gas_pos)
 {
+    // The gas phase of the reinjection rate is the gas the group produces
+    // and imports.
+    std::map<std::string, Scalar> available_gas;
+    for (const auto& [group_name, rein] : this->inj_rein_rates) {
+        available_gas.emplace(group_name, rein[gas_pos]);
+    }
+
+    this->update_gconsump_limited(schedule, report_step, summary_state, available_gas);
+
+    for (auto& [group_name, rein] : this->inj_rein_rates) {
+        rein[gas_pos] -= this->gconsump_limited_rate(group_name).value_or(Scalar{0.0});
+    }
+}
+
+template<class Scalar>
+void GroupState<Scalar>::
+update_gconsump_limited(const Schedule& schedule,
+                        const int report_step,
+                        const SummaryState& summary_state,
+                        const std::map<std::string, Scalar>& available_gas)
+{
     this->m_gconsump_limited_rates.clear();
     const auto& sched_state = schedule[report_step];
     const auto& gconsump = sched_state.gconsump();
     auto limit_recursive =
-        [this, &sched_state, &gconsump, &summary_state, gas_pos](auto self,
-                                                                 const std::string& group_name) -> Scalar
+        [this, &sched_state, &gconsump, &summary_state, &available_gas](auto self,
+                                                                        const std::string& group_name) -> Scalar
         {
             Scalar consumption = 0.0;
 
@@ -667,12 +688,9 @@ update_gconsump_limited(const Schedule& schedule,
                 consumption += static_cast<Scalar>(gconsump.get(group_name, summary_state).consumption_rate);
             }
 
-            // The gas phase of the reinjection rate is the gas the group
-            // produces and imports.  A group cannot consume more than that.
-            if (auto rein = this->inj_rein_rates.find(group_name); rein != this->inj_rein_rates.end()) {
-                auto& available = rein->second[gas_pos];
-                consumption = std::min(consumption, std::max(available, Scalar{0.0}));
-                available -= consumption;
+            // A group cannot consume more than the gas it produces and imports.
+            if (const auto gas = available_gas.find(group_name); gas != available_gas.end()) {
+                consumption = std::min(consumption, std::max(gas->second, Scalar{0.0}));
             }
 
             this->m_gconsump_limited_rates.insert_or_assign(group_name, consumption);

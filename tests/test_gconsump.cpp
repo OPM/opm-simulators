@@ -292,6 +292,27 @@ BOOST_AUTO_TEST_CASE(TestGconsumpLimitedToAvailableGas)
 
     // The input rates are unchanged
     checkRate(metric_rate(group_state().gconsump_rates("SUB-B").first), 100.0);
+
+    // Limit again to other amounts of gas, as at the end of a time step: the
+    // limited rates follow, the reinjection rates do not change.
+    group_state().update_gconsump_limited(
+        schedule(), report_step(), summary_state(),
+        {
+            {"SUB-B", si_rate(40.0)},
+            {"SUB-D", si_rate(-5.0)},
+            {"PLAT-A", si_rate(70.0)},
+            {"FIELD", si_rate(50.0)},
+        });
+
+    checkRate(limited("SUB-B"), 40.0);
+    checkRate(limited("SUB-D"), 0.0);
+    // PLAT-A: own 30 + 0.8 * 40 = 62, has 70: not limited
+    checkRate(limited("PLAT-A"), 62.0);
+    // FIELD: own 20 + 0.9 * 62 = 75.8, has 50
+    checkRate(limited("FIELD"), 50.0);
+
+    checkRate(rein_gas("PLAT-A"), 0.0);
+    checkRate(rein_gas("FIELD"), 17.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
