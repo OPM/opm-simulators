@@ -131,7 +131,8 @@ struct CubicFlash
         Scalar maxTemperatureStep = 40.0;
     };
 
-    //! the settings of the process (like the components of the fluid system, which are static too)
+    //! the settings of the process (like the components of the fluid system, which are static too). They are written once, by
+    //! initialize() and the setters before the simulation starts, and only read afterwards (also by the threads of the assembly).
     static Settings& settings()
     {
         static Settings s;
@@ -164,6 +165,10 @@ struct CubicFlash
         auto& s = settings();
         // the equation of state and the component data come from the deck through the fluid system (EOS region 1)
         s.eosRegionIdx = 0;
+        if (eclState.runspec().tabdims().getNumEosRes() > 1) {
+            OpmLog::warning("The pressure-enthalpy model has one EOS region: the equation of state and the heat capacities of the "
+                            "first region are used in all cells");
+        }
         const auto& config = eclState.compositionalConfig();
         const auto& specificHeatGasA = config.specificHeatGasA(0);
         const auto& specificHeatGasB = config.specificHeatGasB(0);
@@ -315,7 +320,7 @@ struct CubicFlash
     static std::optional<ValueSolution> solveValues_(const FluidState& fs, const Scalar h, const bool useSeed, const Scalar temperatureGuess)
     {
         const auto& set = settings();
-        const auto sol = Hydrocarbons::solveValues(fs, h, phConfig_(), set.method, set.ptTolerance, set.eosRegionIdx, useSeed, temperatureGuess);
+        const auto sol = Hydrocarbons::solveValues(fs, h, phConfig_(), set.method, set.ptTolerance, useSeed, temperatureGuess);
         if (!sol) {
             return std::nullopt;
         }
@@ -344,6 +349,7 @@ struct CubicFlash
     {
         using Eval1 = DenseAd::Evaluation<Scalar, 1>;
         CompositionalFluidState<Eval1, FluidSystem> fs;
+        fs.setEosRegionIndex(settings().eosRegionIdx);
         fs.setPressure(FluidSystem::oilPhaseIdx, Eval1(p));
         fs.setPressure(FluidSystem::gasPhaseIdx, Eval1(p));
         for (int c = 0; c < numHydrocarbons; ++c) {
@@ -377,6 +383,7 @@ struct CubicFlash
         const auto& set = settings();
         using FluidState = CompositionalFluidState<Evaluation, FluidSystem>;
         FluidState fs;
+        fs.setEosRegionIndex(settings().eosRegionIdx);
         fs.setPressure(FluidSystem::oilPhaseIdx, p);
         fs.setPressure(FluidSystem::gasPhaseIdx, p);
         const auto z = moleFractions_<Evaluation>(s);
@@ -390,7 +397,7 @@ struct CubicFlash
         const bool useSeed = seed_(fs, hint, temperatureGuess);
 
         const Config cfg = phConfig_();
-        const bool solved = Hydrocarbons::solve(fs, h, cfg, set.method, set.ptTolerance, set.eosRegionIdx, useSeed, temperatureGuess);
+        const bool solved = Hydrocarbons::solve(fs, h, cfg, set.method, set.ptTolerance, useSeed, temperatureGuess);
         if (!solved) {
             throw NumericalProblem("The p-h flash of the cubic EOS has no solution (p = " + std::to_string(getValue(p)) +
                                    " Pa, h = " + std::to_string(getValue(h)) + " J/mol, z = " + fractionsToString_(z) + ")");
@@ -449,7 +456,7 @@ struct CubicFlash
             st.density_[phaseIdx] = rho;
             st.basisDensity_[phaseIdx] = rho / molarMass;
             st.viscosity_[phaseIdx] = FluidSystem::viscosity(fs, paramCache, phaseIdx);
-            st.enthalpy_[phaseIdx] = Hydrocarbons::phaseEnthalpy(fs, phaseIdx, cfg, set.eosRegionIdx) / molarMass;
+            st.enthalpy_[phaseIdx] = Hydrocarbons::phaseEnthalpy(fs, phaseIdx, cfg) / molarMass;
         }
         return st;
     }
@@ -634,6 +641,7 @@ struct CubicFlash
             zi /= sum;
         }
         CompositionalFluidState<Eval, FluidSystem> fs;
+        fs.setEosRegionIndex(settings().eosRegionIdx);
         fs.setPressure(FluidSystem::oilPhaseIdx, Eval(p));
         fs.setPressure(FluidSystem::gasPhaseIdx, Eval(p));
         for (int c = 0; c < numHydrocarbons; ++c) {
@@ -641,13 +649,13 @@ struct CubicFlash
         }
         fs.setTemperature(Eval(T));
         for (int compIdx = 0; compIdx < numHydrocarbons; ++compIdx) {
-            fs.setKvalue(compIdx, fs.wilsonK_(compIdx, set.eosRegionIdx));
+            fs.setKvalue(compIdx, fs.wilsonK_(compIdx));
         }
         fs.setLvalue(Eval(-1.0));
-        PTFlash<Scalar, FluidSystem, true>::solve(fs, set.method, set.ptTolerance, set.eosRegionIdx);
+        PTFlash<Scalar, FluidSystem, true>::solve(fs, set.method, set.ptTolerance);
         const Scalar L = getValue(fs.L());
-        const Scalar hydrocarbons = getValue(Hydrocarbons::phaseEnthalpy(fs, FluidSystem::oilPhaseIdx, phConfig_(), set.eosRegionIdx)) * L
-            + getValue(Hydrocarbons::phaseEnthalpy(fs, FluidSystem::gasPhaseIdx, phConfig_(), set.eosRegionIdx)) * (1.0 - L);
+        const Scalar hydrocarbons = getValue(Hydrocarbons::phaseEnthalpy(fs, FluidSystem::oilPhaseIdx, phConfig_())) * L
+            + getValue(Hydrocarbons::phaseEnthalpy(fs, FluidSystem::gasPhaseIdx, phConfig_())) * (1.0 - L);
         h = hydrocarbons;
         for (int k = 0; k < numSwitchVariables; ++k) {
             s[k] = z[k];
@@ -662,6 +670,7 @@ struct CubicFlash
     {
         const auto& set = settings();
         CompositionalFluidState<Evaluation, FluidSystem> fs;
+        fs.setEosRegionIndex(settings().eosRegionIdx);
         fs.setPressure(FluidSystem::oilPhaseIdx, p);
         fs.setPressure(FluidSystem::gasPhaseIdx, p);
         for (int c = 0; c < numHydrocarbons; ++c) {
@@ -684,8 +693,8 @@ struct CubicFlash
         fs.setLvalue(Evaluation(liquid ? 1.0 : 0.0));
         const Evaluation L = fs.L();
         const auto cfg = phConfig_();
-        const Evaluation h = L * PHFlashDerivatives<Scalar, FluidSystem>::phaseEnthalpy(fs, FluidSystem::oilPhaseIdx, cfg, set.eosRegionIdx)
-            + (1.0 - L) * PHFlashDerivatives<Scalar, FluidSystem>::phaseEnthalpy(fs, FluidSystem::gasPhaseIdx, cfg, set.eosRegionIdx);
+        const Evaluation h = L * PHFlashDerivatives<Scalar, FluidSystem>::phaseEnthalpy(fs, FluidSystem::oilPhaseIdx, cfg)
+            + (1.0 - L) * PHFlashDerivatives<Scalar, FluidSystem>::phaseEnthalpy(fs, FluidSystem::gasPhaseIdx, cfg);
         return h / FluidSystem::molarMass(compIdx);
     }
 
