@@ -134,12 +134,15 @@ public:
         Scalar tolerance;
         int verbosity;
         PTFlashMethod method;
+        //! a one-root single phase keeps its label inside a time step's Newton loop
+        bool keepSinglePhaseLabel = false;
 
         static FlashSettings fromParameters()
         {
             return {Parameters::Get<Parameters::FlashTolerance<Scalar>>(),
                     Parameters::Get<Parameters::FlashVerbosity>(),
-                    ptFlashMethodFromString(Parameters::Get<Parameters::FlashTwoPhaseMethod>())};
+                    ptFlashMethodFromString(Parameters::Get<Parameters::FlashTwoPhaseMethod>()),
+                    Parameters::Get<Parameters::FlashKeepSinglePhaseLabel>()};
         }
     };
 
@@ -227,10 +230,19 @@ public:
             }
         }
 
+        // With keepSinglePhaseLabel, after the first Newton iteration of a time step, a
+        // single phase keeps the label of the cell's previous iterate where its equation
+        // of state has one root.
+        const bool singlePhaseBefore = previousL == 0 || previousL == 1;
+        const Scalar keptLabel = flashSettings.keepSinglePhaseLabel && singlePhaseBefore
+                && !problem.iterationContext().isFirstGlobalIteration()
+            ? previousL : Scalar{-1};
+
         ParameterCache paramCache(problem.eosRegionIndex(globalIdx));
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx, hint,
                                problem.pvtRegionIndex(globalIdx),
-                               problem.materialLawParams(globalIdx), paramCache, flashSettings);
+                               problem.materialLawParams(globalIdx), paramCache, flashSettings,
+                               keptLabel);
 
         const Scalar rockCompressibility = problem.rockCompressibility(globalIdx);
         updatePorosity_(priVars, timeIdx, problem.porosity(globalIdx, timeIdx), rockCompressibility,
@@ -250,10 +262,13 @@ private:
                                 unsigned pvtRegionIdx,
                                 const MaterialLawParams& materialParams,
                                 ParameterCache& paramCache,
-                                const FlashSettings& flashSettings)
+                                const FlashSettings& flashSettings,
+                                const Scalar keptLabel = -1)
     {
         fluidState_.setEosRegionIndex(problem.eosRegionIndex(globalIdx));
-        const auto [flashTolerance, flashVerbosity, ptFlashMethod] = flashSettings;
+        const Scalar flashTolerance = flashSettings.tolerance;
+        const int flashVerbosity = flashSettings.verbosity;
+        const PTFlashMethod ptFlashMethod = flashSettings.method;
         // Extract the overall component mole fractions; the last fraction is dependent.
         ComponentVector z(0.);
         {
@@ -334,6 +349,21 @@ private:
         paramCache.setPvtRegionIndex(pvtRegionIdx);
         paramCache.updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
         paramCache.updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
+
+        // A single phase whose equation of state has one root has the same molar
+        // volume and composition under either label; the label only decides the
+        // phase it flows in. Near Li's pseudo-critical temperature the label can
+        // change with steps of round-off size, and with gravity the two labels give
+        // different face fluxes, so that Newton alternates between them. Such a
+        // phase keeps the label it was given (keptLabel, 0 or 1).
+        if (keptLabel == 0 || keptLabel == 1) {
+            const Scalar label = getValue(fluidState_.L());
+            const bool oneRoot = getValue(paramCache.molarVolume(FluidSystem::oilPhaseIdx))
+                == getValue(paramCache.molarVolume(FluidSystem::gasPhaseIdx));
+            if ((label == 0 || label == 1) && label != keptLabel && oneRoot) {
+                fluidState_.setLvalue(Evaluation{keptLabel});
+            }
+        }
 
         // Update saturation
         Evaluation Sw = 0.0;
