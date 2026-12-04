@@ -39,6 +39,8 @@
 #include <random>
 #include <type_traits>
 
+#include "GpuTestHelpers.hpp"
+
 BOOST_AUTO_TEST_CASE(TestConstruction1D)
 {
     // Here we will test a simple 1D finite difference scheme for
@@ -179,11 +181,8 @@ BOOST_AUTO_TEST_CASE(TestGetDiagPtrs)
     auto diagPtrs = Opm::gpuistl::detail::getDiagPtrsTyped<double>(gpuSparseMatrix);
     auto diagPtrsView = Opm::gpuistl::GpuView<double*>(diagPtrs.data(), diagPtrs.size());
 
-    auto d_result = Opm::gpuistl::make_gpu_unique_ptr<std::array<double, 3>>({-1});
-
-    checkDiagonalsKernel<<<1, 1>>>(diagPtrsView.data(), d_result.get());
-
-    std::array<double, 3> h_result = Opm::gpuistl::copyFromGPU(d_result);
+    const auto h_result = Opm::gpuistl::test::runSingleThreadKernel<std::array<double, 3>>(
+        checkDiagonalsKernel, diagPtrsView.data());
     BOOST_CHECK_EQUAL(h_result[0], 1.0);
     BOOST_CHECK_EQUAL(h_result[1], 4.0);
     BOOST_CHECK_EQUAL(h_result[2], 6.0);
@@ -285,11 +284,8 @@ BOOST_AUTO_TEST_CASE(TestGetDiagPtrsBlockedNonScalar)
 
     // Create kernel to verify diagonal block pointers
     auto diagPtrsView = Opm::gpuistl::GpuView<double*>(diagPtrs.data(), diagPtrs.size());
-    auto d_result = Opm::gpuistl::make_gpu_unique_ptr<std::array<double, 12>>({-1});
-
-    checkDiagBlocksKernel<<<1, 1>>>(diagPtrsView.data(), d_result.get());
-
-    std::array<double, 12> h_result = Opm::gpuistl::copyFromGPU(d_result);
+    const auto h_result = Opm::gpuistl::test::runSingleThreadKernel<std::array<double, 12>>(
+        checkDiagBlocksKernel, diagPtrsView.data());
 
     // Verify diagonal block elements
     BOOST_CHECK_EQUAL(h_result[0], 1.0);
@@ -493,11 +489,8 @@ BOOST_AUTO_TEST_CASE(TestFindingPointersToElements)
     }
 
     auto ptrsGpu = Opm::gpuistl::make_gpu_unique_ptr<std::array<double*, 6>>(ptrsGpuComputed);
-    auto correctValues = Opm::gpuistl::make_gpu_unique_ptr<std::array<bool, 6>>({false});
-
-    checkPointers<<<1,1>>>(static_cast<double*>(gpuDataBuffer), ptrsGpu.get(), correctValues.get());
-
-    auto correctValuesCPU = Opm::gpuistl::copyFromGPU(correctValues);
+    const auto correctValuesCPU = Opm::gpuistl::test::runSingleThreadKernel<std::array<bool, 6>>(
+        checkPointers, static_cast<double*>(gpuDataBuffer), ptrsGpu.get());
 
     BOOST_CHECK(correctValuesCPU[0]);
     BOOST_CHECK(correctValuesCPU[1]);
