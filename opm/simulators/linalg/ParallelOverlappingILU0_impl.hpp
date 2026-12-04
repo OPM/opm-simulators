@@ -410,12 +410,13 @@ apply (Domain& v, const Range& d)
         inv_[ i ].mv( rhs, vBlock);
     }
 
-    copyOwnerToAll( mv );
-
     if( relaxation_ ) {
         mv *= w_;
     }
     reorderBack(mv, v);
+
+    // The communication uses the original numbering of the rows.
+    copyOwnerToAll( v );
 }
 
 template<class Matrix, class Domain, class Range, class ParallelInfoT>
@@ -471,6 +472,9 @@ update()
             ordering_ = reorderVerticesPreserving(colors, noColors, verticesPerColor,
                                                   graph);
         }
+        // The new ordering mixes interior and ghost rows, so the ghost rows
+        // are no longer last: factorize all rows.
+        interiorSize_ = A_->N();
     }
 
     std::vector<std::size_t> inverseOrdering(ordering_.size());
@@ -535,7 +539,7 @@ update()
                 for (auto iter = A_->begin(); iter != A_->end(); ++iter)
                 {
                     auto newRow = newA.begin() + ordering_[iter.index()];
-                    for (auto&& [A_ij, j] : sparseRange(*newRow))
+                    for (auto&& [A_ij, j] : sparseRange(*iter))
                     {
                         (*newRow)[ordering_[j]] = A_ij;
                     }
