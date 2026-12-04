@@ -78,7 +78,10 @@ void flashWellboreFluidState(CompositionalFluidState<T, FluidSystem>& fluid_stat
                      (R * fluid_state.temperature(FluidSystem::gasPhaseIdx));
 
     auto L = fluid_state.L();
-    if (single_phase) {
+    // With three roots the label selects the root, so the label of the flash is kept:
+    // a dense vapour near the CO2 critical point has Z_V below 0.5, and relabelling it
+    // would take the liquid root, at more than twice its density.
+    if (single_phase && getValue(Z_L) == getValue(Z_V)) {
         // we check whether the phase label is correct
         if (L > 0.9 && Z_L > 0.8) { // marked as liquid phase while compress factor shows it is gas
             L = 0.;

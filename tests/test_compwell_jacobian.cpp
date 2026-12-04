@@ -39,8 +39,9 @@
  * is a primary variable as well, and compares the contents of a wellbore that
  * holds water alone, from waterOnlyWellboreContents() without a flash, with
  * the flashed ones. It also checks the surface phase rates of a connection
- * stream, and that the wellbore flash splits a near-critical gas condensate
- * just below its dew point.
+ * stream, that the wellbore flash splits a near-critical gas condensate just
+ * below its dew point, and that a dense vapour keeps the root the flash found
+ * for it.
  */
 #include "config.h"
 
@@ -53,6 +54,8 @@
 #include <opm/material/components/C10.hpp>
 #include <opm/material/components/SimpleCO2.hpp>
 #include <opm/material/Constants.hpp>
+#include <opm/material/constraintsolvers/PTFlash.hpp>
+#include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
@@ -629,4 +632,64 @@ BOOST_AUTO_TEST_CASE(NearCriticalCondensateSplits)
     check(makeWellboreFluidState<Evaluation, FS>(Evaluation::createVariable(pressure, pIdx), z_eval,
                                                  condensate_temperature),
           "flash with derivatives");
+}
+
+BOOST_AUTO_TEST_CASE(DenseVapourKeepsItsRoot)
+{
+    // Near-pure CO2 just below its saturation pressure: the cubic has three
+    // roots, the flash finds a stable vapour, and the compressibility factor of
+    // that vapour is below 0.5. The wellbore keeps the vapour on its own root
+    // instead of relabelling it liquid, which would take the liquid root at
+    // about 2.7 times the density.
+    registerFluidSystemComponents();
+    constexpr Scalar pressure = 63.0e5;    // Pa
+    constexpr Scalar near_critical = 297.65; // K
+    const std::array<Scalar, numComponents> z{0.999, 0.001, 0.0};
+    constexpr int oil = FluidSystem::oilPhaseIdx;
+    constexpr int gas = FluidSystem::gasPhaseIdx;
+
+    auto flashed = makeWellboreFluidState<Scalar>(pressure, z, near_critical);
+    const bool single_phase = Opm::PTFlash<Scalar, FluidSystem>::flash_solve_scalar(
+        flashed, Opm::PTFlashMethod::SsiNewton, 1.e-6);
+    BOOST_REQUIRE(single_phase);
+    BOOST_REQUIRE_EQUAL(flashed.L(), 0.0);
+
+    FluidSystem::ParameterCache<Scalar> param_cache{/*eosRegionIdx=*/0};
+    param_cache.updatePhase(flashed, oil);
+    param_cache.updatePhase(flashed, gas);
+    const Scalar RT = Opm::Constants<Scalar>::R * near_critical;
+    const Scalar Z_L = param_cache.molarVolume(oil) * pressure / RT;
+    const Scalar Z_V = param_cache.molarVolume(gas) * pressure / RT;
+    const Scalar vapour_density = FluidSystem::density(flashed, param_cache, gas);
+    const Scalar liquid_root_density = FluidSystem::density(flashed, param_cache, oil);
+    BOOST_TEST_MESSAGE("Z_L = " << Z_L << ", Z_V = " << Z_V << ", vapour density = " << vapour_density
+                       << ", liquid-root density = " << liquid_root_density);
+    BOOST_REQUIRE_LT(Z_V, 0.5);
+    BOOST_REQUIRE_LT(Z_L, Z_V);
+    BOOST_REQUIRE_GT(liquid_root_density, 2. * vapour_density);
+
+    const auto check = [&](const auto& fs, const std::string& path) {
+        BOOST_TEST_MESSAGE(path << ": L = " << Opm::getValue(fs.L()));
+        BOOST_CHECK_EQUAL(Opm::getValue(fs.L()), 0.0);
+        BOOST_CHECK_EQUAL(Opm::getValue(fs.saturation(gas)), 1.0);
+        const Scalar density = Opm::getValue(fs.density(oil) * fs.saturation(oil)
+                                             + fs.density(gas) * fs.saturation(gas));
+        BOOST_CHECK_CLOSE(density, vapour_density, 1.e-8); // percent
+    };
+
+    auto scalar_state = makeWellboreFluidState<Scalar>(pressure, z, near_critical);
+    Opm::flashWellboreFluidState(scalar_state);
+    check(scalar_state, "scalar flash");
+
+    std::array<Evaluation, numComponents> z_eval;
+    for (int c = 0; c < numComponents; ++c) {
+        z_eval[c] = Evaluation(z[c]);
+    }
+    z_eval[0] = Evaluation::createVariable(z[0], z0Idx);
+    z_eval[1] = Evaluation::createVariable(z[1], z1Idx);
+    z_eval[2] = 1.0 - z_eval[0] - z_eval[1];
+    auto eval_state = makeWellboreFluidState<Evaluation>(
+        Evaluation::createVariable(pressure, pIdx), z_eval, near_critical);
+    Opm::flashWellboreFluidState(eval_state);
+    check(eval_state, "flash with derivatives");
 }
