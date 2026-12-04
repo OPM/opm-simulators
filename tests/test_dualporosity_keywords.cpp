@@ -80,10 +80,12 @@ bool throwsInputError(const Opm::Deck& deck)
 
 BOOST_AUTO_TEST_CASE(SupportedDualPorosityKeywordsPassValidation)
 {
-    const std::string grid = "DPGRID\nSIGMA\n 0.1 /\nSIGMAV\n 4*0.1 /";
+    const std::string grid = "DPGRID\nSIGMA\n 0.1 /\nSIGMAV\n 4*0.1 /\nDZMTRX\n 1.0 /\nDZMTRXV\n 4*1.0 /";
     for (const auto* model : {"DUALPORO\nNODPPM", "DUALPERM\nNODPPM"}) {
         BOOST_CHECK_MESSAGE(!throwsInputError(dualContinuumDeck(model, Section::Grid, grid)),
-                            std::string{model} + " with DPGRID, SIGMA and SIGMAV must pass the validation");
+                            std::string{model} + " with DPGRID, SIGMA, SIGMAV, DZMTRX and DZMTRXV must pass the validation");
+        BOOST_CHECK_MESSAGE(!throwsInputError(dualContinuumDeck(model, Section::Runspec, "GRAVDR")),
+                            std::string{model} + " with GRAVDR must pass the validation");
     }
 }
 
@@ -95,9 +97,6 @@ BOOST_AUTO_TEST_CASE(DeferredDualPorosityKeywordsStopTheRun)
         {"DPKRMOD", Section::Props, "DPKRMOD\n /"},
         {"DPNUM", Section::Grid, "DPNUM\n 4*1 /"},
         {"DZMATRIX", Section::Grid, "DZMATRIX\n 4*1.0 /"},
-        {"DZMTRX", Section::Grid, "DZMTRX\n 1.0 /"},
-        {"DZMTRXV", Section::Grid, "DZMTRXV\n 4*1.0 /"},
-        {"GRAVDR", Section::Runspec, "GRAVDR"},
         {"GRAVDRB", Section::Runspec, "GRAVDRB"},
         {"GRAVDRM", Section::Runspec, "GRAVDRM\n /"},
         {"LTOSIGMA", Section::Grid, "LTOSIGMA\n /"},

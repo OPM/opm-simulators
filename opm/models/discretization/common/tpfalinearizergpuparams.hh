@@ -266,7 +266,9 @@ public:
                 }
             }
             ThermalGasWaterFlowProblem<Scalar> gpuFlowProblem(
-                alpha0, alpha1, alpha2, alpha3, alpha4, alpha5, problem.moduleParams());
+                alpha0, alpha1, alpha2, alpha3, alpha4, alpha5,
+                {problem.moduleParams().convectiveMixingModuleParam,
+                 problem.moduleParams().saturationWeightedDensity});
             return gpuistl::copy_to_gpu(gpuFlowProblem);
         }());
 
