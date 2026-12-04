@@ -76,6 +76,8 @@ namespace
             prm.put(root + "type", "opmilu0"s);
         } else {
             prm.put(root + "type", "paroverilu0"s);
+            prm.put(root + "redblack", p.ilu_redblack_);
+            prm.put(root + "reorder_spheres", p.ilu_reorder_sphere_);
         }
         prm.put(root + "relaxation", p.ilu_relaxation_);
         prm.put(root + "ilulevel", p.ilu_fillin_level_);
