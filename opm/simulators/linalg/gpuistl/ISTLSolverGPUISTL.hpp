@@ -18,9 +18,14 @@
 #define OPM_ISTLSOLVERGPUISTL_HEADER_INCLUDED
 
 #include <dune/istl/operators.hh>
+#include <algorithm>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 #include <opm/grid/utility/ElementChunks.hpp>
 #include <opm/simulators/linalg/AbstractISTLSolver.hpp>
 #include <opm/simulators/linalg/getQuasiImpesWeights.hpp>
@@ -35,6 +40,7 @@
 #include <opm/simulators/linalg/findOverlapRowsAndColumns.hpp>
 #include <opm/simulators/linalg/gpuistl/detail/FlexibleSolverWrapper.hpp>
 #include <opm/simulators/linalg/printlinearsolverparameter.hpp>
+#include <opm/simulators/linalg/setupPropertyTree.hpp>
 
 namespace Opm::gpuistl
 {
@@ -124,6 +130,13 @@ public:
             OPM_THROW(std::logic_error, "Well operators are currently not supported for the GPU backend. "
             "Use --matrix-add-well-contributions=true to add well contributions to the matrix instead.");
         }
+
+        const auto usesDropping = [this](const std::string& key) {
+            const auto prec = m_propertyTree.get_child_optional(key);
+            return prec && getTransmissibilityDropFraction(*prec).value_or(0.0) > 0.0;
+        };
+        m_useConnectionDropping = usesDropping("preconditioner")
+            || usesDropping("preconditioner.finesmoother");
 
         Opm::detail::printLinearSolverParameters(m_parameters, m_propertyTree, simulator.gridView().comm());
     }
@@ -234,6 +247,7 @@ public:
             if (m_externalMatrix != &M || !m_gpuSolver) {
                 eraseMatrix();
                 m_externalMatrix = &M;
+                initializeConnectionTransmissibilities(M);
                 const auto weightsCalculator = getWeightsCalculator();
                 m_gpuSolver = std::make_unique<SolverType>(
                     M, isParallel(), m_propertyTree, pressureIndex,
@@ -504,13 +518,59 @@ private:
         return weightsCalculator;
     }
 
+    void initializeConnectionTransmissibilities(GPUMatrix& matrix)
+    {
+        if (!m_useConnectionDropping) {
+            return;
+        }
+        const auto rows = matrix.getRowIndices().asStdVector();
+        const auto cols = matrix.getColumnIndices().asStdVector();
+        std::vector<double> weights(cols.size(), std::numeric_limits<double>::infinity());
+        ElementContext context(m_simulator);
+        for (const auto& chunk : m_element_chunks) {
+            for (const auto& elem : chunk) {
+                context.updateStencil(elem);
+                const auto i = context.globalSpaceIndex(0, 0);
+                if (i >= matrix.N()) {
+                    continue;
+                }
+                const auto end = cols.begin() + rows[i + 1];
+                for (unsigned dof = 1; dof < context.numDof(0); ++dof) {
+                    const auto j = static_cast<int>(context.globalSpaceIndex(dof, 0));
+                    const auto entry = std::lower_bound(cols.begin() + rows[i], end, j);
+                    if (entry != end && *entry == j) {
+                        weights[entry - cols.begin()] = m_simulator.problem().transmissibility(context, 0, dof);
+                    }
+                }
+            }
+        }
+        // A stencil neighbour can also carry a well Schur-complement contribution.
+        const auto& wellModel = m_simulator.problem().wellModel();
+        for (const auto& well : wellModel.eclWells()) {
+            auto cells = wellModel.getCellsForConnections(well);
+            std::ranges::sort(cells);
+            for (const auto row : cells) {
+                if (row < 0 || static_cast<std::size_t>(row) >= matrix.N()) {
+                    continue;
+                }
+                for (int block = rows[row]; block < rows[row + 1]; ++block) {
+                    if (std::ranges::binary_search(cells, cols[block])) {
+                        weights[block] = std::numeric_limits<double>::infinity();
+                    }
+                }
+            }
+        }
+        matrix.setConnectionTransmissibilities(std::move(weights));
+    }
+
     void updateMatrix(const Matrix& M)
     {
         if (m_externalMatrix) {
             eraseMatrix();
         }
-        if (!m_matrix) {
+        if (!m_gpuSolver) {
             m_matrix.reset(new auto(GPUMatrix::fromMatrix(M)));
+            initializeConnectionTransmissibilities(*m_matrix);
             m_pinnedMatrixMemory = std::make_unique<PinnedMemoryHolder<real_type>>(
                 const_cast<real_type*>(&M[0][0][0][0]),
                 M.nonzeroes() * M[0][0].N() * M[0][0].M()
@@ -552,6 +612,7 @@ private:
     const Simulator& m_simulator;
     const bool m_forceSerial;
     PropertyTree m_propertyTree;
+    bool m_useConnectionDropping = false;
     ElementChunksType m_element_chunks;
 
     int m_lastSeenIterations = 0;
