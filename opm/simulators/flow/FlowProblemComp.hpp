@@ -32,6 +32,7 @@
 
 
 #include <opm/models/ptflash/flashparameters.hh>
+#include <opm/simulators/flow/ExplicitInitialComposition.hpp>
 #include <opm/simulators/flow/ExplicitInitialSaturations.hpp>
 #include <opm/simulators/flow/FlowProblem.hpp>
 #include <opm/simulators/flow/OutputCompositionalModule.hpp>
@@ -652,7 +653,7 @@ protected:
         const auto& comm = vanguard.grid().comm();
         DeferredLogger deferredLogger;
         std::vector<bool> ownedCells;
-        if (allActiveSaturationsSupplied) {
+        if (allActiveSaturationsSupplied || has_zmf) {
             ownedCells.resize(numDof, false);
             for (const auto& element : elements(vanguard.gridView(), Dune::Partitions::interior)) {
                 ownedCells[this->elementMapper().index(element)] = true;
@@ -660,6 +661,8 @@ protected:
         }
         std::uint64_t normalizedCellCount = 0;
         double maxNormalizationDeviation = 0.0;
+        std::uint64_t normalizedZmfCellCount = 0;
+        double maxZmfDeviation = 0.0;
         OPM_BEGIN_PARALLEL_TRY_CATCH();
         for (std::size_t dofIdx = 0; dofIdx < numDof; ++dofIdx) {
             auto& dofFluidState = initialFluidStates_[dofIdx];
@@ -743,9 +746,23 @@ protected:
             if (has_zmf) {
                 zmf_initialization_ = true;
                 const auto& zmfData = fp.get_double("ZMF");
+                std::array<double, numComponents> composition {};
                 for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                    const std::size_t data_idx = compIdx * numDof + dofIdx;
-                    const Scalar zmf = zmfData[data_idx];
+                    composition[compIdx] = zmfData[compIdx * numDof + dofIdx];
+                }
+                double zmfDeviation = 0.0;
+                try {
+                    zmfDeviation = normalizeExplicitComposition(composition);
+                } catch (const std::invalid_argument& error) {
+                    throw std::invalid_argument("Invalid ZMF in " + cellName(dofIdx) + ": "
+                                                + error.what());
+                }
+                if (ownedCells[dofIdx] && zmfDeviation > 0.0) {
+                    ++normalizedZmfCellCount;
+                    maxZmfDeviation = std::max(maxZmfDeviation, zmfDeviation);
+                }
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    const Scalar zmf = composition[compIdx];
                     dofFluidState.setMoleFraction(compIdx, zmf);
 
                     if (gas_active) {
@@ -762,6 +779,17 @@ protected:
         OPM_END_PARALLEL_TRY_CATCH_LOG(deferredLogger,
                                      "FlowProblemComp: invalid explicit initial state: ",
                                      comm.rank() == 0, comm);
+
+        const auto globalNormalizedZmfCellCount = comm.sum(normalizedZmfCellCount);
+        const auto globalMaxZmfDeviation = comm.max(maxZmfDeviation);
+        if (globalNormalizedZmfCellCount > 0 && comm.rank() == 0) {
+            OpmLog::warning(
+                "ZMF_NORMALIZATION",
+                fmt::format("Normalized ZMF in {} cells; "
+                            "largest absolute deviation of their input sum from 1: {:.6g}",
+                            globalNormalizedZmfCellCount,
+                            globalMaxZmfDeviation));
+        }
 
         const auto globalNormalizedCellCount = comm.sum(normalizedCellCount);
         const auto globalMaxDeviation = comm.max(maxNormalizationDeviation);
