@@ -535,7 +535,7 @@ update()
                 for (auto iter = A_->begin(); iter != A_->end(); ++iter)
                 {
                     auto newRow = newA.begin() + ordering_[iter.index()];
-                    for (auto&& [A_ij, j] : sparseRange(*newRow))
+                    for (auto&& [A_ij, j] : sparseRange(*iter))
                     {
                         (*newRow)[ordering_[j]] = A_ij;
                     }
