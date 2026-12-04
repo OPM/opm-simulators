@@ -1096,6 +1096,7 @@ private:
     template<class Callback>
     void forEachStorageTerm(const unsigned timeIdx, Callback&& callback) const
     {
+        asImp_().prepareHostIntensiveQuantities(timeIdx);
         ThreadedEntityIterator<GridView, /*codim=*/0> threadedElemIt(gridView_);
 #ifdef _OPENMP
 #pragma omp parallel
@@ -1280,6 +1281,9 @@ public:
      */
     Scalar gridTotalVolume() const
     { return gridTotalVolume_; }
+
+    void prepareHostIntensiveQuantities(unsigned) const
+    {}
 
     /*!
      * \brief Reference to the solution at a given history index as a block vector.
@@ -1521,7 +1525,7 @@ public:
         // previous time step so that we can start the next
         // update at a physically meaningful solution.
         solution(/*timeIdx=*/0) = solution(/*timeIdx=*/1);
-        invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
+        asImp_().invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
 
 #ifndef NDEBUG
         for (unsigned timeIdx = 0; timeIdx < historySize; ++timeIdx) {

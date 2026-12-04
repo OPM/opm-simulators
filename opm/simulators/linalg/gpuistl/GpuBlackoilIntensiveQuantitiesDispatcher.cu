@@ -194,6 +194,10 @@ void GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::update(
     const SolutionVector& solution,
     unsigned timeIdx)
 {
+    // A failed replacement must leave the old solution unavailable to assembly.
+    if (impl_->bridge) {
+        impl_->bridge->invalidateIntensiveQuantities(timeIdx);
+    }
     if (solution.size() == 0u) {
         return;
     }
@@ -226,13 +230,12 @@ void GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::update(
 template <class CpuTypeTag>
 void GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::materializeHostIntensiveQuantities(
     unsigned timeIdx,
-    IntensiveQuantities* const* destination,
-    std::size_t numDof)
+    std::span<IntensiveQuantities> destination)
 {
     if (!impl_->bridge) {
         OPM_THROW(std::logic_error, "GPU intensive-quantities bridge has not been initialized");
     }
-    impl_->bridge->materializeHostIntensiveQuantities(timeIdx, destination, numDof);
+    impl_->bridge->materializeHostIntensiveQuantities(timeIdx, destination);
 }
 
 template <class CpuTypeTag>
@@ -241,6 +244,12 @@ void GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::advanceTimeLevel()
     if (impl_->bridge) {
         impl_->bridge->advanceTimeLevel();
     }
+}
+
+template <class CpuTypeTag>
+bool GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::hasIntensiveQuantities(unsigned timeIdx) const
+{
+    return impl_->bridge && impl_->bridge->hasIntensiveQuantities(timeIdx);
 }
 
 template <class CpuTypeTag>

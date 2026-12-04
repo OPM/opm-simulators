@@ -377,6 +377,7 @@ private:
         indices.reserve(reservedSize);
         residualContributions.reserve(reservedSize);
         jacobianContributions.reserve(reservedSize);
+        linearizer.model_().prepareHostIntensiveQuantities(/*timeIdx=*/0);
         for (unsigned ii = 0; ii < numCells; ++ii) {
             const unsigned cell = domain.cells[ii];
             ADVectorBlockCPU source(0.0);

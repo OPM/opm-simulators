@@ -32,7 +32,6 @@
 #include <opm/models/utils/propertysystem.hh>
 
 #include <opm/common/ErrorMacros.hpp>
-#include <opm/models/utils/propertysystem.hh>
 
 #include <opm/grid/CpGrid.hpp>
 #include <opm/grid/utility/ElementChunks.hpp>
@@ -43,10 +42,17 @@
 #include <opm/material/fluidmatrixinteractions/EclMultiplexerMaterialParams.hpp>
 
 #if HAVE_CUDA
+#if USE_HIP
+#include <opm/simulators/linalg/gpuistl_hip/GpuBlackoilIntensiveQuantitiesDispatcher.hpp>
+#else
 #include <opm/simulators/linalg/gpuistl/GpuBlackoilIntensiveQuantitiesDispatcher.hpp>
+#endif
+#include <algorithm>
+#include <array>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <variant>
-#include <vector>
 #endif
 
 #include <chrono>
@@ -92,6 +98,9 @@ public:
         if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             useGpuIntensiveQuantitiesDispatcher_ =
                 Parameters::Get<Parameters::ExperimentalComputePropertiesOnGpu>();
+            OPM_ERROR_IF(useGpuIntensiveQuantitiesDispatcher_ && this->enableThermodynamicHints_,
+                         "--enable-thermodynamic-hints=true is unsupported with "
+                         "--experimental-compute-properties-on-gpu=true.");
         }
 #endif
 
@@ -137,18 +146,12 @@ public:
                         OPM_THROW(std::logic_error,
                                   "GPU intensive quantities dispatcher does not support diffusion or dispersion");
                     }
+                    hostDownload_.at(timeIdx).reset();
                     runGpuIntensiveQuantitiesDispatcher_(timeIdx);
-                    // Retain the full CPU cache for existing host consumers.
-                    // Assembly borrows the device IQs independently of this mirror.
-                    const std::size_t numCells = this->intensiveQuantityCache_[timeIdx].size();
-                    std::vector<IntensiveQuantities*> outIqPtrs(numCells);
-                    for (std::size_t i = 0; i < numCells; ++i) {
-                        outIqPtrs[i] = &this->intensiveQuantityCache_[timeIdx][i];
-                    }
-                    gpuIntensiveQuantitiesDispatcher_->materializeHostIntensiveQuantities(
-                        timeIdx, outIqPtrs.data(), numCells);
-                    for (std::size_t i = 0; i < numCells; ++i) {
-                        this->setIntensiveQuantitiesCacheEntryValidity(i, timeIdx, true);
+                    resetHostDownload_(timeIdx);
+                    // Without a device model view, assembly consumes the host cache.
+                    if (!getPropValue<TypeTag, Properties::RunAssemblyOnGpu>() || !hasGpuPropertyAssemblyBridge()) {
+                        prepareHostIntensiveQuantities(timeIdx);
                     }
                     return;
                 }
@@ -245,21 +248,6 @@ public:
         }
     }
 
-    /*!
-     * \brief Called by the update() method if it was
-     *        unsuccessful. This is primary a hook which the actual
-     *        model can overload.
-     */
-    void updateFailed()
-    {
-        // Reset the current solution to the one of the
-        // previous time step so that we can start the next
-        // update at a physically meaningful solution.
-        // this->solution(/*timeIdx=*/0) = this->solution(/*timeIdx=*/1);
-        ParentType::updateFailed();
-        invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
-    }
-
     // standard flow
     const IntensiveQuantities& intensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
     {
@@ -289,6 +277,29 @@ private:
 
 public:
 #if HAVE_CUDA
+    const IntensiveQuantities* cachedIntensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
+    {
+        downloadHostIntensiveQuantities_(timeIdx);
+        return ParentType::cachedIntensiveQuantities(globalIdx, timeIdx);
+    }
+
+    // Called before a host traversal, while the caller has exclusive access.
+    // Finish any pending download here so workers only read the host cache.
+    void prepareHostIntensiveQuantities(unsigned timeIdx) const
+    {
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (timeIdx < hostDownload_.size() && hostDownload_[timeIdx]) {
+                downloadHostIntensiveQuantities_(timeIdx);
+                hostDownload_[timeIdx].reset();
+            }
+        }
+    }
+
+    bool gpuIntensiveQuantitiesEnabled() const
+    {
+        return useGpuIntensiveQuantitiesDispatcher_;
+    }
+
     bool hasGpuPropertyAssemblyBridge() const
     {
         if constexpr (Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
@@ -317,6 +328,7 @@ public:
         if constexpr (Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             if (gpuIntensiveQuantitiesDispatcher_) {
                 gpuIntensiveQuantitiesDispatcher_->advanceTimeLevel();
+                resetHostDownload_(/*timeIdx=*/1);
             }
         }
 #endif
@@ -402,6 +414,34 @@ protected:
         std::unique_ptr<Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcher<TypeTag>>,
         std::monostate>;
     mutable GpuDispatcherStorage gpuIntensiveQuantitiesDispatcher_{};
+    // A device update or history shift starts a new generation while there are
+    // no readers. Direct host reads can then race to request the same download.
+    mutable std::array<std::optional<std::once_flag>, historySize> hostDownload_{};
+
+    void resetHostDownload_(unsigned timeIdx) const
+    {
+        auto& download = hostDownload_[timeIdx];
+        download.reset();
+        if (timeIdx < this->cachedIntensiveQuantityHistorySize()
+            && !this->intensiveQuantityCache_[timeIdx].empty()
+            && !this->intensiveQuantityCacheUpToDate_[timeIdx].front()
+            && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(timeIdx)) {
+            download.emplace();
+        }
+    }
+
+    void downloadHostIntensiveQuantities_(unsigned timeIdx) const
+    {
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (timeIdx < hostDownload_.size() && hostDownload_[timeIdx]) {
+                std::call_once(*hostDownload_[timeIdx], [&] {
+                    gpuIntensiveQuantitiesDispatcher_->materializeHostIntensiveQuantities(
+                        timeIdx, this->intensiveQuantityCache_[timeIdx]);
+                    std::ranges::fill(this->intensiveQuantityCacheUpToDate_[timeIdx], 1);
+                });
+            }
+        }
+    }
 
     void runGpuIntensiveQuantitiesDispatcher_(const unsigned timeIdx) const
     {

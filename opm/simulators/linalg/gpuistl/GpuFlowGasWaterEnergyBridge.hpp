@@ -32,6 +32,7 @@
 
 #include <array>
 #include <memory>
+#include <span>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -104,6 +105,12 @@ public:
         waitForLastWriter_();
     }
 
+    void invalidateIntensiveQuantities(unsigned timeIdx)
+    {
+        validateTimeIdx_(timeIdx);
+        deviceIqValid_[timeIdx] = false;
+    }
+
     void updatePrimaryVariables(const Problem& cpuProblem,
                                 const SolutionVector& solution,
                                 unsigned timeIdx)
@@ -116,6 +123,8 @@ public:
                       "GPU property bridge received a solution with a mismatched number of DoFs");
         }
 
+        // Reuse staging storage only after its preceding upload completes.
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
         auto& hostPrimaryVariables = hostPrimaryVariables_[timeIdx];
         for (std::size_t i = 0; i < numDof_; ++i) {
             hostPrimaryVariables[i] = DevicePrimaryVariables(solution[i]);
@@ -210,28 +219,23 @@ public:
      * \brief Explicit CPU-boundary materialization of one IQ time slot.
      */
     void materializeHostIntensiveQuantities(unsigned timeIdx,
-                                            HostIntensiveQuantities* const* destination,
-                                            std::size_t numDof)
+                                            std::span<HostIntensiveQuantities> destination)
     {
         validateValidSlot_(timeIdx);
-        if (destination == nullptr || numDof != numDof_) {
+        if (destination.size() != numDof_) {
             OPM_THROW(std::invalid_argument,
                       "GPU property bridge received an invalid host IQ materialization destination");
         }
-        for (std::size_t i = 0; i < numDof_; ++i) {
-            if (destination[i] == nullptr) {
-                OPM_THROW(std::invalid_argument,
-                          "GPU property bridge received a null host IQ materialization entry");
-            }
-        }
-
         if (lastWriterTimeIdx_ != invalidTimeIdx) {
             synchronizeEvent(propertyReady_);
         }
-        hostIntensiveQuantities_.assign(numDof_, *prototype_);
-        intensiveQuantitiesBuffer_[timeIdx]->copyToHost(hostIntensiveQuantities_);
+        auto& staging = hostIntensiveQuantities_[timeIdx];
+        if (staging.size() != numDof_) {
+            staging.assign(numDof_, *prototype_);
+        }
+        intensiveQuantitiesBuffer_[timeIdx]->copyToHost(staging);
         for (std::size_t i = 0; i < numDof_; ++i) {
-            destination[i]->overlayBlackOilFieldsFrom(hostIntensiveQuantities_[i]);
+            destination[i].overlayBlackOilFieldsFrom(staging[i]);
         }
     }
 
@@ -360,13 +364,13 @@ private:
             primaryVariablesBuffer_[timeIdx].reset();
             intensiveQuantitiesBuffer_[timeIdx].reset();
             hostPrimaryVariables_[timeIdx].clear();
+            hostIntensiveQuantities_[timeIdx].clear();
             deviceIqValid_[timeIdx] = false;
         }
         volumesBuffer_.reset();
         problemBuffer_.reset();
         deviceFluidSystem_.reset();
         fluidSystemBuffer_.reset();
-        hostIntensiveQuantities_.clear();
         prototype_.reset();
         lastWriterTimeIdx_ = invalidTimeIdx;
         numDof_ = 0;
@@ -381,7 +385,7 @@ private:
     std::array<std::unique_ptr<gpuistl::GpuBuffer<DeviceIntensiveQuantities>>, numTimeSlots>
         intensiveQuantitiesBuffer_{};
     std::array<std::vector<DevicePrimaryVariables>, numTimeSlots> hostPrimaryVariables_{};
-    std::vector<DeviceIntensiveQuantities> hostIntensiveQuantities_{};
+    std::array<std::vector<DeviceIntensiveQuantities>, numTimeSlots> hostIntensiveQuantities_{};
     std::optional<DeviceIntensiveQuantities> prototype_;
     std::unique_ptr<gpuistl::GpuBuffer<Scalar>> volumesBuffer_;
     std::unique_ptr<FluidSystemBuffer> fluidSystemBuffer_;

@@ -372,11 +372,7 @@ BOOST_FIXTURE_TEST_CASE(HistoryInitializationRequiresEveryCpuEntry, Fixture)
     bridge.updatePrimaryVariables(cpu->problem(), model.solution(0), 0);
     BOOST_REQUIRE(bridge.hasIntensiveQuantities(1));
     std::vector<IQ> materialized(numCells);
-    std::vector<IQ*> destination(numCells);
-    for (unsigned cell = 0; cell < numCells; ++cell) {
-        destination[cell] = &materialized[cell];
-    }
-    bridge.materializeHostIntensiveQuantities(1, destination.data(), numCells);
+    bridge.materializeHostIntensiveQuantities(1, materialized);
     for (unsigned cell = 0; cell < numCells; ++cell) {
         const auto& expected = model.intensiveQuantities(cell, 1);
         checkClose(materialized[cell].referencePorosity(), expected.referencePorosity());

@@ -410,6 +410,8 @@ public:
             allocBuffers(num_interior, 0, false, false,
                          /*forceRestartFieldAllocation=*/false);
 
+        OPM_BEGIN_PARALLEL_TRY_CATCH();
+        simulator_.model().prepareHostIntensiveQuantities(/*timeIdx=*/0);
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -419,6 +421,7 @@ public:
 
             this->outputModule_->updateFluidInPlace(dofIdx, intQuants, totVolume);
         }
+        OPM_END_PARALLEL_TRY_CATCH("EclWriter::writeInitialFIPReport() failed: ", gridView.comm());
 
         // We always calculate the initial fip values as it may be used by various
         // keywords in the Schedule, e.g. FIP=2 in RPTSCHED but no FIP in RPTSOL
@@ -878,6 +881,7 @@ private:
 
         OPM_BEGIN_PARALLEL_TRY_CATCH();
 
+        simulator_.model().prepareHostIntensiveQuantities(/*timeIdx=*/0);
         {
             OPM_TIMEBLOCK(prepareCellBasedData);
 
