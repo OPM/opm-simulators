@@ -27,6 +27,7 @@
 #include <opm/simulators/linalg/gpuistl/gpu_resources.hpp>
 #include <opm/simulators/linalg/gpuistl/detail/kernel_enums.hpp>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -79,6 +80,14 @@ public:
                         bool splitMatrix,
                         bool tuneKernels,
                         int mixedPrecisionScheme);
+
+    // sourceBlocks maps cpuMatrix entries in BCSR order to blocks in gpuMatrix.
+    OpmGpuILU0(const GpuMatrix& gpuMatrix,
+               const CPUMatrixT& cpuMatrix,
+               bool splitMatrix,
+               bool tuneKernels,
+               int mixedPrecisionScheme,
+               std::span<const int> sourceBlocks);
 
     //! \brief Prepare the preconditioner.
     //! \note Does nothing at the time being.
@@ -140,6 +149,8 @@ private:
     //! \brief The A matrix stored on the gpu, and its reordred version
     const GpuMatrix& m_gpuMatrix;
     std::unique_ptr<GpuMatrix> m_gpuReorderedLU;
+    // Source indices in factor order, packed as lower, upper and diagonal when split.
+    std::optional<GpuVector<int>> m_factorSourceBlocks;
     //! \brief If matrix splitting is enabled, then we store the lower and upper part separately
     std::unique_ptr<GpuMatrix> m_gpuMatrixReorderedLower;
     std::unique_ptr<GpuMatrix> m_gpuMatrixReorderedUpper;
