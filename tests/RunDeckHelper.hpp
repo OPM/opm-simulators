@@ -75,6 +75,36 @@ struct RunDeckFixture
 };
 
 /*!
+ * \brief Run a deck through the simulator's main entry point and return its exit status
+ *
+ * Writes the deck to <dir>/<name>.DATA and runs it with its output in dir.
+ *
+ * \tparam TypeTag The type tag of the simulator to run
+ * \param extra_args Further command-line parameters of the run
+ */
+template <class TypeTag>
+int runDeckStatus(const std::filesystem::path& dir,
+                  const std::string& name,
+                  const std::string& deck_text,
+                  const std::vector<std::string>& extra_args = {})
+{
+    const auto deck_file = dir / (name + ".DATA");
+    std::ofstream(deck_file) << deck_text;
+
+    std::vector<std::string> args = {boost::unit_test::framework::master_test_suite().argv[0],
+                                     deck_file.string(),
+                                     "--output-dir=" + dir.string()};
+    args.insert(args.end(), extra_args.begin(), extra_args.end());
+    std::vector<char*> argv;
+    std::ranges::transform(args, std::back_inserter(argv),
+                           [](std::string& arg) { return arg.data(); });
+    argv.push_back(nullptr);
+    Parameters::reset();
+    return Main(static_cast<int>(args.size()), argv.data(), /*ownMPI=*/false)
+        .runStatic<TypeTag>();
+}
+
+/*!
  * \brief Run a deck through the simulator's main entry point
  *
  * Writes the deck to <dir>/<name>.DATA, runs it with its output in dir and
@@ -89,20 +119,7 @@ EclIO::ESmry runDeck(const std::filesystem::path& dir,
                      const std::string& deck_text,
                      const std::vector<std::string>& extra_args = {})
 {
-    const auto deck_file = dir / (name + ".DATA");
-    std::ofstream(deck_file) << deck_text;
-
-    std::vector<std::string> args = {boost::unit_test::framework::master_test_suite().argv[0],
-                                     deck_file.string(),
-                                     "--output-dir=" + dir.string()};
-    args.insert(args.end(), extra_args.begin(), extra_args.end());
-    std::vector<char*> argv;
-    std::ranges::transform(args, std::back_inserter(argv),
-                           [](std::string& arg) { return arg.data(); });
-    argv.push_back(nullptr);
-    Parameters::reset();
-    const int status = Main(static_cast<int>(args.size()), argv.data(), /*ownMPI=*/false)
-                           .runStatic<TypeTag>();
+    const int status = runDeckStatus<TypeTag>(dir, name, deck_text, extra_args);
     BOOST_REQUIRE_EQUAL(status, EXIT_SUCCESS);
 
     EclIO::ESmry smry(dir / (name + ".SMSPEC"));

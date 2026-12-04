@@ -59,6 +59,25 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    source_compositional
+  FILENAME
+    1D_COMP_SOURCE
+  SIMULATOR
+    flow_comp
+  DEV_SIMULATOR
+    flow_comp3_2p
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional
+)
+
+add_test_compareECLFiles(
+  CASENAME
     oil_into_water_zone_compositional
   FILENAME
     OIL_INTO_WATER_ZONE
