@@ -6,8 +6,7 @@
 -- Reservoir coupling master deck for the unit tests in
 -- tests/rescoup/test_rescoup_constraints.cpp.  No slave is started: the test
 -- sets the data the slaves would have reported, and the master group to slave
--- mapping that spawning the slaves would have set from GRUPMAST.  The deck must
--- be read with --parsing-strictness=low, as for a coupled run.
+-- mapping that spawning the slaves would have set from GRUPMAST.
 --
 -- Group hierarchy:
 --
@@ -59,7 +58,7 @@ GRUPTREE
 -- A satellite group with a lift gas supply rate of 43200 Sm3/day (0.5 Sm3/s)
 --  Group  Oil  Water  Gas  Resv  Lift_gas
 GSATPROD
- 'S'      0    0      0    0     43200 /
+ 'S'      0    0      0    1*    43200 /
 /
 
 -- A producer without a VFP table, under a group of the master itself.  Its ALQ is a

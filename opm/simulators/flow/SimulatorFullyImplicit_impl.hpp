@@ -34,6 +34,8 @@
 
 #include <opm/simulators/linalg/TPSALinearSolverParameters.hpp>
 
+#include <opm/simulators/utils/readDeck.hpp>
+
 #include <fmt/format.h>
 
 #include <filesystem>
@@ -194,6 +196,12 @@ SimulatorFullyImplicit<TypeTag>::
 init(const SimulatorTimer& timer, int argc, char** argv)
 {
     auto slave_mode = Parameters::Get<Parameters::Slave>();
+    auto master_mode = !slave_mode && checkRunningAsReservoirCouplingMaster();
+    // The coupling is set up in the adaptive time stepping, at the first
+    // report step of the run.
+    checkReservoirCouplingRunOptions(slave_mode || master_mode,
+                                     Parameters::Get<Parameters::EnableAdaptiveTimeStepping>(),
+                                     serializer_.shouldLoad());
     if (slave_mode) {
         this->reservoirCouplingSlave_ =
             std::make_unique<ReservoirCouplingSlave<Scalar>>(
@@ -205,7 +213,6 @@ init(const SimulatorTimer& timer, int argc, char** argv)
         wellModel_().setReservoirCouplingSlave(this->reservoirCouplingSlave_.get());
     }
     else {
-        auto master_mode = checkRunningAsReservoirCouplingMaster();
         if (master_mode) {
             this->reservoirCouplingMaster_ =
                 std::make_unique<ReservoirCouplingMaster<Scalar>>(

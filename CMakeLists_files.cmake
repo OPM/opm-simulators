@@ -484,6 +484,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/models/test_propertysystem.cpp
   tests/models/test_tasklets.cpp
   tests/models/test_tasklets_failure.cpp
+  tests/rescoup/test_rescoup_input_checks.cpp
   tests/test_ALQState.cpp
   tests/test_aquifergridutils.cpp
   tests/test_aqantrc_flow_keyword.cpp

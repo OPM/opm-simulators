@@ -932,3 +932,78 @@ BOOST_AUTO_TEST_CASE(only_the_neutral_factli_multiplier_is_accepted)
         BOOST_CHECK(errors[0].item_value.has_value());
     }
 }
+
+BOOST_AUTO_TEST_CASE(reservoir_coupling_keywords)
+{
+    // SLAVES, GRUPMAST, GRUPSLAV and RCMASTS are supported. A quoted '*' as
+    // the host name (SLAVES item 3) is read as text, not as a default, so it
+    // must be accepted explicitly.
+    const auto supported = Parser {}.parseString(R"(
+SCHEDULE
+SLAVES
+  'RES-1'  'RES1'  '*'  '../res1'  1 /
+  'RES-2'  'RES2'  1*   '../res2'  2 /
+/
+GRUPMAST
+  'M1'  'RES-1'  'S1'  1* /
+/
+GRUPSLAV
+  'S1'  'M1' /
+/
+RCMASTS
+  0.5 /
+)");
+    const auto validator = flowKeywordValidator();
+    std::vector<ValidationError> errors;
+    for (const auto* name : {"SLAVES", "GRUPMAST", "GRUPSLAV", "RCMASTS"}) {
+        validator.validateDeckKeyword(supported[name].back(), errors);
+    }
+    BOOST_CHECK(errors.empty());
+
+    // Another host name is ignored, so it gives a warning
+    {
+        const auto deck = Parser {}.parseString(R"(
+SCHEDULE
+SLAVES
+  'RES-1'  'RES1'  'node1'  '../res1'  1 /
+/
+)");
+        std::vector<ValidationError> host_errors;
+        validator.validateDeckKeyword(deck["SLAVES"].back(), host_errors);
+        BOOST_REQUIRE_EQUAL(host_errors.size(), 1);
+        BOOST_CHECK(!host_errors[0].critical);
+        BOOST_CHECK(host_errors[0].item_number == 3);
+    }
+
+    // A slave needs at least one process
+    {
+        const auto deck = Parser {}.parseString(R"(
+SCHEDULE
+SLAVES
+  'RES-1'  'RES1'  '*'  '../res1'  0 /
+/
+)");
+        std::vector<ValidationError> numpe_errors;
+        validator.validateDeckKeyword(deck["SLAVES"].back(), numpe_errors);
+        BOOST_REQUIRE_EQUAL(numpe_errors.size(), 1);
+        BOOST_CHECK(numpe_errors[0].critical);
+        BOOST_CHECK(numpe_errors[0].item_number == 5);
+    }
+
+    // Writing and reading a coupling file are not supported yet
+    {
+        const auto deck = Parser {}.parseString(R"(
+SCHEDULE
+DUMPCUPL
+  'F' /
+USECUPL
+  'BASE' 'F' /
+)");
+        std::vector<ValidationError> file_errors;
+        validator.validateDeckKeyword(deck["DUMPCUPL"].back(), file_errors);
+        validator.validateDeckKeyword(deck["USECUPL"].back(), file_errors);
+        BOOST_REQUIRE_EQUAL(file_errors.size(), 2);
+        BOOST_CHECK(file_errors[0].critical);
+        BOOST_CHECK(file_errors[1].critical);
+    }
+}

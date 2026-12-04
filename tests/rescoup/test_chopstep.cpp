@@ -174,7 +174,7 @@ struct SimulatorFixture
         simulator_wrapper_{
             /*prog_name=*/"flow_test_chopstep",
             /*deck_filename=*/"RC-01_MAST_PRED.DATA",
-            /*args=*/{"--parsing-strictness=low"}  // Need this until PR #5643 is merged
+            /*args=*/{}
         },
         simulator_{simulator_wrapper_.getSimulatorPtr()},
         schedule_{simulator_->vanguard().schedule()},
