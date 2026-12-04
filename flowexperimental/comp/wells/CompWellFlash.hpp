@@ -62,10 +62,10 @@ void flashWellboreFluidState(CompositionalFluidState<T, FluidSystem>& fluid_stat
     bool single_phase = false;
     if constexpr (std::is_same_v<T, Scalar>) {
         single_phase = PTFlash<Scalar, FluidSystem>::flash_solve_scalar(
-            fluid_state, PTFlashMethod::Ssi, flash_tolerance);
+            fluid_state, PTFlashMethod::SsiNewton, flash_tolerance);
     } else { // Evaluation
         single_phase = PTFlash<Scalar, FluidSystem>::solve(
-            fluid_state, PTFlashMethod::Ssi, flash_tolerance);
+            fluid_state, PTFlashMethod::SsiNewton, flash_tolerance);
     }
 
     constexpr Scalar R = Constants<Scalar>::R;
