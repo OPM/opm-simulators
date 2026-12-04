@@ -39,7 +39,9 @@
  * is a primary variable as well, and compares the contents of a wellbore that
  * holds water alone, from waterOnlyWellboreContents() without a flash, with
  * the flashed ones. It also checks the surface phase rates of a connection
- * stream.
+ * stream, that the wellbore flash splits a near-critical gas condensate just
+ * below its dew point, and that a dense vapour keeps the root the flash found
+ * for it.
  */
 #include "config.h"
 
@@ -52,6 +54,8 @@
 #include <opm/material/components/C10.hpp>
 #include <opm/material/components/SimpleCO2.hpp>
 #include <opm/material/Constants.hpp>
+#include <opm/material/constraintsolvers/PTFlash.hpp>
+#include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
@@ -60,6 +64,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <exception>
 #include <string>
 #include <type_traits>
 
@@ -100,6 +105,30 @@ void registerFluidSystemComponents(const std::array<Scalar, 3>& sshift = noVolum
                                         sshift[2]});
 }
 
+// A six-component Peng-Robinson gas condensate with binary interaction
+// coefficients, the fluid of the SPE5 condensate decks.
+using CondensateFluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, 6, /*enableWater=*/false>;
+
+void registerCondensateComponents()
+{
+    using CompParam = CondensateFluidSystem::ComponentParam;
+
+    CondensateFluidSystem::init();
+    // name, molar mass [kg/mol], Tc [K], Pc [Pa], Vc [m^3/kmol], acentric factor
+    CondensateFluidSystem::addComponent(CompParam{"C1", 16.04e-3, 190.56, 46.043e5, 0.0998, 0.013});
+    CondensateFluidSystem::addComponent(CompParam{"C3", 44.10e-3, 369.83, 42.493e5, 0.2005, 0.1524});
+    CondensateFluidSystem::addComponent(CompParam{"C6", 86.18e-3, 507.44, 30.123e5, 0.3698, 0.3007});
+    CondensateFluidSystem::addComponent(CompParam{"C10", 142.29e-3, 617.67, 20.960e5, 0.6297, 0.4885});
+    CondensateFluidSystem::addComponent(CompParam{"C15", 206.00e-3, 705.56, 13.790e5, 1.0423, 0.6500});
+    CondensateFluidSystem::addComponent(CompParam{"C20", 282.00e-3, 766.67, 11.170e5, 1.3412, 0.8500});
+    // (1,0), (2,0), (2,1), ...: C15 and C20 interact with C1 and C3 only
+    CondensateFluidSystem::setInteractionCoefficients({0.0,
+                                                       0.0, 0.0,
+                                                       0.0, 0.0, 0.0,
+                                                       0.05, 0.005, 0.0, 0.0,
+                                                       0.05, 0.005, 0.0, 0.0, 0.0});
+}
+
 // The wellbore primary variables that the component masses depend on are the
 // bottom-hole pressure and the first (numComponents - 1) overall mole
 // fractions; the last mole fraction is the dependent 1 - sum. (The total rate
@@ -126,15 +155,15 @@ struct WellboreQuantities
 // Build the wellbore fluid state the same way CompWellPrimaryVariables::toFluidState
 // does: overall mole fractions (clamped to >= 1e-10), pressure on both phases,
 // constant temperature, Wilson initial K-values and an unset L flag.
-template <typename T>
-Opm::CompositionalFluidState<T, FluidSystem>
+template <typename T, typename FS = FluidSystem>
+Opm::CompositionalFluidState<T, FS>
 makeWellboreFluidState(const T& pressure,
-                       const std::array<T, numComponents>& z,
+                       const std::array<T, FS::numComponents>& z,
                        const Scalar temperature)
 {
-    Opm::CompositionalFluidState<T, FluidSystem> fs;
+    Opm::CompositionalFluidState<T, FS> fs;
 
-    for (int i = 0; i < numComponents; ++i) {
+    for (int i = 0; i < FS::numComponents; ++i) {
         T zi = z[i];
         if constexpr (std::is_same_v<T, Scalar>) {
             zi = std::max(zi, Scalar(1.e-10));
@@ -144,11 +173,11 @@ makeWellboreFluidState(const T& pressure,
         fs.setMoleFraction(i, zi);
     }
 
-    fs.setPressure(FluidSystem::oilPhaseIdx, pressure);
-    fs.setPressure(FluidSystem::gasPhaseIdx, pressure);
+    fs.setPressure(FS::oilPhaseIdx, pressure);
+    fs.setPressure(FS::gasPhaseIdx, pressure);
     fs.setTemperature(T(temperature));
 
-    for (int i = 0; i < numComponents; ++i) {
+    for (int i = 0; i < FS::numComponents; ++i) {
         fs.setKvalue(i, fs.wilsonK_(i));
     }
     fs.setLvalue(T(-1.));
@@ -551,4 +580,116 @@ BOOST_AUTO_TEST_CASE(ConnectionStreamSurfaceRates)
             BOOST_CHECK_CLOSE(mass, produced[c], 1.e-6); // percent
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(NearCriticalCondensateSplits)
+{
+    // The condensate gas just below its dew point (about 334 bar): the
+    // incipient liquid is close to the gas, and successive substitution alone
+    // gains so little per step that it reaches its iteration limit. The
+    // wellbore flash finds the split, as the flash of the cells does.
+    registerCondensateComponents();
+    using FS = CondensateFluidSystem;
+    constexpr Scalar pressure = 330.0e5;             // Pa
+    constexpr Scalar condensate_temperature = 366.45; // K
+    const std::array<Scalar, FS::numComponents> z{0.88, 0.05, 0.03, 0.025, 0.01, 0.005};
+    constexpr int oil = FS::oilPhaseIdx;
+    constexpr int gas = FS::gasPhaseIdx;
+
+    const auto check = [&](auto fs, const std::string& path) {
+        try {
+            Opm::flashWellboreFluidState(fs);
+        }
+        catch (const std::exception& e) {
+            BOOST_ERROR(path << ": " << e.what());
+            return;
+        }
+        BOOST_TEST_MESSAGE(path << ": L = " << Opm::getValue(fs.L()));
+        BOOST_CHECK_GT(Opm::getValue(fs.L()), 0.0);
+        BOOST_CHECK_LT(Opm::getValue(fs.L()), 1.0);
+
+        // the two phases are in equilibrium: each component has the same
+        // fugacity in both
+        using Value = typename decltype(fs)::ValueType;
+        FS::ParameterCache<Value> param_cache{fs.eosRegionIndex()};
+        param_cache.updatePhase(fs, oil);
+        param_cache.updatePhase(fs, gas);
+        for (int c = 0; c < FS::numComponents; ++c) {
+            const Scalar f_oil = Opm::getValue(fs.moleFraction(oil, c)
+                                               * FS::fugacityCoefficient(fs, param_cache, oil, c));
+            const Scalar f_gas = Opm::getValue(fs.moleFraction(gas, c)
+                                               * FS::fugacityCoefficient(fs, param_cache, gas, c));
+            BOOST_CHECK_CLOSE(f_oil, f_gas, 1.e-3); // percent
+        }
+    };
+
+    check(makeWellboreFluidState<Scalar, FS>(pressure, z, condensate_temperature), "scalar flash");
+
+    std::array<Evaluation, FS::numComponents> z_eval;
+    for (int c = 0; c < FS::numComponents; ++c) {
+        z_eval[c] = Evaluation(z[c]);
+    }
+    check(makeWellboreFluidState<Evaluation, FS>(Evaluation::createVariable(pressure, pIdx), z_eval,
+                                                 condensate_temperature),
+          "flash with derivatives");
+}
+
+BOOST_AUTO_TEST_CASE(DenseVapourKeepsItsRoot)
+{
+    // Near-pure CO2 just below its saturation pressure: the cubic has three
+    // roots, the flash finds a stable vapour, and the compressibility factor of
+    // that vapour is below 0.5. The wellbore keeps the vapour on its own root
+    // instead of relabelling it liquid, which would take the liquid root at
+    // about 2.7 times the density.
+    registerFluidSystemComponents();
+    constexpr Scalar pressure = 63.0e5;    // Pa
+    constexpr Scalar near_critical = 297.65; // K
+    const std::array<Scalar, numComponents> z{0.999, 0.001, 0.0};
+    constexpr int oil = FluidSystem::oilPhaseIdx;
+    constexpr int gas = FluidSystem::gasPhaseIdx;
+
+    auto flashed = makeWellboreFluidState<Scalar>(pressure, z, near_critical);
+    const bool single_phase = Opm::PTFlash<Scalar, FluidSystem>::flash_solve_scalar(
+        flashed, Opm::PTFlashMethod::SsiNewton, 1.e-6);
+    BOOST_REQUIRE(single_phase);
+    BOOST_REQUIRE_EQUAL(flashed.L(), 0.0);
+
+    FluidSystem::ParameterCache<Scalar> param_cache{/*eosRegionIdx=*/0};
+    param_cache.updatePhase(flashed, oil);
+    param_cache.updatePhase(flashed, gas);
+    const Scalar RT = Opm::Constants<Scalar>::R * near_critical;
+    const Scalar Z_L = param_cache.molarVolume(oil) * pressure / RT;
+    const Scalar Z_V = param_cache.molarVolume(gas) * pressure / RT;
+    const Scalar vapour_density = FluidSystem::density(flashed, param_cache, gas);
+    const Scalar liquid_root_density = FluidSystem::density(flashed, param_cache, oil);
+    BOOST_TEST_MESSAGE("Z_L = " << Z_L << ", Z_V = " << Z_V << ", vapour density = " << vapour_density
+                       << ", liquid-root density = " << liquid_root_density);
+    BOOST_REQUIRE_LT(Z_V, 0.5);
+    BOOST_REQUIRE_LT(Z_L, Z_V);
+    BOOST_REQUIRE_GT(liquid_root_density, 2. * vapour_density);
+
+    const auto check = [&](const auto& fs, const std::string& path) {
+        BOOST_TEST_MESSAGE(path << ": L = " << Opm::getValue(fs.L()));
+        BOOST_CHECK_EQUAL(Opm::getValue(fs.L()), 0.0);
+        BOOST_CHECK_EQUAL(Opm::getValue(fs.saturation(gas)), 1.0);
+        const Scalar density = Opm::getValue(fs.density(oil) * fs.saturation(oil)
+                                             + fs.density(gas) * fs.saturation(gas));
+        BOOST_CHECK_CLOSE(density, vapour_density, 1.e-8); // percent
+    };
+
+    auto scalar_state = makeWellboreFluidState<Scalar>(pressure, z, near_critical);
+    Opm::flashWellboreFluidState(scalar_state);
+    check(scalar_state, "scalar flash");
+
+    std::array<Evaluation, numComponents> z_eval;
+    for (int c = 0; c < numComponents; ++c) {
+        z_eval[c] = Evaluation(z[c]);
+    }
+    z_eval[0] = Evaluation::createVariable(z[0], z0Idx);
+    z_eval[1] = Evaluation::createVariable(z[1], z1Idx);
+    z_eval[2] = 1.0 - z_eval[0] - z_eval[1];
+    auto eval_state = makeWellboreFluidState<Evaluation>(
+        Evaluation::createVariable(pressure, pIdx), z_eval, near_critical);
+    Opm::flashWellboreFluidState(eval_state);
+    check(eval_state, "flash with derivatives");
 }
