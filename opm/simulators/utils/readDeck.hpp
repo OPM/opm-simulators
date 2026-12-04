@@ -125,6 +125,20 @@ void checkReservoirCouplingRestart(const Deck& deck, bool slaveMode);
 /// \throw std::logic_error when one of these rules is broken.
 void checkReservoirCouplingSchedule(const Schedule& schedule);
 
+/// \brief Stops with an error when a reservoir coupling run asks for a run
+/// option that the coupling does not support yet.
+///
+/// The coupling is set up in the adaptive time stepping, so it needs
+/// \p adaptiveTimeStepping.  Loading a saved simulator state
+/// (\p loadSavedState, from --load-step) is not supported yet.  Nothing is
+/// checked for a run that is not coupled.
+///
+/// \param coupled true for a reservoir coupling master or slave.
+/// \throw std::runtime_error when one of these rules is broken.
+void checkReservoirCouplingRunOptions(bool coupled,
+                                      bool adaptiveTimeStepping,
+                                      bool loadSavedState);
+
 void verifyValidCellGeometry(Parallel::Communication comm,
                              const EclipseState&     eclipseState);
 } // end namespace Opm

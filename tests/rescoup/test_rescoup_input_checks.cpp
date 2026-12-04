@@ -71,6 +71,23 @@ void checkLateKeywordError(const Opm::Schedule& schedule, const std::string& key
     }
 }
 
+// Checks that the run options of a coupled run give an error with this text
+void checkRunOptionsError(const bool adaptiveTimeStepping,
+                          const bool loadSavedState,
+                          const std::string& expected)
+{
+    try {
+        Opm::checkReservoirCouplingRunOptions(/*coupled=*/true,
+                                              adaptiveTimeStepping,
+                                              loadSavedState);
+        BOOST_ERROR("No error for the run options of a coupled run");
+    }
+    catch (const std::runtime_error& e) {
+        BOOST_CHECK_MESSAGE(std::string(e.what()).find(expected) != std::string::npos,
+                            "Unexpected message: " << e.what());
+    }
+}
+
 const std::string grouptree = R"(
 SCHEDULE
 GRUPTREE
@@ -181,4 +198,22 @@ BOOST_AUTO_TEST_CASE(RestartOfUncoupledRun)
 {
     const auto deck = Opm::Parser{}.parseString(grouptree);
     BOOST_CHECK_NO_THROW(Opm::checkReservoirCouplingRestart(deck, false));
+}
+
+BOOST_AUTO_TEST_CASE(RunOptionsOfCoupledRun)
+{
+    BOOST_CHECK_NO_THROW(Opm::checkReservoirCouplingRunOptions(/*coupled=*/true,
+                                                               /*adaptiveTimeStepping=*/true,
+                                                               /*loadSavedState=*/false));
+    checkRunOptionsError(/*adaptiveTimeStepping=*/false, /*loadSavedState=*/false,
+                         "needs adaptive time stepping");
+    checkRunOptionsError(/*adaptiveTimeStepping=*/true, /*loadSavedState=*/true,
+                         "--load-step");
+}
+
+BOOST_AUTO_TEST_CASE(RunOptionsOfUncoupledRun)
+{
+    BOOST_CHECK_NO_THROW(Opm::checkReservoirCouplingRunOptions(/*coupled=*/false,
+                                                               /*adaptiveTimeStepping=*/false,
+                                                               /*loadSavedState=*/true));
 }

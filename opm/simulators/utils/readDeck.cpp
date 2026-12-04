@@ -910,6 +910,25 @@ void Opm::checkReservoirCouplingRestart(const Deck& deck, const bool slaveMode)
     }
 }
 
+void Opm::checkReservoirCouplingRunOptions(const bool coupled,
+                                           const bool adaptiveTimeStepping,
+                                           const bool loadSavedState)
+{
+    if (!coupled) {
+        return;
+    }
+    if (!adaptiveTimeStepping) {
+        OPM_THROW(std::runtime_error,
+                  "Reservoir coupling needs adaptive time stepping "
+                  "(--enable-adaptive-time-stepping=true)");
+    }
+    if (loadSavedState) {
+        OPM_THROW(std::runtime_error,
+                  "Loading a saved simulator state (--load-step) is not "
+                  "supported for a reservoir coupling run yet");
+    }
+}
+
 void Opm::checkReservoirCouplingSchedule(const Schedule& schedule)
 {
     const auto& first = schedule[0].rescoup();

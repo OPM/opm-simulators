@@ -28,20 +28,19 @@
 #include <opm/simulators/flow/SimulatorFullyImplicit.hpp>
 #endif
 
-#include <opm/common/ErrorMacros.hpp>
-
 #include <opm/input/eclipse/Units/UnitSystem.hpp>
 
 #include <opm/models/tpsa/tpsanewtonmethodparams.hpp>
 
 #include <opm/simulators/linalg/TPSALinearSolverParameters.hpp>
 
+#include <opm/simulators/utils/readDeck.hpp>
+
 #include <fmt/format.h>
 
 #include <filesystem>
 #include <limits>
 #include <sstream>
-#include <stdexcept>
 
 namespace Opm {
 
@@ -198,20 +197,11 @@ init(const SimulatorTimer& timer, int argc, char** argv)
 {
     auto slave_mode = Parameters::Get<Parameters::Slave>();
     auto master_mode = !slave_mode && checkRunningAsReservoirCouplingMaster();
-    if (slave_mode || master_mode) {
-        // The coupling is set up in the adaptive time stepping, at the first
-        // report step of the run.
-        if (!Parameters::Get<Parameters::EnableAdaptiveTimeStepping>()) {
-            OPM_THROW(std::runtime_error,
-                      "Reservoir coupling needs adaptive time stepping "
-                      "(--enable-adaptive-time-stepping=true)");
-        }
-        if (serializer_.shouldLoad()) {
-            OPM_THROW(std::runtime_error,
-                      "Loading a saved simulator state (--load-step) is not "
-                      "supported for a reservoir coupling run yet");
-        }
-    }
+    // The coupling is set up in the adaptive time stepping, at the first
+    // report step of the run.
+    checkReservoirCouplingRunOptions(slave_mode || master_mode,
+                                     Parameters::Get<Parameters::EnableAdaptiveTimeStepping>(),
+                                     serializer_.shouldLoad());
     if (slave_mode) {
         this->reservoirCouplingSlave_ =
             std::make_unique<ReservoirCouplingSlave<Scalar>>(
