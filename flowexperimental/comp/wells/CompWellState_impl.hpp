@@ -225,6 +225,21 @@ report() const
             setSurfaceRates(connection.rates,
                             std::span{conn_data.surface_phase_rates}.subspan(con * np, np));
         }
+
+        using Value = data::SegmentPressures::Value;
+        for (std::size_t seg = 0; seg < ws.segment_numbers.size(); ++seg) {
+            auto& segment = well.segments[ws.segment_numbers[seg]];
+            segment.segNumber = ws.segment_numbers[seg];
+            const Scalar hydrostatic = ws.segment_hydrostatic_drops[seg];
+            const Scalar friction = ws.segment_friction_drops[seg];
+            segment.pressures[Value::Pressure] = ws.segment_pressures[seg];
+            segment.pressures[Value::PDrop] = hydrostatic + friction;
+            segment.pressures[Value::PDropHydrostatic] = hydrostatic;
+            segment.pressures[Value::PDropFriction] = friction;
+            segment.pressures[Value::PDropAccel] = 0.;
+            setSurfaceRates(segment.rates,
+                            std::span{ws.segment_surface_phase_rates}.subspan(seg * np, np));
+        }
     }
     return res;
 }

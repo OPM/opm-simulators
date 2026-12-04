@@ -102,6 +102,20 @@ public:
     std::vector<std::size_t> connection_density_cells;
     std::vector<Scalar> connection_density_depths;
     Scalar connection_reference_depth{0};
+    // pressure, overall mole fractions and water volume fraction of each
+    // segment, and the mass rate through each connection between segments,
+    // for a well solved on segments; empty before that
+    std::vector<Scalar> segment_pressures;
+    std::vector<Scalar> segment_mole_fractions;
+    std::vector<Scalar> segment_water_fractions;
+    std::vector<Scalar> segment_mass_rates;
+    // for a multisegment well: the number of each segment, the surface phase
+    // rates out of it towards the wellhead, negative for production, and the
+    // hydrostatic and friction pressure drop from it to its outlet
+    std::vector<int> segment_numbers;
+    std::vector<Scalar> segment_surface_phase_rates;
+    std::vector<Scalar> segment_hydrostatic_drops;
+    std::vector<Scalar> segment_friction_drops;
 
     WellInjectorCMode injection_cmode{WellInjectorCMode::CMODE_UNDEFINED};
     WellProducerCMode production_cmode{WellProducerCMode::CMODE_UNDEFINED};
