@@ -304,7 +304,16 @@ public:
         if constexpr (enableSolvent) {
             if (priVars.primaryVarsMeaningSolvent() == PrimaryVariables::SolventMeaning::Ss) {
                 if (getFluidSystem().phaseIsActive(oilPhaseIdx)) {
-                    So -= priVars.makeEvaluation(Indices::solventSaturationIdx, timeIdx);
+                    if (priVars.primaryVarsMeaningGas() == PrimaryVariables::GasMeaning::Rv) {
+                        // The oil phase is absent (Sg was set to 1 - Sw above), so the
+                        // solvent shares the pore space with the hydrocarbon gas and
+                        // So stays zero. This matches adaptPrimaryVariables(), which
+                        // uses sg = 1 - sw - ss for GasMeaning::Rv.
+                        Sg -= priVars.makeEvaluation(Indices::solventSaturationIdx, timeIdx);
+                    }
+                    else {
+                        So -= priVars.makeEvaluation(Indices::solventSaturationIdx, timeIdx);
+                    }
                 }
                 else if (getFluidSystem().phaseIsActive(gasPhaseIdx)) {
                     Sg -= priVars.makeEvaluation(Indices::solventSaturationIdx, timeIdx);
