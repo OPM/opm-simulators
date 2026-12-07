@@ -435,7 +435,7 @@ updateInjectionGroupControl(const Group& group,
                                             group_state, deferred_logger);
             groupStateHelper().updateWellRatesFromGroupTargetScale(changed_this.second,
                                                            group,
-                                                           /*is_injector=*/false,
+                                                           /*is_injector=*/true,
                                                            well_state);
             changed = true;
         }
