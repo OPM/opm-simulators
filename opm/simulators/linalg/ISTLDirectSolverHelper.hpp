@@ -20,8 +20,11 @@
 #ifndef OPM_ISTL_DIRECT_SOLVER_HELPER_HEADER_INCLUDED
 #define OPM_ISTL_DIRECT_SOLVER_HELPER_HEADER_INCLUDED
 
-#include <dune-istl-config.hh>
 #include <dune/common/version.hh>
+
+#if DUNE_VERSION_GT(DUNE_ISTL, 2, 10)
+#include <dune-istl-config.hh>
+#endif
 
 //! \file Utilites to handle differences in DUNE ISTL versions for direct solvers.
 //! \details Newer versions of DUNE ISTL (2.12 and later) have changed the number of parameters of UMFPack and SuperLU solvers.
