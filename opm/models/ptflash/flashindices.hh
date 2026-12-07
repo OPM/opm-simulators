@@ -44,13 +44,16 @@ namespace Opm {
 // TODO: The indices class should handle whether phase is active, not the FluidSystem
 template <class TypeTag, int PVOffset>
 class FlashIndices
-    : public EnergyIndices<PVOffset + getPropValue<TypeTag, Properties::NumComponents>(),
+    : public EnergyIndices<PVOffset + getPropValue<TypeTag, Properties::NumComponents>()
+                               + (getPropValue<TypeTag, Properties::EnableWater>() ? 1 : 0),
                            getPropValue<TypeTag, Properties::EnableEnergy>()>
 {
     static constexpr int numComponents = getPropValue<TypeTag, Properties::NumComponents>();
     static constexpr bool enableEnergy = getPropValue<TypeTag, Properties::EnableEnergy>();
     enum { enableWater = getPropValue<TypeTag, Properties::EnableWater>() };
-    using EnergyIndices = ::Opm::EnergyIndices<PVOffset + numComponents, enableEnergy>;
+    // the energy variable and equation come after the water saturation
+    using EnergyIndices = ::Opm::EnergyIndices<PVOffset + numComponents + (enableWater ? 1 : 0),
+                                               enableEnergy>;
 
 public:
     //! All phases active (note: immiscible/"dummy" water phase)
@@ -77,6 +80,10 @@ public:
 
     //! Index of water saturation
     static constexpr int water0Idx = enableWater ? z0Idx + numComponents - 1 : -1000;
+
+    // The energy variable, if enabled, is the last one.
+    static_assert(!enableEnergy
+                  || EnergyIndices::temperatureIdx == static_cast<unsigned>(PVOffset + numEq - 1));
 
     // equation indices
 
