@@ -1079,6 +1079,57 @@ BOOST_AUTO_TEST_CASE(DeckWithSwatinitTiltedSubdivision)
     }
 }
 
+BOOST_AUTO_TEST_CASE(DeckWithSwatinitPpcwmaxModifySwlGasCap)
+{
+    // SWATINIT 0.15 with PPCWMAX 4.9 YES in a gas cap (cells 1-25), scaled
+    // once against Pg - Pw.  Cells 1-21 would exceed 4.9 bar, so Swl becomes
+    // SWATINIT and the maximum stays 4 bar: Sw is SWATINIT where Pg - Pw is
+    // above 4 bar (cells 1-19) and larger below.  Cells 22-25 are scaled.
+    //
+    // Check the state equilibrated at setup; equilibrating again would scale
+    // the scaled curves.
+    using TypeTag = Opm::Properties::TTag::TestEquilTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    constexpr auto watIdx = FluidSystem::waterPhaseIdx;
+    constexpr auto gasIdx = FluidSystem::gasPhaseIdx;
+
+    auto simulator = initSimulator<TypeTag>("equil_ppcwmax_gascap.DATA");
+    const auto& problem = simulator->problem();
+    const auto& matLawMgr = problem.materialLawManager();
+    BOOST_REQUIRE_EQUAL(simulator->vanguard().grid().size(0), 40);
+
+    constexpr double swatinit = 0.15;
+    constexpr double maxPc = 4.0e5;
+    // Input curve at SWATINIT, between (0.01, 4 bar) and (0.20, 2 bar).
+    constexpr double pcAtSwatinit = (4.0 - 2.0*(swatinit - 0.01)/(0.20 - 0.01))*1.0e5;
+
+    const std::vector<double> sw_expected {
+        0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15,
+        0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.172725, 0.205515,
+    };
+
+    for (unsigned cell = 0; cell < 25; ++cell) {
+        BOOST_TEST_CONTEXT("cell " << cell + 1) {
+            const auto& fs = problem.initialFluidState(cell);
+            const auto& eps = matLawMgr.oilWaterScaledEpsInfoDrainage(cell);
+            const double sw = fs.saturation(watIdx);
+            const double pcgw = fs.pressure(gasIdx) - fs.pressure(watIdx);
+
+            BOOST_CHECK_SMALL(sw + fs.saturation(gasIdx) - 1.0, 1.0e-12);
+            if (cell < sw_expected.size()) {
+                BOOST_CHECK_CLOSE(eps.Swl, swatinit, 1.0e-10);
+                BOOST_CHECK_CLOSE(eps.maxPcow, maxPc, 1.0e-10);
+                BOOST_CHECK_SMALL(sw - sw_expected[cell], 1.0e-5);
+            }
+            else {
+                BOOST_CHECK_CLOSE(eps.Swl, 0.01, 1.0e-10);
+                BOOST_CHECK_CLOSE(eps.maxPcow, maxPc*pcgw/pcAtSwatinit, 1.0e-6);
+                BOOST_CHECK_SMALL(sw - swatinit, 1.0e-6);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(DeckWithWetGas)
 {
     using TypeTag = Opm::Properties::TTag::TestEquilTypeTag;

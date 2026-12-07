@@ -482,6 +482,21 @@ private:
         return this->scaleToSwatinit_ && !this->swatInit_.empty();
     }
 
+    /// Connate water saturation and maximum capillary pressure of the
+    /// current cell before the current evaluation scaled its curve to
+    /// honour SWATINIT.
+    Scalar swlBeforeSwatinit_{};
+    Scalar maxPcBeforeSwatinit_{};
+
+    /// Whether the current evaluation moved the connate water saturation
+    /// of the current cell, as PPCWMAX item 2 = YES does.
+    bool swatinitMovedConnateWater() const
+    {
+        const auto cell = this->evalPt_.position->cell;
+        return this->matLawMgr_.oilWaterScaledEpsInfoDrainage(cell).Swl
+            != this->swlBeforeSwatinit_;
+    }
+
     /// Evaluated phase saturations.
     PhaseQuantityValue<Scalar> sat_;
 
