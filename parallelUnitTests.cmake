@@ -252,6 +252,17 @@ foreach(NPROC 2 3 4)
   )
 endforeach()
 
+foreach(NPROC 2 4)
+  opm_add_test(test_lgr_flat_leaf_trans_np${NPROC}
+    EXE_TARGET
+      test_lgr_flat_leaf_trans
+    DRIVER_ARGS
+      -n ${NPROC}
+    PROCESSORS
+      ${NPROC}
+  )
+endforeach()
+
 opm_add_test(test_broadcast
   DEPENDS
     opmsimulators

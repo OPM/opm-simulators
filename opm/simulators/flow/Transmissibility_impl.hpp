@@ -1414,13 +1414,24 @@ computeFaceProperties(const Intersection& intersection,
 {
     int faceIdx = intersection.id();
 
-    if (grid_.maxLevel() == 0) {
+    // On the leaf a grid refined before load balancing is distributed as, maxLevel() is 0 and
+    // every cell is on level 0: there a refined cell is told by its place in its parent cell,
+    // so that the faces on the boundary of an LGR get the same centres as on the refined grid.
+    const bool flatLeaf = (grid_.maxLevel() == 0) && grid_.leafHasParentCellIndices();
+    const auto coarse = [flatLeaf](const auto& element) {
+        return flatLeaf ? (element.getIdxInParentCell() < 0) : (element.level() == 0);
+    };
+    const bool lgrBoundary = flatLeaf
+        ? (coarse(intersection.inside()) != coarse(intersection.outside()))
+        : (intersection.inside().level() != intersection.outside().level());
+
+    if (grid_.maxLevel() == 0 && !lgrBoundary) {
         inside.faceCenter = grid_.faceCenterEcl(inside.elemIdx, inside.faceIdx, intersection);
         outside.faceCenter = grid_.faceCenterEcl(outside.elemIdx, outside.faceIdx, intersection);
         faceAreaNormal = grid_.faceAreaNormalEcl(faceIdx);
     }
     else {
-        if ((intersection.inside().level() != intersection.outside().level())) {
+        if (lgrBoundary) {
             // The coarse cell measures to its whole face's corner average, as the reference.
             auto coarseFaceCenter = [](const auto& element, const int face) {
                 DimVector center(0.0);
@@ -1438,10 +1449,10 @@ computeFaceProperties(const Intersection& intersection,
             const bool conforming = this->conformingLgr_();
             const auto parentCenter = conforming ? DimVector(0.0)
                 : DimVector(grid_.getParentIntersectionFromLgrBoundaryFace(intersection).geometry().center());
-            inside.faceCenter =  (intersection.inside().level() == 0)
+            inside.faceCenter =  coarse(intersection.inside())
                 ? (conforming ? coarseFaceCenter(intersection.inside(), inside.faceIdx) : parentCenter)
                 : DimVector(grid_.faceCenterEcl(inside.elemIdx, inside.faceIdx, intersection));
-            outside.faceCenter = (intersection.outside().level() == 0)
+            outside.faceCenter = coarse(intersection.outside())
                 ? (conforming ? coarseFaceCenter(intersection.outside(), outside.faceIdx) : parentCenter)
                 : DimVector(grid_.faceCenterEcl(outside.elemIdx, outside.faceIdx, intersection));
 
