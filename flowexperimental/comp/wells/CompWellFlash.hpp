@@ -52,7 +52,7 @@ namespace Opm {
 /// This is a free-function extraction of the wellbore flash that previously
 /// lived inline in CompWell, so it can be unit tested (e.g. by a finite
 /// difference check of the AD derivatives) without instantiating a full
-/// Simulator. The behaviour is intentionally identical to the original.
+/// Simulator.
 template <typename FluidSystem, typename T>
 void flashWellboreFluidState(CompositionalFluidState<T, FluidSystem>& fluid_state,
                              const typename FluidSystem::Scalar flash_tolerance = 1.e-6)
@@ -78,6 +78,8 @@ void flashWellboreFluidState(CompositionalFluidState<T, FluidSystem>& fluid_stat
                      (R * fluid_state.temperature(FluidSystem::gasPhaseIdx));
 
     auto L = fluid_state.L();
+    // A single phase has the overall composition under both labels, so with a
+    // single root Z_L and Z_V come out bit for bit equal.
     // With three roots the label selects the root, so the label of the flash is kept:
     // a dense vapour near the CO2 critical point has Z_V below 0.5, and relabelling it
     // would take the liquid root, at more than twice its density.
