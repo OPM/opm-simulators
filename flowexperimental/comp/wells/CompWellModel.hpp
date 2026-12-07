@@ -28,6 +28,7 @@
 #include <opm/input/eclipse/Schedule/Well/WellTestState.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 
+#include <flowexperimental/comp/wells/CompGraphWell.hpp>
 #include <flowexperimental/comp/wells/CompWell.hpp>
 #include <flowexperimental/comp/wells/CompWellState.hpp>
 
@@ -53,6 +54,9 @@ namespace Opm::Parameters {
 // time step to the next. By default, the hydrostatic offset of each connection
 // is damped instead.
 struct CompWellDampSectionDensities { static constexpr bool value = false; };
+
+// solve the wells on segments and the connections between them
+struct UseCompGraphWell { static constexpr bool value = false; };
 
 } // namespace Opm::Parameters
 
@@ -88,7 +92,7 @@ public:
 
 
     // TODO: Scalar will probably to be TypeTag later
-    using CompWellPtr = std::shared_ptr<CompWell<TypeTag> >;
+    using CompWellPtr = std::shared_ptr<CompWellInterface<TypeTag>>;
     CompWellModel(Simulator& /*simulator*/, const NewtonIterationContext& /*iter_ctx*/);
 
     static void registerParameters();
@@ -244,6 +248,7 @@ private:
      // damp the density of each wellbore section rather than the hydrostatic
      // offset of each connection
      bool damp_section_densities_;
+     bool use_graph_well_;
 
      // this is needed for parallel running, not all the wells will be in the same process
      std::vector<Well> wells_ecl_;

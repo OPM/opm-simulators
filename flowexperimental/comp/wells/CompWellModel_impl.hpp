@@ -55,6 +55,7 @@ CompWellModel<TypeTag>::CompWellModel(Simulator& simulator, const NewtonIteratio
     , dwell_fraction_max_(wellNewtonLimit_<Parameters::DwellFractionMax<Scalar>>())
     , dbhp_max_rel_(wellNewtonLimit_<Parameters::DbhpMaxRel<Scalar>>())
     , damp_section_densities_(Parameters::Get<Parameters::CompWellDampSectionDensities>())
+    , use_graph_well_(Parameters::Get<Parameters::UseCompGraphWell>())
 {
     local_num_cells_ = simulator.gridView().size(0);
 }
@@ -71,6 +72,11 @@ registerParameters()
         "hydrostatic pressure offset of each connection from the reference "
         "depth is damped, and a deeper connection follows a change more "
         "slowly than the ones above it.");
+    Parameters::Register<Parameters::UseCompGraphWell>(
+        "Solve each well on segments, with a mass balance for each segment "
+        "and a pressure drop for each connection between two segments. A "
+        "standard well is one segment, and a multisegment well has one for "
+        "each of its segments.");
 }
 
 template <typename TypeTag>
@@ -181,11 +187,19 @@ createWellContainer()
             = simulator_.problem().pvtRegionIndex(well_connection_data_[w].front().cell_index);
         // The wellbore takes the EOS region of the cell of its first open connection.
         const auto eos_region = problem.eosRegionIndex(well_connection_data_[w].front().cell_index);
-        well_container_.emplace_back(std::make_shared<CompWell<TypeTag>>(wells_ecl_[w], w, well_connection_data_[w],
-                                                                          dwell_fraction_max_, dbhp_max_rel_,
-                                                                          pvt_region_idx,
-                                                                          eos_region,
-                                                                          damp_section_densities_));
+        if (use_graph_well_) {
+            well_container_.emplace_back(
+                std::make_shared<CompGraphWell<TypeTag>>(wells_ecl_[w], w, well_connection_data_[w],
+                                                         dwell_fraction_max_, dbhp_max_rel_,
+                                                         pvt_region_idx, eos_region,
+                                                         damp_section_densities_));
+        } else {
+            well_container_.emplace_back(
+                std::make_shared<CompWell<TypeTag>>(wells_ecl_[w], w, well_connection_data_[w],
+                                                    dwell_fraction_max_, dbhp_max_rel_,
+                                                    pvt_region_idx, eos_region,
+                                                    damp_section_densities_));
+        }
     }
 }
 

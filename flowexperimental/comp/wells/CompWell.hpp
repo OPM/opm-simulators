@@ -152,7 +152,7 @@ public:
     // Stops or reopens the well when its status does not fit the converged
     // state of a time step, and returns whether it did.
     bool updateWellStatusAtConvergence(const SummaryState& summary_state,
-                                       SingleWellState& well_state) const;
+                                       SingleWellState& well_state) const override;
 
     void addWellContributions(SparseMatrixAdapter&) const override;
 
