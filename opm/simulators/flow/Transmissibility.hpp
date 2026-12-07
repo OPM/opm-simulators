@@ -246,6 +246,7 @@ protected:
      * \return Nothing.
      */
     ///
+    /// \param cartesianToCompressed Cartesian to compressed index mapping.
     /// \param reportDroppedTwins True to report the matrix-fracture couplings dropped for an inactive
     ///                           twin; collective, as the count is summed over the processes.
     void applyNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianToCompressed,
