@@ -556,6 +556,19 @@ BOOST_AUTO_TEST_CASE(ConnectionStreamSurfaceRates)
         BOOST_CHECK_CLOSE(rates[gas], ideal_volume, 1.0); // percent
     }
 
+    // Pure CO2 at surface conditions has a single root, at a compressibility
+    // factor close to one, but the flash labels it liquid. The wellbore flash
+    // relabels a single phase with a single root by its compressibility
+    // factor, so the stream comes out as gas.
+    {
+        const MassRates injected{1.0, 0.0, 0.0}; // kg/s
+        const auto rates = surfaceRates(injected);
+        const Scalar ideal_volume = injected[0] / FluidSystem::molarMass(0)
+                                  * Opm::Constants<Scalar>::R * surface_temperature / surface_pressure;
+        BOOST_CHECK_SMALL(rates[oil], 1.e-10);
+        BOOST_CHECK_CLOSE(rates[gas], ideal_volume, 1.0); // percent
+    }
+
     // A produced two-phase stream: the phase volumes carry the mass of each
     // component, with the sign of production.
     {
