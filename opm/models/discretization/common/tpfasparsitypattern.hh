@@ -58,6 +58,9 @@ struct CellConnectivity
  *
  * Can be used to build neighbor information for TPFA matrix creation.
  *
+ * \param gridView View of grid to use.
+ * \param dofMapper Mapper for DOFs.
+ * \param numCells Number of cells.
  * \param cellFn Called as cellFn(myIdx, stencil) once for every primary degree of freedom,
  *               after the stencil has been updated for its element. Callers can use it to
  *               collect per-face data (face area, half transmissibilities, ...) in the same

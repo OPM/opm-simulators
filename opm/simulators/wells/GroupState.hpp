@@ -162,6 +162,9 @@ public:
     /// @details Use this to limit the consumption to other rates than those
     ///   behind the reinjection rates, e.g. the converged rates at the end of
     ///   a time step.
+    /// @param schedule The schedule.
+    /// @param report_step Report step index
+    /// @param summary_state Summary state.
     /// @param available_gas Gas production plus import of each group, summed
     ///   over the ranks.  A group that is not in the map is not limited.
     void update_gconsump_limited(const Schedule& schedule,
