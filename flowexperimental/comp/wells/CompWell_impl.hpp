@@ -49,13 +49,15 @@ CompWell(const Well& well,
          const Scalar dbhp_max_rel,
          const unsigned pvt_region_idx,
          const unsigned eos_region,
-         const bool damp_section_densities)
+         const bool damp_section_densities,
+         const PTFlashMethod flash_method)
   : CompWellInterface<TypeTag>(well, index_of_well, well_connection_data)
   , dwell_fraction_max_(dwell_fraction_max)
   , dbhp_max_rel_(dbhp_max_rel)
   , pvt_region_idx_(pvt_region_idx)
   , eos_region_(eos_region)
   , damp_section_densities_(damp_section_densities)
+  , flash_method_(flash_method)
 {
 }
 
@@ -914,7 +916,7 @@ updateConnectionQuantities(const Simulator& simulator,
             mass_rates[comp_idx] = getValue(this->connectionRates_[con][comp_idx]);
         }
         auto rates = surfacePhaseRates<FluidSystem>(mass_rates, surface_cond.pressure,
-                                                    surface_cond.temperature);
+                                                    surface_cond.temperature, this->flash_method_);
         if constexpr (waterEnabled) {
             // water takes no part in the flash; DENSITY gives its surface volume
             rates[FluidSystem::waterPhaseIdx]
@@ -1134,7 +1136,8 @@ updateSurfaceCondition_(const StandardCond& surface_cond,
 
     // The stock-tank flash uses the first reservoir EOS region until the
     // surface equation of state is supported.
-    flashAtSurfaceConditions(fluid_state, surface_cond.pressure, surface_cond.temperature);
+    flashAtSurfaceConditions(fluid_state, surface_cond.pressure, surface_cond.temperature,
+                             this->flash_method_);
 
     for (unsigned compidx = 0; compidx < num_comp; ++compidx) {
         this->surface_conditions_.mass_fractions_[FluidSystem::oilPhaseIdx][compidx] =
@@ -1183,7 +1186,7 @@ flashFluidState_(FluidState<T>& fluid_state)
 
     // The wellbore flash is a free function so it can be unit tested in
     // isolation (see tests/test_compwell_jacobian.cpp).
-    flashWellboreFluidState(fluid_state);
+    flashWellboreFluidState(fluid_state, this->flash_method_);
 }
 
 } // end of namespace Opm

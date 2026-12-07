@@ -42,6 +42,8 @@ namespace Opm {
 ///                      Evaluation for the AD path. The dispatch between the
 ///                      scalar and the AD flash solver is done on this type.
 /// \param fluid_state Fluid system state
+/// \param flash_method  two-phase flash method; the well passes the one of the
+///                      reservoir cells (FlashTwoPhaseMethod)
 /// \param flash_tolerance  convergence tolerance handed to the flash solver. The
 ///                      default reproduces the value used in production; the unit
 ///                      test tightens it so the finite-difference comparison is
@@ -55,6 +57,7 @@ namespace Opm {
 /// Simulator.
 template <typename FluidSystem, typename T>
 void flashWellboreFluidState(CompositionalFluidState<T, FluidSystem>& fluid_state,
+                             const PTFlashMethod flash_method,
                              const typename FluidSystem::Scalar flash_tolerance = 1.e-6)
 {
     using Scalar = typename FluidSystem::Scalar;
@@ -62,10 +65,10 @@ void flashWellboreFluidState(CompositionalFluidState<T, FluidSystem>& fluid_stat
     bool single_phase = false;
     if constexpr (std::is_same_v<T, Scalar>) {
         single_phase = PTFlash<Scalar, FluidSystem>::flash_solve_scalar(
-            fluid_state, PTFlashMethod::SsiNewton, flash_tolerance);
+            fluid_state, flash_method, flash_tolerance);
     } else { // Evaluation
         single_phase = PTFlash<Scalar, FluidSystem>::solve(
-            fluid_state, PTFlashMethod::SsiNewton, flash_tolerance);
+            fluid_state, flash_method, flash_tolerance);
     }
 
     constexpr Scalar R = Constants<Scalar>::R;
@@ -118,7 +121,8 @@ void flashWellboreFluidState(CompositionalFluidState<T, FluidSystem>& fluid_stat
 template <typename FluidSystem, typename T>
 void flashAtSurfaceConditions(CompositionalFluidState<T, FluidSystem>& fluid_state,
                               const typename FluidSystem::Scalar pressure,
-                              const typename FluidSystem::Scalar temperature)
+                              const typename FluidSystem::Scalar temperature,
+                              const PTFlashMethod flash_method)
 {
     fluid_state.setEosRegionIndex(0);
     fluid_state.setTemperature(temperature);
@@ -129,7 +133,7 @@ void flashAtSurfaceConditions(CompositionalFluidState<T, FluidSystem>& fluid_sta
         fluid_state.setKvalue(i, fluid_state.wilsonK_(i));
     }
 
-    flashWellboreFluidState(fluid_state);
+    flashWellboreFluidState(fluid_state, flash_method);
 }
 
 /// Volume rate of each phase of a component stream at surface conditions [m^3/s],
@@ -139,7 +143,8 @@ template <typename FluidSystem>
 std::array<typename FluidSystem::Scalar, FluidSystem::numPhases>
 surfacePhaseRates(const std::array<typename FluidSystem::Scalar, FluidSystem::numComponents>& component_mass_rates,
                   const typename FluidSystem::Scalar pressure,
-                  const typename FluidSystem::Scalar temperature)
+                  const typename FluidSystem::Scalar temperature,
+                  const PTFlashMethod flash_method)
 {
     using Scalar = typename FluidSystem::Scalar;
     constexpr int num_comp = FluidSystem::numComponents;
@@ -162,7 +167,7 @@ surfacePhaseRates(const std::array<typename FluidSystem::Scalar, FluidSystem::nu
     for (int comp_idx = 0; comp_idx < num_comp; ++comp_idx) {
         fluid_state.setMoleFraction(comp_idx, std::max(molar_rates[comp_idx] / molar_rate, Scalar{1.e-10}));
     }
-    flashAtSurfaceConditions(fluid_state, pressure, temperature);
+    flashAtSurfaceConditions(fluid_state, pressure, temperature, flash_method);
 
     const Scalar so = fluid_state.saturation(FluidSystem::oilPhaseIdx);
     const Scalar sg = fluid_state.saturation(FluidSystem::gasPhaseIdx);

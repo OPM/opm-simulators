@@ -27,6 +27,8 @@
 #include <flowexperimental/comp/wells/CompWellInterface.hpp>
 #include <flowexperimental/comp/wells/CompWellPrimaryVariables.hpp>
 
+#include <opm/material/constraintsolvers/PTFlashMethod.hpp>
+
 #include <opm/simulators/wells/PerforationData.hpp>
 
 #include <optional>
@@ -110,7 +112,8 @@ public:
              Scalar dbhp_max_rel,
              unsigned pvt_region_idx,
              unsigned eos_region,
-             bool damp_section_densities);
+             bool damp_section_densities,
+             PTFlashMethod flash_method);
 
     void init() override;
 
@@ -170,6 +173,9 @@ private:
     // damp the density of each wellbore section rather than the hydrostatic
     // offset of each connection
     const bool damp_section_densities_;
+    // two-phase flash method of the wellbore and surface flashes, the one of
+    // the reservoir cells
+    const PTFlashMethod flash_method_;
 
     // primary variables
     PrimaryVariables primary_variables_;

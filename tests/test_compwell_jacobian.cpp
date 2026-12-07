@@ -79,6 +79,10 @@ using FluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, 3, /*enableWater=
 
 constexpr int numComponents = FluidSystem::numComponents; // 3
 
+// The well flashes with the method of the reservoir cells, by default
+// substitution followed by Newton.
+constexpr auto flashMethod = Opm::PTFlashMethod::SsiNewton;
+
 // Dimensionless SSHIFT coefficients for CO2, C1 and C10.
 constexpr std::array<Scalar, 3> noVolumeShift{0.0, 0.0, 0.0};
 constexpr std::array<Scalar, 3> volumeShift{-0.0817, -0.1540, 0.0855};
@@ -195,7 +199,7 @@ computeWellboreQuantities(const T& pressure,
                           const Scalar flash_tolerance)
 {
     auto fs = makeWellboreFluidState<T>(pressure, z, temperature);
-    Opm::flashWellboreFluidState(fs, flash_tolerance);
+    Opm::flashWellboreFluidState(fs, flashMethod, flash_tolerance);
 
     WellboreQuantities<T> q;
     q.component_masses = Opm::wellboreComponentMasses(fs, wellbore_volume);
@@ -347,7 +351,7 @@ wellboreContentsAt(const T& pressure,
                    const T& water_fraction)
 {
     auto fs = makeWellboreFluidState<T>(pressure, z, temperature);
-    Opm::flashWellboreFluidState(fs, flash_tolerance);
+    Opm::flashWellboreFluidState(fs, flashMethod, flash_tolerance);
     return Opm::wellboreContents(fs, water_fraction, waterDensity(pressure), wellbore_volume);
 }
 
@@ -537,7 +541,8 @@ BOOST_AUTO_TEST_CASE(ConnectionStreamSurfaceRates)
 
     const auto surfaceRates = [](const MassRates& mass_rates)
     {
-        return Opm::surfacePhaseRates<FluidSystem>(mass_rates, surface_pressure, surface_temperature);
+        return Opm::surfacePhaseRates<FluidSystem>(mass_rates, surface_pressure, surface_temperature,
+                                                   flashMethod);
     };
 
     const auto none = surfaceRates(MassRates{});
@@ -585,7 +590,7 @@ BOOST_AUTO_TEST_CASE(ConnectionStreamSurfaceRates)
         for (int c = 0; c < numComponents; ++c) {
             fs.setMoleFraction(c, produced[c] / FluidSystem::molarMass(c) / moles);
         }
-        Opm::flashAtSurfaceConditions(fs, surface_pressure, surface_temperature);
+        Opm::flashAtSurfaceConditions(fs, surface_pressure, surface_temperature, flashMethod);
 
         for (int c = 0; c < numComponents; ++c) {
             const Scalar mass = rates[oil] * fs.density(oil) * fs.massFraction(oil, c)
@@ -611,7 +616,7 @@ BOOST_AUTO_TEST_CASE(NearCriticalCondensateSplits)
 
     const auto check = [&](auto fs, const std::string& path) {
         try {
-            Opm::flashWellboreFluidState(fs);
+            Opm::flashWellboreFluidState(fs, flashMethod);
         }
         catch (const std::exception& e) {
             BOOST_ERROR(path << ": " << e.what());
@@ -691,7 +696,7 @@ BOOST_AUTO_TEST_CASE(DenseVapourKeepsItsRoot)
     };
 
     auto scalar_state = makeWellboreFluidState<Scalar>(pressure, z, near_critical);
-    Opm::flashWellboreFluidState(scalar_state);
+    Opm::flashWellboreFluidState(scalar_state, flashMethod);
     check(scalar_state, "scalar flash");
 
     std::array<Evaluation, numComponents> z_eval;
@@ -703,6 +708,6 @@ BOOST_AUTO_TEST_CASE(DenseVapourKeepsItsRoot)
     z_eval[2] = 1.0 - z_eval[0] - z_eval[1];
     auto eval_state = makeWellboreFluidState<Evaluation>(
         Evaluation::createVariable(pressure, pIdx), z_eval, near_critical);
-    Opm::flashWellboreFluidState(eval_state);
+    Opm::flashWellboreFluidState(eval_state, flashMethod);
     check(eval_state, "flash with derivatives");
 }
