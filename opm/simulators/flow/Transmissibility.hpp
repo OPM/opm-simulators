@@ -278,6 +278,11 @@ protected:
     // LGR rules that differ from upstream's apply to the Conforming backend only.
     bool conformingLgr_() const;
 
+    //! \brief Whether the grid is the leaf a grid refined before load balancing is
+    //!        distributed as: maxLevel() is 0 and every cell is on level 0 there, but
+    //!        its cells and faces are those of the refined grid.
+    bool distributedRefinedLeaf_() const;
+
     //! \brief Render one deck cell as (i,j,k).
     std::string ijkString_(std::size_t cartIdx) const;
 

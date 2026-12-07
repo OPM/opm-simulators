@@ -1084,7 +1084,7 @@ updateFromEclState_(bool global)
 
     std::array<std::string, 3> keywords {"TRANX", "TRANY", "TRANZ"};
 
-    if (grid_.maxLevel() == 0) {
+    if (grid_.maxLevel() == 0 && !this->distributedRefinedLeaf_()) {
         std::array<std::vector<double>,3> trans = createTransmissibilityArrays_(is_tran);
         for (int dir = 0; dir < 3; ++dir) {
             if (is_tran[dir]) {
@@ -1097,6 +1097,9 @@ updateFromEclState_(bool global)
 
     // A refined grid has several faces per cell and direction, so work on a
     // list of faces, each with the coarse cell whose TRAN* modifier applies.
+    // So does the leaf a grid refined before load balancing is distributed as:
+    // its faces are those of the refined grid, though no cell is on a level
+    // above 0, and a face between children of one cell takes no modifier.
     struct RefinedFace { std::uint64_t id; int action; };
     std::array<std::vector<RefinedFace>,3> faces;
     std::array<std::vector<double>,3> values;
@@ -1185,6 +1188,16 @@ updateFromEclState_(bool global)
         else {
             // EQUALS and ADD state the coarse face's transmissibility; its refined
             // faces scale by the coarse face's change.
+            if (this->distributedRefinedLeaf_()) {
+                // That needs the coarse face's own transmissibility, which only
+                // the refined grid has (hostLevelTrans_), and the faces of one
+                // coarse face may be on several ranks. Every rank has the same
+                // operations, so every rank stops here.
+                OPM_THROW(std::invalid_argument,
+                          fmt::format("{} set with EQUALS or ADD in the EDIT section is not "
+                                      "supported on a grid refined before load balancing. "
+                                      "Run with --refine-before-redistribute=false.", key));
+            }
             auto count = std::vector<int>(numCoarse, 0);
             for (const auto c : index[dir]) {
                 if (c >= 0) {
@@ -1735,6 +1748,18 @@ conformingLgr_() const
     }
 }
 
+template<class Grid, class GridView, class ElementMapper, class CartesianIndexMapper, class Scalar>
+bool Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>::
+distributedRefinedLeaf_() const
+{
+    if constexpr (std::is_same_v<Grid, Dune::CpGrid>) {
+        return (grid_.maxLevel() == 0) && grid_.leafHasParentCellIndices();
+    }
+    else {
+        return false;
+    }
+}
+
 // The level-zero hosts' own connections as the unrefined grid has them: plain
 // geometry, as in the reference's global section, and what TRAN* edits act on.
 template<class Grid, class GridView, class ElementMapper, class CartesianIndexMapper, class Scalar>
@@ -1994,10 +2019,17 @@ applyEditNncToGridTransHelper_(const CartesianToLeaf& globalToLocal,
 
     // As in the reference, a record does not reach a connection of a refined
     // cell: it names the coarse cells, and their connection is replaced.
+    // On the leaf a grid refined before load balancing is distributed as, every
+    // cell is on level 0 and a refined cell is told by its place in its parent.
     std::unordered_set<std::size_t> refined;
     const ElementMapper elemMapper(gridView_, Dune::mcmgElementLayout());
+    const bool distributedRefinedLeaf = this->distributedRefinedLeaf_();
     for (const auto& elem : elements(gridView_)) {
-        if (elem.level() > 0) {
+        bool refinedCell = elem.level() > 0;
+        if constexpr (std::is_same_v<Grid, Dune::CpGrid>) {
+            refinedCell = refinedCell || (distributedRefinedLeaf && (elem.getIdxInParentCell() >= 0));
+        }
+        if (refinedCell) {
             refined.insert(cartMapper_.cartesianIndex(elemMapper.index(elem)));
         }
     }

@@ -28,9 +28,10 @@
  * Refined before load balancing, the grid is distributed as one level, on
  * which every cell is on level 0. A face on the boundary of an LGR must still
  * be measured as on the refined grid: from a coarse cell to the centre of its
- * whole face. Every process runs the deck alone first, then all of them run
- * it together, and each compares the transmissibilities of the faces of its
- * interior cells with those of its own serial run.
+ * whole face, and the transmissibility edits of the EDIT section must reach the
+ * faces they reach there. Every process runs the deck alone first, then all of
+ * them run it together, and each compares the transmissibilities of the faces
+ * of its interior cells with those of its own serial run.
  */
 
 #define BOOST_TEST_MODULE LgrFlatLeafTrans
@@ -51,6 +52,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -61,8 +63,10 @@ namespace {
 
 // A 4x4x2 grid.  LGR1 refines its middle 2x2x2 cells into 4x4x4 cells, so a
 // coarse cell next to the box faces two refined cells on each of its faces
-// there.
-const char* deck = R"(RUNSPEC
+// there.  The tops of the first layer and an EDIT section are given.
+std::string deck(const std::string& tops = "16*2000", const std::string& edit = "")
+{
+    return R"(RUNSPEC
 DIMENS
  4 4 2 /
 OIL
@@ -85,7 +89,7 @@ DY
 DZ
  16*10 16*20 /
 TOPS
- 16*2000 /
+ )" + tops + R"( /
 PORO
  32*0.25 /
 PERMX
@@ -94,6 +98,7 @@ PERMY
  32*200 /
 PERMZ
  32*10 /
+)" + edit + R"(
 PROPS
 SWOF
  0.2 0.0 1.0 0
@@ -115,6 +120,7 @@ TSTEP
  1 /
 END
 )";
+}
 
 using TypeTag = Opm::Properties::TTag::TestTypeTag;
 using Simulator = Opm::GetPropType<TypeTag, Opm::Properties::Simulator>;
@@ -186,21 +192,36 @@ std::unique_ptr<Simulator> runDeck(const std::string& deck_file)
                                          "--enable-ecl-output=false" });
 }
 
-} // Anonymous namespace
-
-BOOST_AUTO_TEST_CASE(DistributedLeafHasTheTransmissibilitiesOfTheRefinedGrid)
+// Writes the deck on rank 0; every rank gets its file name.
+std::string writeDeck(const Opm::Parallel::Communication& comm, const std::string& text)
 {
-    // A copy: the communication object of the vanguard is replaced below.
-    const auto comm = Opm::FlowGenericVanguard::comm();
     const auto dir = std::filesystem::temp_directory_path()
         / ("test_lgr_flat_leaf_trans_np" + std::to_string(comm.size()));
     const auto deck_file = (dir / "LGR_FLAT_LEAF_TRANS.DATA").string();
     if (comm.rank() == 0) {
         std::filesystem::create_directories(dir);
         std::ofstream os(deck_file);
-        os << deck;
+        os << text;
     }
     comm.barrier();
+    return deck_file;
+}
+
+void removeDeck(const Opm::Parallel::Communication& comm, const std::string& deck_file)
+{
+    comm.barrier();
+    if (comm.rank() == 0) {
+        std::filesystem::remove_all(std::filesystem::path(deck_file).parent_path());
+    }
+}
+
+// Runs the deck on every process alone, then on all together, and compares
+// the transmissibilities face by face.
+void checkTheDistributedLeafAgainstSerial(const std::string& text)
+{
+    // A copy: the communication object of the vanguard is replaced below.
+    const auto comm = Opm::FlowGenericVanguard::comm();
+    const auto deck_file = writeDeck(comm, text);
 
     // The serial run, by every process alone: the grid is refined, with levels.
 #if HAVE_MPI
@@ -266,8 +287,64 @@ BOOST_AUTO_TEST_CASE(DistributedLeafHasTheTransmissibilitiesOfTheRefinedGrid)
     BOOST_CHECK_EQUAL(comm.sum(differing), 0U);
     BOOST_CHECK_EQUAL(comm.sum(lgrBoundaryFaces), serialLgrBoundaryFaces);
 
-    comm.barrier();
-    if (comm.rank() == 0) {
-        std::filesystem::remove_all(dir);
+    removeDeck(comm, deck_file);
+}
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(DistributedLeafHasTheTransmissibilitiesOfTheRefinedGrid)
+{
+    checkTheDistributedLeafAgainstSerial(deck());
+}
+
+// MULTIPLY and MAXVALUE reach the faces of a coarse face, as on the refined
+// grid, and not the faces between children of one cell.
+BOOST_AUTO_TEST_CASE(EditedTransmissibilitiesOfTheDistributedLeafAreThoseOfTheRefinedGrid)
+{
+    checkTheDistributedLeafAgainstSerial(deck("16*2000", R"(EDIT
+MULTIPLY
+ TRANX 0.5 1 4 1 4 1 2 /
+ TRANY 0.25 1 4 1 4 1 2 /
+/
+MAXVALUE
+ TRANZ 1.0 1 4 1 4 1 2 /
+/)"));
+}
+
+// The first column is 5 m deeper, so a fault with non-neighbour connections
+// runs along the box.  An EDITNNC or EDITNNCR record that names a cell the box
+// refines does not reach the connections of its children; the others do.
+BOOST_AUTO_TEST_CASE(NncEditsOfTheDistributedLeafAreThoseOfTheRefinedGrid)
+{
+    checkTheDistributedLeafAgainstSerial(deck("2005 3*2000 2005 3*2000 2005 3*2000 2005 3*2000", R"(EDIT
+EDITNNC
+ 1 1 1  2 1 2  0.25 /
+ 1 2 1  2 2 2  0.5 /
+/
+EDITNNCR
+ 1 3 1  2 3 2  0.01 /
+/)"));
+}
+
+// EQUALS and ADD state a coarse face's transmissibility, which the grid of a
+// process has not got when the grid is refined before load balancing: every
+// process stops.  On one process the grid is refined and the run goes on.
+BOOST_AUTO_TEST_CASE(AbsoluteTransmissibilityEditsStopEveryProcessOfTheDistributedLeaf)
+{
+    const auto& comm = Opm::FlowGenericVanguard::comm();
+    const auto deck_file = writeDeck(comm, deck("16*2000", R"(EDIT
+EQUALS
+ TRANX 1.0 1 4 1 4 1 2 /
+/)"));
+    if (comm.size() > 1) {
+        BOOST_CHECK_EXCEPTION(runDeck(deck_file), std::invalid_argument,
+                              [](const std::invalid_argument& error) {
+                                  return std::string(error.what()).find("TRANX set with EQUALS or ADD")
+                                      != std::string::npos;
+                              });
     }
+    else {
+        BOOST_CHECK_NO_THROW(runDeck(deck_file));
+    }
+    removeDeck(comm, deck_file);
 }
