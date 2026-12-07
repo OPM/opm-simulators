@@ -37,6 +37,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -547,6 +548,27 @@ getInjectionGroupTarget(
 #endif
 
     return this->getInjectionGroupTargetForMode_(group, injection_phase, resv_coeff, cmode);
+}
+
+template <typename Scalar, typename IndexTraits>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::
+getSalesInjectionTarget(const Group& group) const
+{
+    const int pos = this->phaseToActivePhaseIdx(Phase::GAS);
+    if (pos < 0) {
+        return Scalar{0};
+    }
+
+    const auto& gconsale = this->schedule_[this->report_step_].gconsale();
+    const Scalar sales_target = gconsale.has(group.name())
+        ? static_cast<Scalar>(gconsale.get(group.name(), this->summary_state_).sales_target)
+        : Scalar{0};
+
+    // Gas import and consumption are already included in the REIN rates.
+    const Scalar inj_rate = this->groupState().injection_rein_rates(group.name())[pos]
+        - sales_target;
+    return std::max(inj_rate, Scalar{0});
 }
 
 template <typename Scalar, typename IndexTraits>
@@ -2400,17 +2422,7 @@ getInjectionGroupTargetForMode_(
     }
     case Group::InjectionCMode::SALE: {
         assert(pos == this->phaseUsage().canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx) );
-        Scalar sales_target = 0;
-        if (this->schedule_[this->report_step_].gconsale().has(group.name())) {
-            const auto& gconsale
-                = this->schedule_[this->report_step_].gconsale().get(group.name(), this->summary_state_);
-            sales_target = gconsale.sales_target;
-        }
-        // Gas injection rate = Total gas production rate + gas import rate - gas consumption rate - sales rate;
-        // Gas import and consumption is already included in the REIN rates
-        Scalar inj_rate = this->groupState().injection_rein_rates(group.name())[pos];
-        inj_rate -= sales_target;
-        return inj_rate;
+        return this->getSalesInjectionTarget(group);
     }
     default:
         OPM_DEFLOG_THROW(std::logic_error,

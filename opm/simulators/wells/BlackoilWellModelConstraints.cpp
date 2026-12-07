@@ -25,6 +25,7 @@
 
 #include <opm/common/ErrorMacros.hpp>
 
+#include <opm/input/eclipse/Schedule/Group/GConSale.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
@@ -207,6 +208,40 @@ checkReinConstraint(const Opm::Group& group,
     return std::nullopt;
 }
 
+//! Whether a group's gas injection exceeds its sales injection target, the
+//! REIN rate minus the GCONSALE sales target.
+//! \param group The injecting group with a GCONSALE sales target.
+//! \param currentControl The group's current gas injection control.
+//! \param wellModel The well model, for the rates and the target.
+//! \return SALE and the factor that scales the injection to the target, or
+//!   nothing when the target is not exceeded.
+template<typename Scalar, typename IndexTraits>
+std::optional<std::pair<Opm::Group::InjectionCMode, Scalar>>
+checkSaleConstraint(const Opm::Group& group,
+                    const Opm::Group::InjectionCMode currentControl,
+                    const Opm::BlackoilWellModelGeneric<Scalar,IndexTraits>& wellModel)
+{
+    if (currentControl == Opm::Group::InjectionCMode::SALE) {
+        return std::nullopt;
+    }
+
+    const int phasePos = activePhasePos(Opm::Phase::GAS, wellModel.phaseUsage());
+    Scalar current_rate =
+        wellModel.groupStateHelper().sumWellSurfaceRates(group, phasePos, /*is_injector=*/true);
+
+    // sum over all nodes
+    current_rate = wellModel.comm().sum(current_rate);
+
+    const Scalar target = wellModel.groupStateHelper().getSalesInjectionTarget(group);
+    if (target < current_rate) {
+        const Scalar scale = injectorSwitchScale(group, Opm::Phase::GAS, /*res_rates=*/false,
+                                                 target, current_rate, wellModel);
+        return std::make_pair(Opm::Group::InjectionCMode::SALE, scale);
+    }
+
+    return std::nullopt;
+}
+
 template<typename Scalar, typename IndexTraits>
 std::optional<std::pair<Opm::Group::InjectionCMode, Scalar>>
 checkVrepConstraint(const Opm::Group& group,
@@ -289,7 +324,16 @@ checkGroupInjectionConstraints(const Group& group,
     if (auto c = checkResvConstraint(group, phase, currentControl, wellModel_); c.has_value()) {
         return *c;
     }
-    if (auto c = checkReinConstraint(group, phase, currentControl, reportStepIdx, wellModel_); c.has_value()) {
+    // A group with a sales target injects the gas it has left after sales
+    // (SALE); GCONINJE's reinjection fraction does not apply to it.
+    const bool has_sales_target = phase == Phase::GAS
+        && wellModel_.schedule()[reportStepIdx].gconsale().has(group.name());
+    if (has_sales_target) {
+        if (auto c = checkSaleConstraint(group, currentControl, wellModel_); c.has_value()) {
+            return *c;
+        }
+    }
+    else if (auto c = checkReinConstraint(group, phase, currentControl, reportStepIdx, wellModel_); c.has_value()) {
         return *c;
     }
     if (auto c = checkVrepConstraint(group, phase, currentControl, reportStepIdx, wellModel_); c.has_value()) {

@@ -276,6 +276,13 @@ public:
                                    const Phase& injection_phase,
                                    const std::vector<Scalar>& resv_coeff) const;
 
+    /// @brief Gas injection target of a group in mode SALE: its REIN gas rate
+    ///        minus its GCONSALE sales target.
+    /// @param group The group with the GCONSALE sales target.
+    /// @return The target in SI units (surface m3/s), never negative; zero
+    ///         when gas is not an active phase.
+    Scalar getSalesInjectionTarget(const Group& group) const;
+
     /// @brief Get the guide rate target mode for an injection phase
     /// @param injection_phase The injection phase (WATER, OIL, or GAS)
     /// @return The corresponding GuideRateModel::Target for the injection phase
