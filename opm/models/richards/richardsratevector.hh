@@ -80,9 +80,7 @@ public:
      * \copydoc ImmiscibleRateVector::ImmiscibleRateVector(const
      * ImmiscibleRateVector& )
      */
-    RichardsRateVector(const RichardsRateVector& value)
-        : ParentType(value)
-    {}
+    RichardsRateVector(const RichardsRateVector& value) = default;
 
     /*!
      * \copydoc ImmiscibleRateVector::setMassRate

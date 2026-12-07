@@ -74,9 +74,7 @@ public:
      * \copydoc ImmiscibleRateVector::ImmiscibleRateVector(const
      * ImmiscibleRateVector& )
      */
-    FlashRateVector(const FlashRateVector& value)
-        : ParentType(value)
-    {}
+    FlashRateVector(const FlashRateVector& value) = default;
 
     /*!
      * \copydoc ImmiscibleRateVector::setMassRate
