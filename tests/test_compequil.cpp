@@ -2233,11 +2233,12 @@ BOOST_AUTO_TEST_CASE(PpcwmaxCapsTheScaledCapillaryPressure)
     // The input curve holds the SWATINIT water of 0.3 at 1.25 bar, so holding
     // it at the hydrocarbon pressure less the water pressure scales the curve
     // to a maximum of 1.6 times that difference. PPCWMAX caps the maximum at
-    // 1.5 bar, and the capped cells take the water their capped curve gives.
-    const Scalar ppcwmax = 1.5 * barsa;
+    // 2.5 bar, above the 2 bar input maximum as the keyword requires, and the
+    // capped cells take the water their capped curve gives.
+    const Scalar ppcwmax = 2.5 * barsa;
     const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
                                                    "20*0.3", /*capillaryPressure=*/true,
-                                                   "PPCWMAX\n 1.5 NO /\n"));
+                                                   "PPCWMAX\n 2.5 NO /\n"));
     MaterialLawManager manager;
     initMaterialLaw(manager, fix.eclState, fix.depths.size());
 
@@ -2277,13 +2278,14 @@ BOOST_AUTO_TEST_CASE(PpcwmaxCapsTheScaledCapillaryPressure)
 BOOST_AUTO_TEST_CASE(PpcwmaxCanRaiseTheConnateWaterInstead)
 {
     // As above, but the capped cells take the SWATINIT water as their connate
-    // water instead and hold it there. Their maximum capillary pressure is
-    // scaled down to the hydrocarbon pressure less the water pressure where
-    // that is below the input maximum of 2 bar.
+    // water instead. Their curve keeps the input maximum of 2 bar, so they hold
+    // that water where the hydrocarbon pressure less the water pressure reaches
+    // the maximum, and read more water off the curve below it.
     const Scalar maxPc = 2.0 * barsa;
+    const Scalar ppcwmax = 2.5 * barsa;
     const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
                                                    "20*0.3", /*capillaryPressure=*/true,
-                                                   "PPCWMAX\n 1.5 YES /\n"));
+                                                   "PPCWMAX\n 2.5 YES /\n"));
     MaterialLawManager manager;
     initMaterialLaw(manager, fix.eclState, fix.depths.size());
 
@@ -2303,12 +2305,12 @@ BOOST_AUTO_TEST_CASE(PpcwmaxCanRaiseTheConnateWaterInstead)
             const Scalar pcow = fs.pressure(WaterFluidSystem::oilPhaseIdx)
                               - fs.pressure(WaterFluidSystem::waterPhaseIdx);
             const auto& eps = manager.oilWaterScaledEpsInfoDrainage(c);
-            const bool capped = 1.6 * pcow > 1.5 * barsa;
+            const bool capped = 1.6 * pcow > ppcwmax;
             ++numCells[capped ? 1 + (pcow > maxPc) : 0];
             if (capped) {
                 BOOST_CHECK_CLOSE(eps.Swl, 0.3, 1e-10);
-                BOOST_CHECK_CLOSE(eps.maxPcow, std::min(pcow, maxPc), 1e-8);
-                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 0.3, 1e-10);
+                BOOST_CHECK_CLOSE(eps.maxPcow, maxPc, 1e-10);
+                checkWaterOnCurve(manager, c, fs);
             }
             else {
                 BOOST_CHECK_CLOSE(eps.Swl, swatinitConnateSw, 1e-10);
