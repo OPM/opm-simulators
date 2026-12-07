@@ -187,6 +187,10 @@ initialLinearization(SimulatorReportSingle& report,
         auto convrep = getConvergence(timer, maxIter, residual_norms);
         report.converged = convrep.converged() &&
                            this->simulator_.problem().iterationContext().iteration() >= minIter;
+        // the converged solution must not have crossflow in wells that can not operate and are to be shut
+        if (report.converged && this->wellModel().shutStoppedWellsWithCrossflow()) {
+            report.converged = false;
+        }
         if (report.converged &&
             convrep.cnvRelaxSource() != ConvergenceReport::CnvRelaxSource::None)
         {

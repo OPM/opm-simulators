@@ -1636,6 +1636,9 @@ namespace Opm {
 
         for(unsigned int i = 0; i < well_container_.size(); i++){
             auto& well = well_container_[i];
+            if (well->wellIsShut()) {
+                continue;
+            }
             auto derived = dynamic_cast<StandardWell<TypeTag>*>(well.get());
             if (derived) {
                 wellContribs.addNumBlocks(derived->linSys().getNumBlocks());
@@ -1647,6 +1650,9 @@ namespace Opm {
 
         for(unsigned int i = 0; i < well_container_.size(); i++){
             auto& well = well_container_[i];
+            if (well->wellIsShut()) {
+                continue;
+            }
             // maybe WellInterface could implement addWellContribution()
             auto derived_std = dynamic_cast<StandardWell<TypeTag>*>(well.get());
             if (derived_std) {
@@ -1669,7 +1675,9 @@ namespace Opm {
     addWellContributions(SparseMatrixAdapter& jacobian) const
     {
         for ( const auto& well: well_container_ ) {
-            well->addWellContributions(jacobian);
+            if (!well->wellIsShut()) {
+                well->addWellContributions(jacobian);
+            }
         }
     }
 
@@ -1682,7 +1690,9 @@ namespace Opm {
     {
         wcells.clear();
         for ( const auto& well: well_container_ ) {
-            well->addBCDMatrix(b_matrices, c_matrices, d_matrices, wcells);
+            if (!well->wellIsShut()) {
+                well->addBCDMatrix(b_matrices, c_matrices, d_matrices, wcells);
+            }
         }
     }
 
@@ -1702,6 +1712,9 @@ namespace Opm {
         }
 
         for (const auto& well : well_container_) {
+            if (well->wellIsShut()) {
+                continue;
+            }
             well->addWellPressureEquations(jacobian,
                                            weights,
                                            pressureVarIndex,
@@ -1813,7 +1826,7 @@ namespace Opm {
                     local_report += well->getWellConvergence(
                             this->groupStateHelper(), B_avg,
                             relaxTolerance);
-                } else {
+                } else if (!well->wellIsShut()) {
                     ConvergenceReport report;
                     using CR = ConvergenceReport;
                     report.setWellFailed({CR::WellFailure::Type::Unsolvable, CR::Severity::Normal, -1, well->name()});
@@ -1844,6 +1857,22 @@ namespace Opm {
         return report;
     }
 
+    template<typename TypeTag>
+    bool
+    BlackoilWellModel<TypeTag>::
+    shutStoppedWellsWithCrossflow()
+    {
+        int num_shut = 0;
+        {
+            auto logger_guard = this->groupStateHelper().pushLogger();
+            for (const auto& well : well_container_) {
+                if (well->shutIfStoppedWithCrossflow(simulator_, this->groupStateHelper(), this->wellState())) {
+                    ++num_shut;
+                }
+            }
+        }
+        return grid().comm().sum(num_shut) > 0;
+    }
 
 
 
