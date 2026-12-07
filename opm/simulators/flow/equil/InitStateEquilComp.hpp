@@ -186,12 +186,12 @@ private:
 /// equilibration region starts with would otherwise be labelled liquid, to
 /// just below the smallest temperature over Li critical temperature of that
 /// gas. \p startingGas gives the composition of a cell's initial gas, or none
-/// for a cell without gas; \p states give the cell temperatures. Returns
-/// whether any factor was lowered.
-template <class Scalar, class FluidSystem, class FluidState, class StartingGas>
+/// for a cell without gas; \p temperature gives the temperature at which a
+/// cell's gas is labelled. Returns whether any factor was lowered.
+template <class Scalar, class FluidSystem, class Temperature, class StartingGas>
 bool lowerDefaultedLiFactors(std::vector<Scalar>& factors,
                              const CompositionalConfig& compConfig,
-                             const std::vector<FluidState>& states,
+                             const Temperature& temperature,
                              const std::vector<int>& regionOfCell,
                              const StartingGas& startingGas,
                              const Parallel::Communication& comm)
@@ -203,10 +203,10 @@ bool lowerDefaultedLiFactors(std::vector<Scalar>& factors,
     constexpr Scalar margin{0.99};
 
     std::vector<Scalar> smallestRatio(factors.size(), std::numeric_limits<Scalar>::max());
-    for (std::size_t cell = 0; cell < states.size(); ++cell) {
+    for (std::size_t cell = 0; cell < regionOfCell.size(); ++cell) {
         if (const auto gas = startingGas(cell); gas.has_value()) {
             auto& smallest = smallestRatio[regionOfCell[cell]];
-            smallest = std::min(smallest, states[cell].temperature(0)
+            smallest = std::min(smallest, temperature(cell)
                                 / PTFlash<Scalar, FluidSystem>::li_critical_temperature(*gas));
         }
     }
@@ -397,8 +397,10 @@ public:
             }
         }
 
+        const auto cellTemperature = [this](const std::size_t cell)
+        { return fluidStates_[cell].temperature(0); };
         lowerDefaultedLiFactors<Scalar, FluidSystem>(
-            liCorrelationFactors_, inputState.compositionalConfig(), fluidStates_, eqlnum,
+            liCorrelationFactors_, inputState.compositionalConfig(), cellTemperature, eqlnum,
             [this, &eqlnum, &cellCenterDepth](const std::size_t cell) -> std::optional<CompVec> {
                 if (!startsAsGas(regions_[eqlnum[cell]], cellCenterDepth[cell])) {
                     return std::nullopt;

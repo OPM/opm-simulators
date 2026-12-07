@@ -2010,6 +2010,33 @@ BOOST_AUTO_TEST_CASE(DefaultedFactliIsLoweredBelowTheInitialGas)
     BOOST_CHECK_CLOSE(factors[1], 0.99 * gasRatio(2072.5, 2074.0), 1e-10);
 }
 
+BOOST_AUTO_TEST_CASE(LoweredFactliLabelsTheGasAtTheGivenTemperature)
+{
+    // An explicitly initialised run labels the gas of every cell at one
+    // temperature. The heavier of two gases sets the factor at that
+    // temperature, and a cell without gas does not count.
+    const EquilFixture fix(withoutFactli(deckString("EQUIL\n 2010 150 2300 0 2000 0 /\n")));
+    const CompVec light{0.0, 0.85, 0.15};
+    const CompVec heavy{0.0, 0.60, 0.40};
+    constexpr Scalar temperature = 400.0;
+    std::vector<Scalar> factors{1.0};
+    const bool lowered = Opm::EQUIL::Comp::lowerDefaultedLiFactors<Scalar, FluidSystem>(
+        factors, fix.eclState.compositionalConfig(),
+        [](std::size_t) { return temperature; }, std::vector<int>(3, 0),
+        [&](const std::size_t cell) -> std::optional<CompVec> {
+            if (cell == 2) {
+                return std::nullopt;
+            }
+            return (cell == 0) ? light : heavy;
+        },
+        Opm::Parallel::Communication{});
+    BOOST_CHECK(lowered);
+    BOOST_REQUIRE_LT(temperature / liCriticalTemperature(heavy),
+                     temperature / liCriticalTemperature(light));
+    BOOST_REQUIRE_LT(temperature / liCriticalTemperature(heavy), 1.0);
+    BOOST_CHECK_CLOSE(factors[0], 0.99 * temperature / liCriticalTemperature(heavy), 1e-10);
+}
+
 namespace {
 
 using ReportRow = Opm::EQUIL::Comp::CompositionVersusDepthRow<Scalar, 3>;

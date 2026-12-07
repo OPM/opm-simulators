@@ -788,13 +788,26 @@ protected:
         }
 
         // FACTLI of each equilibration region, lowered where the region's initial
-        // gas (SGAS, of composition YMF or ZMF) would be labelled liquid.
+        // gas (SGAS, of composition YMF or ZMF) would be labelled liquid. All of
+        // that gas is labelled at the pore-volume weighted mean of the initial
+        // temperatures, so the factor does not hinge on one cell's temperature.
+        Scalar poreVolume = 0.0;
+        Scalar poreVolumeTemperature = 0.0;
+        for (const auto& element : elements(vanguard.gridView(), Dune::Partitions::interior)) {
+            const auto cell = this->elementMapper().index(element);
+            const Scalar cellPoreVolume = this->referencePorosity(cell, /*timeIdx=*/0)
+                                        * this->model().dofTotalVolume(cell);
+            poreVolume += cellPoreVolume;
+            poreVolumeTemperature += cellPoreVolume * initialFluidStates_[cell].temperature(0);
+        }
+        const Scalar meanTemperature = comm.sum(poreVolumeTemperature) / comm.sum(poreVolume);
         const auto& compConfig = eclState.compositionalConfig();
         std::vector<Scalar> liFactors(compConfig.liCorrelationFactors().begin(),
                                       compConfig.liCorrelationFactors().end());
         const std::vector<int> eqlnum = equilRegions_();
         const bool lowered = EQUIL::Comp::lowerDefaultedLiFactors<Scalar, FluidSystem>(
-            liFactors, compConfig, initialFluidStates_, eqlnum,
+            liFactors, compConfig, [meanTemperature](std::size_t) { return meanTemperature; },
+            eqlnum,
             [this](const std::size_t cell) -> std::optional<std::array<Scalar, numComponents>> {
                 const auto& fs = initialFluidStates_[cell];
                 if (!(fs.saturation(FluidSystem::gasPhaseIdx) > 0.0)) {
