@@ -263,6 +263,17 @@ foreach(NPROC 2 4)
   )
 endforeach()
 
+opm_add_test(test_lgr_restart_section_np2
+  EXE_TARGET
+    test_lgr_restart_section
+  DRIVER_ARGS
+    -n 2
+  PROCESSORS
+    2
+)
+# A process that is not told of the error waits for the solution: fail, not hang.
+set_tests_properties(lgr_restart_section_np2 PROPERTIES TIMEOUT 300)
+
 opm_add_test(test_broadcast
   DEPENDS
     opmsimulators

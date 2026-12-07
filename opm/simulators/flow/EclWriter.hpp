@@ -634,6 +634,10 @@ public:
 
             auto leaf = data::Solution{ /* si = */ true };
 
+            // A section that does not fit its level throws on the I/O rank
+            // only; the other ranks must stop with it instead of waiting in
+            // the broadcast.
+            OPM_BEGIN_PARALLEL_TRY_CATCH();
             if ((refGrid != nullptr) && this->collectOnIORank_.isIORank()) {
                 const auto levels =
                     this->eclIO_->loadRestartSolutionLevels(solutionKeys, restartStepIdx);
@@ -641,6 +645,7 @@ public:
                     Opm::Lgr::assembleSolutionFromLevelGrids(*refGrid, levels, leaf);
                 }
             }
+            OPM_END_PARALLEL_TRY_CATCH("Reading the restart solution of the grid levels: ", comm);
 
             broadcastSolution(leaf, comm);
 
