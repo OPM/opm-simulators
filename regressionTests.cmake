@@ -2472,6 +2472,40 @@ add_test_compareECLFiles(
     ppcwmax
 )
 
+add_test_compareECLFiles(
+  CASENAME
+    ppcwmax_modify_swl
+  FILENAME
+    PPCWMAX-03
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ppcwmax
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    ppcwmax_modify_swl_gascap
+  FILENAME
+    PPCWMAX-04
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ppcwmax
+)
+
 get_property(opm-common_EMBEDDED_PYTHON TARGET opmcommon PROPERTY EMBEDDED_PYTHON)
 if(opm-common_EMBEDDED_PYTHON)
   add_test_compareECLFiles(
