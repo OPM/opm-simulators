@@ -32,6 +32,7 @@
 #include <opm/simulators/aquifers/NumericalAquiferAuxCells.hpp>
 
 #include <cstddef>
+#include <type_traits>
 #include <vector>
 
 namespace Opm {
@@ -103,7 +104,15 @@ public:
         data.volume = this->cumulative_flux_;
 
         auto* aquNum = data.typeData.template create<data::AquiferType::Numerical>();
-        aquNum->initPressure = this->init_pressure_;
+
+        if constexpr (std::is_same_v<Scalar, double>) {
+            aquNum->initPressure = this->init_pressure_;
+        }
+        else {
+            aquNum->initPressure.assign
+                (this->init_pressure_.begin(),
+                 this->init_pressure_.end());
+        }
 
         return data;
     }

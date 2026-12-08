@@ -2344,7 +2344,7 @@ namespace Opm
                 return wi[perf];
             }
 
-            return conns[connIx[perf]].CF();
+            return static_cast<Scalar>(conns[connIx[perf]].CF());
         };
 
         auto obtain = [](const Eval& value)

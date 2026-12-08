@@ -2161,14 +2161,14 @@ private:
                                                   const EclIO::FluxFile::Phase phase)
             {
                 if (face.isNnc || face.direction == FaceDir::Unknown) {
-                    return 0.0;
+                    return Scalar{};
                 }
 
                 const auto& vg = this->simulator_.vanguard();
 
                 // Reported by whoever owns the interior cell, once.
                 if (!this->fluxCellOwned_(vg.compressedIndex(face.interiorGlobalCell))) {
-                    return 0.0;
+                    return Scalar{};
                 }
 
                 const auto comp = this->fluxComponentIndex_(phase);
@@ -2183,7 +2183,7 @@ private:
                 {
                     const auto cell = vg.compressedIndex(globalCell);
                     if (cell < 0) {
-                        return 0.0;
+                        return Scalar{};
                     }
 
                     return flows.getFloresIfAvailable(static_cast<unsigned>(cell), dir, comp);
@@ -2215,7 +2215,7 @@ private:
                     return floresAt(face.exteriorGlobalCell, FaceDir::ZPlus);
 
                 default:
-                    return 0.0;
+                    return Scalar{};
                 }
             };
 
