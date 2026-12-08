@@ -384,7 +384,10 @@ checkDoGasLiftOptimization_(const std::string& well_name)
         return false;
     }
 
-    if (this->well_state_.well(well_name).alq_state.oscillation()) {
+    // A stopped well needs more lift gas to flow, also after an oscillation
+    if (this->well_state_.well(well_name).alq_state.oscillation() &&
+        !this->stopped_wells_.contains(well_name))
+    {
         displayDebugMessage_(
              "further optimization skipped due to oscillation in ALQ", well_name);
         return false;
