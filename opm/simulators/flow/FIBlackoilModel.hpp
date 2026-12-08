@@ -463,6 +463,7 @@ public:
                 gpuIntensiveQuantitiesDispatcher_->bridge().advanceTimeLevel();
                 this->shiftStorageCache(1);
                 this->shiftIntensiveQuantityCache(1);
+                resetHostDownload_(/*timeIdx=*/1);
                 return;
             }
         }
