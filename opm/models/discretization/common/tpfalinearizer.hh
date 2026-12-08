@@ -823,6 +823,9 @@ public:
             return;
         }
         const unsigned int numCells = model_().numTotalDof();
+        if (numCells > 0) {
+            model_().prepareHostIntensiveQuantities(/*timeIdx=*/0);
+        }
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -979,6 +982,9 @@ private:
     template <class SubDomainType>
     void linearize_source_terms(unsigned int numCells, const SubDomainType& domain)
     {
+        if (numCells > 0) {
+            model_().prepareHostIntensiveQuantities(/*timeIdx=*/0);
+        }
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
