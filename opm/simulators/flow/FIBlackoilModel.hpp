@@ -138,7 +138,7 @@ public:
                 && gpuIntensiveQuantitiesDispatcher_->bridge().hasIntensiveQuantities(timeIdx)) {
                 assert(!hostOutputTimeIdx_);
                 ensureHostPrimaryVariables(timeIdx);
-                ensureHostIntensiveQuantities(timeIdx);
+                prepareHostIntensiveQuantities(timeIdx);
                 struct Scope {
                     std::optional<unsigned>& slot;
                     ~Scope() { slot.reset(); }
