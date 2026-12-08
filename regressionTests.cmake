@@ -2933,6 +2933,23 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    spe1_solvent_vapoil
+  FILENAME
+    SPE1CASE2_SOLVENT_VAPOIL
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_solvent
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    spe1_solvent
+)
+
+add_test_compareECLFiles(
+  CASENAME
     bc_lab
   FILENAME
     BC_LAB
