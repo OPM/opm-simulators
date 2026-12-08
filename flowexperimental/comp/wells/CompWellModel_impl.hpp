@@ -33,6 +33,9 @@
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
+#include <opm/material/constraintsolvers/PTFlashMethod.hpp>
+
+#include <opm/models/ptflash/flashparameters.hh>
 #include <opm/models/utils/parametersystem.hpp>
 
 #include <opm/simulators/flow/BlackoilModelParameters.hpp>
@@ -55,6 +58,7 @@ CompWellModel<TypeTag>::CompWellModel(Simulator& simulator, const NewtonIteratio
     , dwell_fraction_max_(wellNewtonLimit_<Parameters::DwellFractionMax<Scalar>>())
     , dbhp_max_rel_(wellNewtonLimit_<Parameters::DbhpMaxRel<Scalar>>())
     , damp_section_densities_(Parameters::Get<Parameters::CompWellDampSectionDensities>())
+    , flash_method_(ptFlashMethodFromString(Parameters::Get<Parameters::FlashTwoPhaseMethod>()))
 {
     local_num_cells_ = simulator.gridView().size(0);
 }
@@ -185,7 +189,8 @@ createWellContainer()
                                                                           dwell_fraction_max_, dbhp_max_rel_,
                                                                           pvt_region_idx,
                                                                           eos_region,
-                                                                          damp_section_densities_));
+                                                                          damp_section_densities_,
+                                                                          flash_method_));
     }
 }
 

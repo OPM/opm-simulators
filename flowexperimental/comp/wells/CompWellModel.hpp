@@ -28,6 +28,8 @@
 #include <opm/input/eclipse/Schedule/Well/WellTestState.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 
+#include <opm/material/constraintsolvers/PTFlashMethod.hpp>
+
 #include <flowexperimental/comp/wells/CompWell.hpp>
 #include <flowexperimental/comp/wells/CompWellState.hpp>
 
@@ -244,6 +246,8 @@ private:
      // damp the density of each wellbore section rather than the hydrostatic
      // offset of each connection
      bool damp_section_densities_;
+     // two-phase flash method of the wells, the one of the reservoir cells
+     PTFlashMethod flash_method_;
 
      // this is needed for parallel running, not all the wells will be in the same process
      std::vector<Well> wells_ecl_;
