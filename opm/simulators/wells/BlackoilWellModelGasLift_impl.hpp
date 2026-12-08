@@ -35,6 +35,9 @@
 #include <opm/simulators/utils/MPISerializer.hpp>
 #endif
 
+#include <set>
+#include <string>
+
 namespace Opm {
 
 template<typename TypeTag>
@@ -100,6 +103,16 @@ maybeDoGasLiftOptimize(const Simulator& simulator,
             this->glift_debug,
             simulator.problem().wellModel().groupStateHelper()
         };
+        std::set<std::string> stopped_wells;
+        for (const auto& well : well_container) {
+            const auto inoperable_alq = well->maxInoperableAlq();
+            if (well->wellIsStopped() && inoperable_alq &&
+                wellState.well(well->indexOfWell()).alq_state.get() <= *inoperable_alq)
+            {
+                stopped_wells.insert(well->name());
+            }
+        }
+        group_info.setStoppedWells(std::move(stopped_wells));
         group_info.initialize();
 
         gasLiftOptimizationStage1(simulator,

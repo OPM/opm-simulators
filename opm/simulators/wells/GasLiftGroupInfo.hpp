@@ -26,6 +26,7 @@
 #include <array>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -102,6 +103,12 @@ public:
     Scalar oilRate(const std::string& group_name) const;
     std::optional<Scalar> oilTarget(const std::string& group_name) const;
     static const std::string rateToString(Rate rate);
+    //! Wells that were stopped at their current lift gas rate, optimized also after NUPCOL
+    //! iterations when LIFTOPT item 4 is YES. To be set before initialize().
+    void setStoppedWells(std::set<std::string> well_names)
+    {
+        stopped_wells_ = std::move(well_names);
+    }
     Scalar waterRate(const std::string& group_name) const;
     std::optional<Scalar> waterTarget(const std::string& group_name) const;
     void update(const std::string& well_name,
@@ -258,6 +265,7 @@ protected:
     int next_group_idx_ = 0;
     // Optimize only wells under THP control
     bool optimize_only_thp_wells_ = false;
+    std::set<std::string> stopped_wells_;
 };
 
 } // namespace Opm
