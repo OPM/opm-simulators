@@ -1450,7 +1450,10 @@ private:
                                            );
                                 } catch (const NumericalProblem&) {
                                     const auto cartesianIdx = vanguard.cartesianIndex(ectx.globalDofIdx);
-                                    failedCells.push_back(cartesianIdx);
+#ifdef _OPENMP
+#pragma omp critical(OpmOutputFailedCells)
+#endif
+                                    { failedCells.push_back(cartesianIdx); }
                                     return Scalar{0};
                                 }
                              }
@@ -1467,7 +1470,10 @@ private:
                                       );
                                   } catch (const NumericalProblem&) {
                                       const auto cartesianIdx =  vanguard.cartesianIndex(ectx.globalDofIdx);
-                                      failedCells.push_back(cartesianIdx);
+#ifdef _OPENMP
+#pragma omp critical(OpmOutputFailedCells)
+#endif
+                                      { failedCells.push_back(cartesianIdx); }
                                       return Scalar{0};
                                   }
                               }
@@ -2888,7 +2894,7 @@ private:
                                 // RegionPhasePoreVolAverage.
 
                                 // Subtract one to convert FIPNUM to region index.
-                                const auto datum = simConfig.datumDepths()(regions["FIPNUM"][ectx.dofIdx] - 1);
+                                const auto datum = simConfig.datumDepths()(std::as_const(regions).at("FIPNUM")[ectx.dofIdx] - 1);
 
                                 // Add one to convert region index to region ID.
                                 const auto region = RegionPhasePoreVolAverage::Region {

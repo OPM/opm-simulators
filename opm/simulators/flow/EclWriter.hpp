@@ -28,12 +28,15 @@
 #ifndef OPM_ECL_WRITER_HPP
 #define OPM_ECL_WRITER_HPP
 
+#include <exception>
 #include <dune/grid/common/partitionset.hh>
 
 #include <opm/common/TimingMacros.hpp> // OPM_TIMEBLOCK
 #include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/common/utility/TimeService.hpp>
 #include <opm/input/eclipse/Schedule/RPTConfig.hpp>
+#include <opm/models/parallel/threadmanager.hpp>
+#include <opm/grid/utility/ElementChunks.hpp>
 
 #include <opm/input/eclipse/Units/UnitSystem.hpp>
 #include <opm/input/eclipse/EclipseState/SummaryConfig/SummaryConfig.hpp>
@@ -877,8 +880,6 @@ private:
                          isSubStep && !writeAllSolutions,
                          log, forceRestartFieldAllocation);
 
-        ElementContext elemCtx(simulator_);
-
         OPM_BEGIN_PARALLEL_TRY_CATCH();
 
         simulator_.model().prepareHostIntensiveQuantities(/*timeIdx=*/0);
@@ -887,28 +888,55 @@ private:
 
             this->outputModule_->prepareDensityAccumulation();
             this->outputModule_->setupExtractors(isSubStep, reportStepNum);
-            for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
-                elemCtx.updatePrimaryStencil(elem);
-                elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+            // Refined siblings can share a coarse Cartesian RFT entry, so
+            // retain deterministic serial assignment on refined grids.
+            // Unrefined elements write only their own cell's output entries.
+            const auto processChunks = [&](const auto& chunks) {
+                std::vector<std::exception_ptr> workerErrors(ThreadManager::maxThreads());
+#ifdef _OPENMP
+#pragma omp parallel for if (simulator_.vanguard().grid().maxLevel() == 0)
+#endif
+                for (std::size_t chunkIdx = 0; chunkIdx < chunks.size(); ++chunkIdx) {
+                    try {
+                        auto chunkIterator = chunks.begin();
+                        chunkIterator += chunkIdx;
+                        const auto chunk = *chunkIterator;
+                        ElementContext elemCtx(simulator_);
+                        for (const auto& elem : chunk) {
+                            elemCtx.updatePrimaryStencil(elem);
+                            elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
 
-                this->outputModule_->processElement(elemCtx);
-                this->outputModule_->processElementBlockData(elemCtx);
+                            this->outputModule_->processElement(elemCtx);
+                            this->outputModule_->processElementBlockData(elemCtx);
+
+                            // Reuse the IQs already loaded into the element context. A
+                            // separate parallel FIP traversal reloads the whole cache and,
+                            // on GPU models, serializes cell lookups on the host-cache mutex.
+                            for (unsigned dofIdx = 0; dofIdx < elemCtx.numPrimaryDof(/*timeIdx=*/0); ++dofIdx) {
+                                const auto globalIdx = elemCtx.globalSpaceIndex(dofIdx, /*timeIdx=*/0);
+                                this->outputModule_->updateFluidInPlace(
+                                    globalIdx, elemCtx.intensiveQuantities(dofIdx, /*timeIdx=*/0),
+                                    simulator_.model().dofTotalVolume(globalIdx));
+                            }
+                        }
+                    } catch (...) {
+                        auto& error = workerErrors[ThreadManager::threadId()];
+                        if (!error) { error = std::current_exception(); }
+                    }
+                }
+                for (const auto& error : workerErrors) {
+                    if (error) { std::rethrow_exception(error); }
+                }
+            };
+            if constexpr (requires { simulator_.model().withInteriorElementChunks(processChunks); }) {
+                simulator_.model().withInteriorElementChunks(processChunks);
+            } else {
+                // Compositional models do not retain reusable element chunks.
+                const auto chunks = ElementChunks(gridView, Dune::Partitions::interior,
+                                                   ThreadManager::maxThreads());
+                processChunks(chunks);
             }
             this->outputModule_->clearExtractors();
-        }
-
-        {
-            OPM_TIMEBLOCK(prepareFluidInPlace);
-
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-            for (int dofIdx = 0; dofIdx < num_interior; ++dofIdx) {
-                const auto& intQuants = simulator_.model().intensiveQuantities(dofIdx, /*timeIdx=*/0);
-                const auto totVolume = simulator_.model().dofTotalVolume(dofIdx);
-
-                this->outputModule_->updateFluidInPlace(dofIdx, intQuants, totVolume);
-            }
         }
 
         OPM_END_PARALLEL_TRY_CATCH("EclWriter::prepareLocalCellData() failed: ",
