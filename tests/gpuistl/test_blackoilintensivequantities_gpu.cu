@@ -703,7 +703,7 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     const auto sim = makeProductionSimulator(deckPath);
 
     const auto& problem = sim->problem();
-    const auto& solution = problem.model().solution(/*timeIdx=*/0);
+    const auto solution = problem.model().solution(/*timeIdx=*/0);
     const std::size_t numCells = problem.model().numGridDof();
     BOOST_REQUIRE_EQUAL(solution.size(), numCells);
 
@@ -783,6 +783,7 @@ static void runProductionDispatcherTest(const std::string& deckPath)
                               FluidSystem::waterPhaseIdx)),
                           1e-6);
     }
+    dispatcher.update(problem, solution, 0);
     // Sparse reads publish only the requested entries, including reordered
     // batches, while leaving other host entries untouched.
     BOOST_REQUIRE_GE(numCells, 3u);
