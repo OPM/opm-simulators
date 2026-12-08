@@ -147,6 +147,15 @@ GasLiftSingleWell<TypeTag>::
 computeBhpAtThpLimit_(Scalar alq, Scalar current_bhp, bool debug_output) const
 {
     OPM_TIMEFUNCTION();
+    // the well could not operate with this much lift gas earlier in the time step
+    if (const auto inoperable_alq = this->well_.maxInoperableAlq();
+        inoperable_alq && alq <= *inoperable_alq) {
+        if (debug_output && this->debug) {
+            this->displayDebugMessage_(fmt::format(
+                "The well could not operate with ALQ {} (ALQ = {})", *inoperable_alq, alq));
+        }
+        return std::nullopt;
+    }
     // we compute new bhp value based on the alq rate by finding the intersection
     // between the vfp curve and the IPR. The IPR is computed using the current bhp
     // value

@@ -1379,6 +1379,10 @@ namespace Opm
 
         const bool well_operable = this->operability_status_.isOperableAndSolvable();
         if (!well_operable) {
+            const Scalar alq = well_state.well(this->indexOfWell()).alq_state.get();
+            if (!max_inoperable_alq_ || alq > *max_inoperable_alq_) {
+                max_inoperable_alq_ = alq;
+            }
             this->stopWellAndSolveWithZeroRate(simulator, dt, groupStateHelper, well_state);
             if (old_well_operable) {
                 const std::string ctx = iterCtx.inLocalSolve() ? " (NLDD domain solve)" : "";
