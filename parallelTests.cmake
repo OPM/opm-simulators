@@ -1384,6 +1384,8 @@ foreach(model DP DK)
     DIR
       dualporo
     SIMULATOR
+      flow
+    DEV_SIMULATOR
       flow_oilwater
     ABS_TOL
       1e-4
@@ -1407,6 +1409,8 @@ foreach(case M1_DP M1_DKM_ALL M1_DP_SIG M1_DK_ALL_SIG)
     DIR
       dualporo
     SIMULATOR
+      flow
+    DEV_SIMULATOR
       flow_blackoil
     ABS_TOL
       1e-4
