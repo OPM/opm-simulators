@@ -83,17 +83,20 @@ BOOST_AUTO_TEST_CASE(TestPointerView)
     auto pointerSource = Opm::gpuistl::make_gpu_shared_ptr<double>(128.5);
 
     setValue<<<1, 1>>>(Opm::gpuistl::make_view(pointerSource), Opm::gpuistl::make_view(pointerDestination));
+    Opm::gpuistl::test::checkLaunchAndSynchronize();
 
     auto valueFromDevice = Opm::gpuistl::copyFromGPU(pointerDestination);
     BOOST_CHECK_EQUAL(valueFromDevice, 128.5);
 
     auto newSource = Opm::gpuistl::make_gpu_shared_ptr<double>(-1.0);
     setValueGet<<<1, 1>>>(Opm::gpuistl::make_view(newSource), Opm::gpuistl::make_view(pointerDestination));
+    Opm::gpuistl::test::checkLaunchAndSynchronize();
     valueFromDevice = Opm::gpuistl::copyFromGPU(pointerDestination);
     BOOST_CHECK_EQUAL(valueFromDevice, -1.0);
 
     auto structPtr = Opm::gpuistl::make_gpu_shared_ptr<SomeStruct>();
     callFunction<<<1, 1>>>(Opm::gpuistl::make_view(structPtr));
+    Opm::gpuistl::test::checkLaunchAndSynchronize();
     const auto isCalled = Opm::gpuistl::copyFromGPU(structPtr).isCalled;
     BOOST_CHECK_EQUAL(isCalled, true);
 

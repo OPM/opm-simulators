@@ -22,9 +22,7 @@
 
 #include <opm/simulators/linalg/gpuistl/GpuSparseMatrixWrapper.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuVector.hpp>
-#include <opm/simulators/linalg/gpuistl/detail/gpu_safe_call.hpp>
 #include <opm/simulators/linalg/gpuistl/detail/gpusparse_matrix_operations.hpp>
-#include <opm/simulators/linalg/gpuistl/gpu_smart_pointer.hpp>
 #include <opm/simulators/linalg/istlsparsematrixadapter.hh>
 
 #include <boost/mpl/range_c.hpp>
@@ -37,6 +35,8 @@
 #include <cstddef>
 #include <random>
 #include <type_traits>
+
+#include "GpuTestHelpers.hpp"
 
 
 __global__ void fetchSparseTableValuesInKernel(Opm::SparseTable<int, Opm::gpuistl::GpuView> tableView,
@@ -82,11 +82,8 @@ BOOST_AUTO_TEST_CASE(TestUsingSparseTableInKernel)
     auto gpuBufferTable = Opm::gpuistl::copy_to_gpu<int>(cpuTable);
     auto gpuTableView = Opm::gpuistl::make_view(gpuBufferTable);
 
-    auto valuesFetchedFromGpu = Opm::gpuistl::make_gpu_unique_ptr<std::array<int, 7>>({-1});
-
-    fetchSparseTableValuesInKernel<<<1, 1>>>(gpuTableView, valuesFetchedFromGpu.get());
-
-    auto hostValues = Opm::gpuistl::copyFromGPU<std::array<int, 7>>(valuesFetchedFromGpu);
+    const auto hostValues = Opm::gpuistl::test::runSingleThreadKernel<std::array<int, 7>>(
+        fetchSparseTableValuesInKernel, gpuTableView);
 
     BOOST_CHECK_EQUAL(hostValues[0], 1);
     BOOST_CHECK_EQUAL(hostValues[1], 2);
