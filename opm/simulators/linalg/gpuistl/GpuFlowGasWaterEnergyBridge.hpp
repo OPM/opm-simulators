@@ -284,7 +284,7 @@ public:
         copyHostToDevice_(sourceIqIndices_->data(), indices, count * sizeof(unsigned));
         constexpr unsigned blockSize = 128;
         gatherSourceIntensiveQuantitiesKernel<<<(count + blockSize - 1) / blockSize,
-                                                blockSize, 0, stream_>>>(
+                                                blockSize, 0, stream_.get()>>>(
             intensiveQuantitiesBuffer_[timeIdx]->data(), sourceIqIndices_->data(),
             sourceIqGathered_->data(), count);
 #if USE_HIP
@@ -444,27 +444,27 @@ private:
     void synchronizeStream_() const
     {
 #if USE_HIP
-        OPM_GPU_SAFE_CALL(hipStreamSynchronize(stream_));
+        OPM_GPU_SAFE_CALL(hipStreamSynchronize(stream_.get()));
 #else
-        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_));
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
 #endif
     }
 
     void copyHostToDevice_(void* destination, const void* source, std::size_t bytes)
     {
 #if USE_HIP
-        OPM_GPU_SAFE_CALL(hipMemcpyAsync(destination, source, bytes, hipMemcpyHostToDevice, stream_));
+        OPM_GPU_SAFE_CALL(hipMemcpyAsync(destination, source, bytes, hipMemcpyHostToDevice, stream_.get()));
 #else
-        OPM_GPU_SAFE_CALL(cudaMemcpyAsync(destination, source, bytes, cudaMemcpyHostToDevice, stream_));
+        OPM_GPU_SAFE_CALL(cudaMemcpyAsync(destination, source, bytes, cudaMemcpyHostToDevice, stream_.get()));
 #endif
     }
 
     void copyDeviceToHost_(void* destination, const void* source, std::size_t bytes)
     {
 #if USE_HIP
-        OPM_GPU_SAFE_CALL(hipMemcpyAsync(destination, source, bytes, hipMemcpyDeviceToHost, stream_));
+        OPM_GPU_SAFE_CALL(hipMemcpyAsync(destination, source, bytes, hipMemcpyDeviceToHost, stream_.get()));
 #else
-        OPM_GPU_SAFE_CALL(cudaMemcpyAsync(destination, source, bytes, cudaMemcpyDeviceToHost, stream_));
+        OPM_GPU_SAFE_CALL(cudaMemcpyAsync(destination, source, bytes, cudaMemcpyDeviceToHost, stream_.get()));
 #endif
     }
 
