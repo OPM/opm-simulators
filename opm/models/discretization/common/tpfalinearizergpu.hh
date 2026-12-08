@@ -372,6 +372,7 @@ private:
     void prepareSourceIntensiveQuantities(TpfaLinearizer<TypeTag>& linearizer,
                                           unsigned int numCells, const SubDomainType& domain)
     {
+        using FluidSystem = GetPropType<TypeTag, Properties::FluidSystem>;
         // Gather source IQs before launching assembly.  Otherwise the host
         // download waits for the queued assembly kernel as well as the gather.
         if constexpr (TpfaLinearizer<TypeTag>::enableFullyImplicitThermal &&

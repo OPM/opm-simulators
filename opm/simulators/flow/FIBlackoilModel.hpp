@@ -311,8 +311,6 @@ public:
     }
 #endif
 
-#if HAVE_CUDA
-    const IntensiveQuantities* cachedIntensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
 private:
     // Out of line so the accessor above stays small enough to inline in the assembly loop.
     [[noreturn]] static void throwIntensiveQuantityError_(bool cacheDisabled)
