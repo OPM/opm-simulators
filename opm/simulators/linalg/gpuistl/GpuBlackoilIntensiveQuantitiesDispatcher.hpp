@@ -24,10 +24,12 @@
 #if HAVE_CUDA
 
 #include <opm/models/utils/propertysystem.hh>
+#include <opm/models/blackoil/blackoilnewtonmethodparams.hpp>
 
 #include <cstddef>
 #include <memory>
 #include <span>
+#include <vector>
 
 namespace Opm::Parameters {
 
@@ -49,6 +51,8 @@ namespace Opm::gpuistl {
 
 template <class T>
 class GpuView;
+template <class T>
+class GpuVector;
 
 template <class CpuTypeTag,
           class DeviceTypeTag =
@@ -100,6 +104,7 @@ template <class CpuTypeTag>
 class GpuBlackoilIntensiveQuantitiesDispatcher
 {
 public:
+    using Scalar = Opm::GetPropType<CpuTypeTag, Opm::Properties::Scalar>;
     using Problem            = Opm::GetPropType<CpuTypeTag, Opm::Properties::Problem>;
     using PrimaryVariables = Opm::GetPropType<CpuTypeTag, Opm::Properties::PrimaryVariables>;
     using SolutionVector = Opm::GetPropType<CpuTypeTag, Opm::Properties::SolutionVector>;
@@ -120,13 +125,44 @@ public:
                 const SolutionVector& solution,
                 unsigned timeIdx);
 
+    void evaluateResident(unsigned timeIdx);
+    unsigned applyNewtonUpdate(const Problem& problem,
+                               const BlackoilNewtonParams<Scalar>& params,
+                               Scalar relaxation, bool useSOR, bool stabilize,
+                               bool validate);
+    bool hasBridge() const;
+    std::vector<Scalar> compactConvergenceFactors();
+    std::vector<Scalar> compactRelativeChange();
+    std::vector<Scalar> compactRockCompactionState();
+    void reportTransferCounters() const;
+
     /// Explicit CPU-boundary materialization for legacy CPU consumers.
     void materializeHostIntensiveQuantities(unsigned timeIdx,
                                             std::span<IntensiveQuantities> destination);
 
     bool hasIntensiveQuantities(unsigned timeIdx) const;
 
+    std::vector<typename Bridge::FipCellRecord> compactFipCells();
+    void materializeHostBlockState(unsigned timeIdx, const unsigned* indices,
+                                   PrimaryVariables* const* primaryDestination,
+                                   IntensiveQuantities* const* intensiveDestination,
+                                   std::size_t count);
+
     void advanceTimeLevel();
+
+    /// Form true-IMPES CPR weights directly from resident storage derivatives.
+    /// Report the affected cell if the storage solve cannot produce valid weights.
+    void computeTrueImpesWeights(GpuVector<Scalar>& weights, Scalar timeStepSize);
+    /// Form analytic CPR weights from the current resident IQs and primary variables.
+    void computeAnalyticWeights(GpuVector<Scalar>& weights);
+
+    void materializeHostIntensiveQuantity(unsigned timeIdx, unsigned globalIdx,
+                                         IntensiveQuantities& destination);
+
+    void materializeHostSourceIntensiveQuantities(unsigned timeIdx,
+                                                  const unsigned* indices,
+                                                  IntensiveQuantities* const* destination,
+                                                  std::size_t count);
 
     bool hasDeviceModelView() const;
     const Bridge& bridge() const;
