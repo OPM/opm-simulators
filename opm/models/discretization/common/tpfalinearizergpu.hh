@@ -38,8 +38,10 @@
 
 #include <dune/common/fvector.hh>
 
+#include <array>
 #include <cassert>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -225,6 +227,10 @@ public:
                     linearizer.model_(), linearizer.boundaryInfo_, numCells);
             }
 
+            if (useAssemblyLinearsolveBridge) {
+                prepareSourceIntensiveQuantities(linearizer, numCells, domain);
+            }
+
             launchLinearization<typename GpuParams::LocalResidualGPU>(
                 numCells,
                 gpuParams_->domainView(),
@@ -363,6 +369,44 @@ private:
             numCells, domain, neighborInfo, diagMatAddress, residual, model, dt, problem);
     }
     template <class SubDomainType>
+    void prepareSourceIntensiveQuantities(TpfaLinearizer<TypeTag>& linearizer,
+                                          unsigned int numCells, const SubDomainType& domain)
+    {
+        // Gather source IQs before launching assembly.  Otherwise the host
+        // download waits for the queued assembly kernel as well as the gather.
+        if constexpr (TpfaLinearizer<TypeTag>::enableFullyImplicitThermal &&
+                      requires { linearizer.model_().prepareHostIntensiveQuantitiesForSources(0, sourceIqCells_); }) {
+            const auto episode = linearizer.simulator_().episodeIndex();
+            if (sourceCellsEpisode_ != episode || sourceCellsDomainSize_ != numCells) {
+                sourceIqCells_.clear();
+                const auto& vanguard = linearizer.simulator_().vanguard();
+                const auto& source = vanguard.schedule()[episode].source();
+                if (source.size() > 0) {
+                    for (unsigned ii = 0; ii < numCells; ++ii) {
+                        const unsigned cell = domain.cells[ii];
+                        std::array<int, 3> ijk;
+                        vanguard.cartesianCoordinate(cell, ijk);
+                        if (!source.hasSource(ijk)) { continue; }
+                        // The shared CPU source calculation reads IQs whenever
+                        // an active phase lacks an explicit enthalpy rate.
+                        if ((FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)
+                             && !source.hrate(ijk, SourceComponent::WATER))
+                            || (FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)
+                                && !source.hrate(ijk, SourceComponent::OIL))
+                            || (FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)
+                                && !source.hrate(ijk, SourceComponent::GAS))) {
+                            sourceIqCells_.push_back(cell);
+                        }
+                    }
+                }
+                sourceCellsEpisode_ = episode;
+                sourceCellsDomainSize_ = numCells;
+            }
+            linearizer.model_().prepareHostIntensiveQuantitiesForSources(0, sourceIqCells_);
+        }
+    }
+
+    template <class SubDomainType>
     void linearizeSourceTerms(TpfaLinearizer<TypeTag>& linearizer,
                               unsigned int numCells,
                               const SubDomainType& domain)
@@ -377,17 +421,28 @@ private:
         indices.reserve(reservedSize);
         residualContributions.reserve(reservedSize);
         jacobianContributions.reserve(reservedSize);
-        linearizer.model_().prepareHostIntensiveQuantities(/*timeIdx=*/0);
+        if constexpr (!requires (ADVectorBlockCPU& source, unsigned cell) {
+            LocalResidual::computeSource(source, linearizer.problem_(), cell, 0);
+        }) {
+            linearizer.model_().prepareHostIntensiveQuantities(/*timeIdx=*/0);
+        }
         for (unsigned ii = 0; ii < numCells; ++ii) {
             const unsigned cell = domain.cells[ii];
             ADVectorBlockCPU source(0.0);
-            const auto& intQuantsIn = linearizer.model_().intensiveQuantities(cell, 0);
             const double volume = linearizer.model_().dofTotalVolume(cell);
-            if (linearizer.separateSparseSourceTerms_) {
-                LocalResidual::computeSourceDense(
-                    source, linearizer.problem_(), intQuantsIn, cell, 0);
+            if constexpr (requires { LocalResidual::computeSource(source, linearizer.problem_(), cell, 0); }) {
+                if (linearizer.separateSparseSourceTerms_) {
+                    LocalResidual::computeSourceDense(source, linearizer.problem_(), cell, 0);
+                } else {
+                    LocalResidual::computeSource(source, linearizer.problem_(), cell, 0);
+                }
             } else {
-                LocalResidual::computeSource(source, linearizer.problem_(), intQuantsIn, cell, 0);
+                const auto& iq = linearizer.model_().intensiveQuantities(cell, 0);
+                if (linearizer.separateSparseSourceTerms_) {
+                    LocalResidual::computeSourceDense(source, linearizer.problem_(), iq, cell, 0);
+                } else {
+                    LocalResidual::computeSource(source, linearizer.problem_(), iq, cell, 0);
+                }
             }
             source *= -volume;
             VectorBlockCPU residualContribution(0.0);
@@ -418,6 +473,9 @@ private:
     using GpuParams = TpfaLinearizerGpuParams<TypeTag>;
     using GpuParamsOwner = std::unique_ptr<GpuParams, void (*)(GpuParams*)>;
     GpuParamsOwner gpuParams_ {nullptr, nullptr};
+    std::vector<unsigned> sourceIqCells_;
+    std::size_t sourceCellsDomainSize_{0};
+    int sourceCellsEpisode_{std::numeric_limits<int>::min()};
 #endif
     bool gpuSystemActive_ = false;
 };

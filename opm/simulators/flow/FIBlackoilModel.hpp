@@ -263,6 +263,56 @@ public:
         return *intquant;
     }
 
+    // Sparse source evaluation should not materialize the entire device cache.
+    // Ordinary grid traversals retain the bulk materialization path below.
+    const IntensiveQuantities& intensiveQuantitiesForSource(unsigned globalIdx,
+                                                           unsigned timeIdx) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (timeIdx < hostDownload_.size() && hostDownload_[timeIdx]) {
+                if (!ParentType::cachedIntensiveQuantities(globalIdx, timeIdx)) {
+                    gpuIntensiveQuantitiesDispatcher_->materializeHostIntensiveQuantity(
+                        timeIdx, globalIdx, this->intensiveQuantityCache_[timeIdx][globalIdx]);
+                    this->setIntensiveQuantitiesCacheEntryValidity(globalIdx, timeIdx, true);
+                }
+                return *ParentType::cachedIntensiveQuantities(globalIdx, timeIdx);
+            }
+        }
+#endif
+        return intensiveQuantities(globalIdx, timeIdx);
+    }
+
+#if HAVE_CUDA
+    void prepareHostIntensiveQuantitiesForSources(unsigned timeIdx,
+                                                  const std::vector<unsigned>& indices) const
+    {
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (indices.empty() || timeIdx >= hostDownload_.size() || !hostDownload_[timeIdx]) {
+                return;
+            }
+            std::vector<unsigned> missing;
+            std::vector<IntensiveQuantities*> destinations;
+            missing.reserve(indices.size());
+            destinations.reserve(indices.size());
+            for (const unsigned cell : indices) {
+                if (ParentType::cachedIntensiveQuantities(cell, timeIdx) == nullptr) {
+                    missing.push_back(cell);
+                    destinations.push_back(&this->intensiveQuantityCache_[timeIdx][cell]);
+                }
+            }
+            if (missing.empty()) { return; }
+            gpuIntensiveQuantitiesDispatcher_->materializeHostSourceIntensiveQuantities(
+                timeIdx, missing.data(), destinations.data(), missing.size());
+            for (const unsigned cell : missing) {
+                this->setIntensiveQuantitiesCacheEntryValidity(cell, timeIdx, true);
+            }
+        }
+    }
+#endif
+
+#if HAVE_CUDA
+    const IntensiveQuantities* cachedIntensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
 private:
     // Out of line so the accessor above stays small enough to inline in the assembly loop.
     [[noreturn]] static void throwIntensiveQuantityError_(bool cacheDisabled)
@@ -424,7 +474,8 @@ protected:
         download.reset();
         if (timeIdx < this->cachedIntensiveQuantityHistorySize()
             && !this->intensiveQuantityCache_[timeIdx].empty()
-            && !this->intensiveQuantityCacheUpToDate_[timeIdx].front()
+            && std::ranges::any_of(this->intensiveQuantityCacheUpToDate_[timeIdx],
+                                   [](auto valid) { return !valid; })
             && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(timeIdx)) {
             download.emplace();
         }
