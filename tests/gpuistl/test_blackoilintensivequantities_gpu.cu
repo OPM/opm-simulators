@@ -703,7 +703,7 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     const auto sim = makeProductionSimulator(deckPath);
 
     const auto& problem = sim->problem();
-    const auto& solution = problem.model().solution(/*timeIdx=*/0);
+    const auto solution = problem.model().solution(/*timeIdx=*/0);
     const std::size_t numCells = problem.model().numGridDof();
     BOOST_REQUIRE_EQUAL(solution.size(), numCells);
 
@@ -728,6 +728,14 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcher<ProductionTypeTag> dispatcher;
     dispatcher.update(problem, solution, /*timeIdx=*/0);
     BOOST_CHECK(dispatcher.bridge().hasIntensiveQuantities(/*timeIdx=*/0));
+    BOOST_CHECK(dispatcher.bridge().hostPrimaryVariablesCurrent(0));
+    const auto firstGeneration = dispatcher.bridge().primaryVariablesGeneration(0);
+    // The allocation/upload diagnostic must observe actual owner construction.
+    const auto initialTransfers = dispatcher.bridge().transferCounters();
+    BOOST_CHECK_GT(initialTransfers.ownedBufferAllocations, 0u);
+    BOOST_CHECK_GT(initialTransfers.ownedBufferAllocationBytes, 0u);
+    BOOST_CHECK_GT(initialTransfers.staticUploadCalls, 0u);
+    BOOST_CHECK_GT(initialTransfers.staticUploadBytes, 0u);
     dispatcher.materializeHostIntensiveQuantities(/*timeIdx=*/0, intensiveQuantities);
 
     // Compare two distinct states so slot aliasing or overwriting history fails.
@@ -756,6 +764,12 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     dispatcher.update(problem, changedSolution, /*timeIdx=*/0);
     BOOST_CHECK(currentIqData == dispatcher.bridge().intensiveQuantitiesView(0).data());
     BOOST_CHECK(previousIqData == dispatcher.bridge().intensiveQuantitiesView(1).data());
+    BOOST_CHECK_GT(dispatcher.bridge().primaryVariablesGeneration(0), firstGeneration);
+    BOOST_CHECK_EQUAL(dispatcher.bridge().transferCounters().ownedBufferAllocations,
+                      initialTransfers.ownedBufferAllocations);
+    BOOST_CHECK_EQUAL(dispatcher.bridge().transferCounters().staticUploadCalls,
+                      initialTransfers.staticUploadCalls);
+    BOOST_CHECK(dispatcher.bridge().hostPrimaryVariablesCurrent(0));
     dispatcher.bridge().waitForAssembly(/*timeIdx=*/0);
     dispatcher.materializeHostIntensiveQuantities(/*timeIdx=*/0, intensiveQuantities);
     for (std::size_t i = 0; i < numCells; ++i) {
@@ -783,12 +797,50 @@ static void runProductionDispatcherTest(const std::string& deckPath)
                               FluidSystem::waterPhaseIdx)),
                           1e-6);
     }
-    // The rejected current slot must not supply IQs to host reads or history.
-    dispatcher.bridge().invalidateIntensiveQuantities(0);
+    // Compact records must match their full host counterparts without another
+    // IQ/PV download, and retain the accepted previous solution for changes.
+    dispatcher.update(problem, solution, 0);
+    const auto iqDownloads = dispatcher.bridge().transferCounters().intensiveQuantityDownloads;
+    const auto pvDownloads = dispatcher.bridge().transferCounters().primaryVariableDownloads;
+    const auto factors = dispatcher.compactConvergenceFactors();
+    const auto rockState = dispatcher.compactRockCompactionState();
+    const auto unchanged = dispatcher.compactRelativeChange();
+    constexpr unsigned numEq = Opm::getPropValue<ProductionTypeTag, Opm::Properties::NumEq>();
+    BOOST_REQUIRE_EQUAL(factors.size(), numCells * numEq);
+    BOOST_REQUIRE_EQUAL(rockState.size(), numCells * 2);
+    for (std::size_t cell = 0; cell < numCells; ++cell) {
+        const auto& fs = intensiveQuantities[cell].fluidState();
+        for (const unsigned phase : activePhases) {
+            const auto component = FluidSystem::canonicalToActiveCompIdx(
+                FluidSystem::solventComponentIndex(phase));
+            BOOST_CHECK_CLOSE(factors[cell * numEq + component], 1.0 / asDouble(fs.invB(phase)), 1e-6);
+        }
+        BOOST_CHECK_EQUAL(factors[cell * numEq + Indices::contiEnergyEqIdx], 1.0);
+        BOOST_CHECK_CLOSE(rockState[cell * 2], asDouble(fs.pressure(FluidSystem::gasPhaseIdx)), 1e-6);
+        BOOST_CHECK_CLOSE(rockState[cell * 2 + 1], asDouble(fs.saturation(FluidSystem::waterPhaseIdx)), 1e-6);
+        BOOST_CHECK_EQUAL(unchanged[cell * 2], 0.0);
+    }
+    auto perturbedSolution = solution;
+    perturbedSolution[0][Indices::pressureSwitchIdx] += 100.0;
+    dispatcher.update(problem, perturbedSolution, 0);
+    const auto changed = dispatcher.compactRelativeChange();
+    BOOST_CHECK_CLOSE(changed[0], 10000.0, 1e-6);
+    const auto pressure = perturbedSolution[0][Indices::pressureSwitchIdx];
+    const auto water = perturbedSolution[0].primaryVarsMeaningWater() == Opm::BlackOil::WaterMeaning::Sw
+        ? perturbedSolution[0][Indices::waterSwitchIdx] : 0.0;
+    BOOST_CHECK_CLOSE(changed[1], pressure * pressure + water * water, 1e-6);
+    BOOST_CHECK_EQUAL(dispatcher.bridge().transferCounters().intensiveQuantityDownloads, iqDownloads);
+    BOOST_CHECK_EQUAL(dispatcher.bridge().transferCounters().primaryVariableDownloads, pvDownloads);
+
+    // A declared host edit invalidates only that slot; merely reading host
+    // state and downloading IQs above preserves the resident generation.
+    dispatcher.bridge().invalidateHostEditedPrimaryVariables(0);
+    BOOST_CHECK(!dispatcher.bridge().hasPrimaryVariables(0));
     BOOST_CHECK(!dispatcher.bridge().hasIntensiveQuantities(0));
     BOOST_CHECK(dispatcher.bridge().hasIntensiveQuantities(1));
 
     dispatcher.advanceTimeLevel();
+    BOOST_CHECK(!dispatcher.bridge().hasPrimaryVariables(1));
     BOOST_CHECK(!dispatcher.bridge().hasIntensiveQuantities(1));
 
     dispatcher.update(problem, solution, 0);
