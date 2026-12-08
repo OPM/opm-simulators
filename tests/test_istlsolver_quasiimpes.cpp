@@ -23,7 +23,6 @@
 
 #include "SimulatorFixture.hpp"
 
-#include <opm/input/eclipse/EclipseState/Runspec.hpp>
 #include <opm/material/densead/Math.hpp>
 #include <opm/material/fluidstates/BlackOilFluidState.hpp>
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
