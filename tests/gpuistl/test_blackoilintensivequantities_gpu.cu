@@ -752,6 +752,7 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     // Request sparse cells in reversed order to check explicit gather indexing.
     BOOST_REQUIRE_GT(numCells, 2u);
     const unsigned blockCells[] = {static_cast<unsigned>(numCells - 1), 0u};
+    using PrimaryVariables = Opm::GetPropType<ProductionTypeTag, Opm::Properties::PrimaryVariables>;
     std::vector<PrimaryVariables> blockPrimary(2);
     std::vector<IntensiveQuantities> blockIntensive(2, intensiveQuantities[0]);
     PrimaryVariables* primaryDestinations[] = {&blockPrimary[0], &blockPrimary[1]};
