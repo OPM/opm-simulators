@@ -994,7 +994,6 @@ private:
             VectorBlockCPU res(0.0);
             MatrixBlockCPU bMat(0.0);
             ADVectorBlockCPU adres(0.0);
-            const IntensiveQuantities& intQuantsIn = model_().intensiveQuantities(globI, /*timeIdx*/ 0);
             const double volume = model_().dofTotalVolume(globI);
 
             // Cell-wise source terms.
@@ -1002,10 +1001,19 @@ private:
             res = 0.0;
             bMat = 0.0;
             adres = 0.0;
-            if (separateSparseSourceTerms_) {
-                LocalResidual::computeSourceDense(adres, problem_(), intQuantsIn, globI, 0);
+            if constexpr (requires { LocalResidual::computeSource(adres, problem_(), globI, 0); }) {
+                if (separateSparseSourceTerms_) {
+                    LocalResidual::computeSourceDense(adres, problem_(), globI, 0);
+                } else {
+                    LocalResidual::computeSource(adres, problem_(), globI, 0);
+                }
             } else {
-                LocalResidual::computeSource(adres, problem_(), intQuantsIn, globI, 0);
+                const auto& iq = model_().intensiveQuantities(globI, 0);
+                if (separateSparseSourceTerms_) {
+                    LocalResidual::computeSourceDense(adres, problem_(), iq, globI, 0);
+                } else {
+                    LocalResidual::computeSource(adres, problem_(), iq, globI, 0);
+                }
             }
             adres *= -volume;
             setResAndJacobi(res, bMat, adres);

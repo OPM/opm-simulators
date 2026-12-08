@@ -42,10 +42,13 @@
 #include <opm/material/fluidmatrixinteractions/EclMultiplexerMaterialParams.hpp>
 
 #if HAVE_CUDA
+#include <opm/simulators/linalg/TrueImpesWeights.hpp>
 #if USE_HIP
 #include <opm/simulators/linalg/gpuistl_hip/GpuBlackoilIntensiveQuantitiesDispatcher.hpp>
+#include <opm/simulators/linalg/gpuistl_hip/GpuFlowGasWaterEnergyBridge.hpp>
 #else
 #include <opm/simulators/linalg/gpuistl/GpuBlackoilIntensiveQuantitiesDispatcher.hpp>
+#include <opm/simulators/linalg/gpuistl/GpuFlowGasWaterEnergyBridge.hpp>
 #endif
 #include <algorithm>
 #include <array>
@@ -57,6 +60,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -69,6 +73,7 @@ class FIBlackOilModel : public BlackOilModel<TypeTag>
     using ParentType = BlackOilModel<TypeTag>;
     using Simulator = GetPropType<TypeTag, Properties::Simulator>;
     using IntensiveQuantities = GetPropType<TypeTag, Properties::IntensiveQuantities>;
+    using BlockPrimaryVariables = GetPropType<TypeTag, Properties::PrimaryVariables>;
     using ElementContext = GetPropType<TypeTag, Properties::ElementContext>;
     using ThreadManager = GetPropType<TypeTag, Properties::ThreadManager>;
     using GridView = GetPropType<TypeTag, Properties::GridView>;
@@ -88,12 +93,19 @@ class FIBlackOilModel : public BlackOilModel<TypeTag>
     static constexpr bool avoidElementContext = getPropValue<TypeTag, Properties::AvoidElementContext>();
 
 public:
+    using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+
     explicit FIBlackOilModel(Simulator& simulator)
         : BlackOilModel<TypeTag>(simulator)
         , element_chunks_(this->gridView_,
                           Dune::Partitions::all,
                           ThreadManager::maxThreads())
     {
+        if constexpr (gridIsUnchanging) {
+            interior_element_chunks_.emplace(this->gridView_,
+                                             Dune::Partitions::interior,
+                                             ThreadManager::maxThreads());
+        }
 #if HAVE_CUDA
         if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             useGpuIntensiveQuantitiesDispatcher_ =
@@ -124,6 +136,135 @@ public:
                  "via the GpuBlackoilIntensiveQuantitiesDispatcher.");
         }
 #endif
+    }
+
+    // Publish host mirrors once before a read-only output traversal.
+    // The callback must join all workers before returning.
+    template <class Func>
+    void withHostStateForOutput(unsigned timeIdx, Func&& func) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasPrimaryVariables(timeIdx)
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasIntensiveQuantities(timeIdx)) {
+                assert(!hostOutputTimeIdx_);
+                ensureHostPrimaryVariables(timeIdx);
+                prepareHostIntensiveQuantities(timeIdx);
+                struct Scope {
+                    std::optional<unsigned>& slot;
+                    ~Scope() { slot.reset(); }
+                } scope{hostOutputTimeIdx_};
+                hostOutputTimeIdx_ = timeIdx;
+                std::forward<Func>(func)();
+                return;
+            }
+        }
+#endif
+        std::forward<Func>(func)();
+    }
+
+    using ParentType::globalResidual;
+
+    auto globalResidual(GetPropType<TypeTag, Properties::GlobalEqVector>& destination,
+                        const GetPropType<TypeTag, Properties::SolutionVector>& value) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()) {
+                const auto original = this->solution(0);
+                this->mutableSolution(0) = value;
+                markHostPrimaryVariablesModified(0);
+                const auto restore = [&]() {
+                    this->mutableSolution(0) = original;
+                    markHostPrimaryVariablesModified(0);
+                    invalidateAndUpdateIntensiveQuantities(0);
+                };
+                try {
+                    invalidateAndUpdateIntensiveQuantities(0);
+                    const auto result = ParentType::globalResidual(destination);
+                    restore();
+                    return result;
+                } catch (...) {
+                    restore();
+                    throw;
+                }
+            }
+        }
+#endif
+        return ParentType::globalResidual(destination, value);
+    }
+
+    // Reuse interior iterators on the fixed CpGrid. Rebuild them for grids
+    // whose element iterators can be invalidated by adaptation.
+    template <class Func>
+    void withInteriorElementChunks(Func&& func) const
+    {
+        if constexpr (gridIsUnchanging) {
+            std::forward<Func>(func)(*interior_element_chunks_);
+        } else {
+            // A changing grid invalidates stored element iterators.
+            const auto chunks = ElementChunks(this->simulator_.gridView(),
+                                              Dune::Partitions::interior,
+                                              ThreadManager::maxThreads());
+            std::forward<Func>(func)(chunks);
+        }
+    }
+
+    template <class Func>
+    bool withSparseHostStateForBlockOutput(unsigned timeIdx,
+                                           const std::vector<unsigned>& cells,
+                                           Func&& func) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (timeIdx == 0 && gpuIntensiveQuantitiesDispatcher_
+                && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(timeIdx)) {
+                assert(!hostOutputTimeIdx_);
+                std::vector<BlockPrimaryVariables*> primaryDestinations;
+                std::vector<IntensiveQuantities*> intensiveDestinations;
+                primaryDestinations.reserve(cells.size());
+                intensiveDestinations.reserve(cells.size());
+                for (const unsigned cell : cells) {
+                    primaryDestinations.push_back(&this->mutableSolution(timeIdx)[cell]);
+                    intensiveDestinations.push_back(&this->intensiveQuantityCache_[timeIdx][cell]);
+                }
+                gpuIntensiveQuantitiesDispatcher_->materializeHostBlockState(
+                    timeIdx, cells.data(), primaryDestinations.data(),
+                    intensiveDestinations.data(), cells.size());
+                for (const unsigned cell : cells) {
+                    this->setIntensiveQuantitiesCacheEntryValidity(cell, timeIdx, true);
+                }
+                struct Scope {
+                    std::optional<unsigned>& slot;
+                    ~Scope() { slot.reset(); }
+                } scope{hostOutputTimeIdx_};
+                hostOutputTimeIdx_ = timeIdx;
+                std::forward<Func>(func)();
+                return true;
+            }
+        }
+#endif
+        return false;
+    }
+
+    template <class Func>
+    bool withCompactFipForOutput(Func&& func) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            using FluidSystem = GetPropType<TypeTag, Properties::FluidSystem>;
+            if (FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)) {
+                return false;
+            }
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(0)) {
+                auto records = gpuIntensiveQuantitiesDispatcher_->compactFipCells();
+                std::forward<Func>(func)(records);
+                return true;
+            }
+        }
+#endif
+        return false;
     }
 
     void invalidateAndUpdateIntensiveQuantities(unsigned timeIdx) const
@@ -248,6 +389,28 @@ public:
         }
     }
 
+    /*!
+     * \brief Called by the update() method if it was
+     *        unsuccessful. This is primary a hook which the actual
+     *        model can overload.
+     */
+    void updateFailed()
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasPrimaryVariables(1)) {
+                gpuIntensiveQuantitiesDispatcher_->bridge().restorePreviousSolution();
+                evaluateResidentProperties(0);
+                return;
+            }
+        }
+#endif
+        // Prevent the CPU rollback from reloading IQs from the rejected step.
+        this->markHostPrimaryVariablesModified(/*timeIdx=*/0);
+        ParentType::updateFailed();
+    }
+
     // standard flow
     const IntensiveQuantities& intensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
     {
@@ -262,6 +425,54 @@ public:
         }
         return *intquant;
     }
+
+    // Sparse source evaluation should not materialize the entire device cache.
+    // Ordinary grid traversals retain the bulk materialization path below.
+    const IntensiveQuantities& intensiveQuantitiesForSource(unsigned globalIdx,
+                                                           unsigned timeIdx) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (timeIdx < hostDownload_.size() && hostDownload_[timeIdx]) {
+                if (!ParentType::cachedIntensiveQuantities(globalIdx, timeIdx)) {
+                    gpuIntensiveQuantitiesDispatcher_->materializeHostIntensiveQuantity(
+                        timeIdx, globalIdx, this->intensiveQuantityCache_[timeIdx][globalIdx]);
+                    this->setIntensiveQuantitiesCacheEntryValidity(globalIdx, timeIdx, true);
+                }
+                return *ParentType::cachedIntensiveQuantities(globalIdx, timeIdx);
+            }
+        }
+#endif
+        return intensiveQuantities(globalIdx, timeIdx);
+    }
+
+#if HAVE_CUDA
+    void prepareHostIntensiveQuantitiesForSources(unsigned timeIdx,
+                                                  const std::vector<unsigned>& indices) const
+    {
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (indices.empty() || timeIdx >= hostDownload_.size() || !hostDownload_[timeIdx]) {
+                return;
+            }
+            std::vector<unsigned> missing;
+            std::vector<IntensiveQuantities*> destinations;
+            missing.reserve(indices.size());
+            destinations.reserve(indices.size());
+            for (const unsigned cell : indices) {
+                if (ParentType::cachedIntensiveQuantities(cell, timeIdx) == nullptr) {
+                    missing.push_back(cell);
+                    destinations.push_back(&this->intensiveQuantityCache_[timeIdx][cell]);
+                }
+            }
+            if (missing.empty()) { return; }
+            gpuIntensiveQuantitiesDispatcher_->materializeHostSourceIntensiveQuantities(
+                timeIdx, missing.data(), destinations.data(), missing.size());
+            for (const unsigned cell : missing) {
+                this->setIntensiveQuantitiesCacheEntryValidity(cell, timeIdx, true);
+            }
+        }
+    }
+#endif
 
 private:
     // Out of line so the accessor above stays small enough to inline in the assembly loop.
@@ -279,7 +490,9 @@ public:
 #if HAVE_CUDA
     const IntensiveQuantities* cachedIntensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
     {
-        downloadHostIntensiveQuantities_(timeIdx);
+        if (hostOutputTimeIdx_ != timeIdx) {
+            downloadHostIntensiveQuantities_(timeIdx);
+        }
         return ParentType::cachedIntensiveQuantities(globalIdx, timeIdx);
     }
 
@@ -300,11 +513,85 @@ public:
         return useGpuIntensiveQuantitiesDispatcher_;
     }
 
+    void ensureHostPrimaryVariables(unsigned timeIdx) const
+    {
+        if (hostOutputTimeIdx_ == timeIdx) {
+            return;
+        }
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (!gpuIntensiveQuantitiesDispatcher_ || !gpuIntensiveQuantitiesDispatcher_->hasBridge()) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(gpuHostPrimaryVariablesMutex_);
+            auto& bridge = gpuIntensiveQuantitiesDispatcher_->bridge();
+            if (bridge.hasPrimaryVariables(timeIdx)) {
+                bridge.materializeHostPrimaryVariables(timeIdx, this->mutableSolution(timeIdx));
+            }
+        }
+    }
+
+    void markHostPrimaryVariablesModified(unsigned timeIdx) const
+    {
+        assert(!hostOutputTimeIdx_);
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()) {
+                gpuIntensiveQuantitiesDispatcher_->bridge().invalidateHostEditedPrimaryVariables(timeIdx);
+            }
+        }
+    }
+
+    template<class T = TypeTag>
+    auto& gpuNewtonDispatcher()
+    {
+        static_assert(gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<T>::value);
+        return *gpuIntensiveQuantitiesDispatcher_;
+    }
+
+    void evaluateResidentProperties(unsigned timeIdx) const
+    {
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            this->invalidateIntensiveQuantitiesCache(timeIdx);
+            gpuIntensiveQuantitiesDispatcher_->evaluateResident(timeIdx);
+            resetHostDownload_(timeIdx);
+        }
+    }
+
+    void reportGpuNewtonTransfers() const
+    {
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_) {
+                gpuIntensiveQuantitiesDispatcher_->reportTransferCounters();
+            }
+        }
+    }
+
     bool hasGpuPropertyAssemblyBridge() const
     {
         if constexpr (Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             return useGpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_
                    && gpuIntensiveQuantitiesDispatcher_->hasDeviceModelView();
+        }
+        return false;
+    }
+
+    bool computeGpuTrueImpesWeights(gpuistl::GpuVector<Scalar>& weights,
+                                    Amg::TrueImpesMethod method, Scalar timeStepSize) const
+    {
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (useGpuIntensiveQuantitiesDispatcher_) {
+                if (this->gridView_.comm().size() != 1) {
+                    OPM_THROW(std::logic_error, "Resident true-IMPES weights require a single MPI rank");
+                }
+                if (!hasGpuPropertyAssemblyBridge()) {
+                    OPM_THROW(std::logic_error, "Resident true-IMPES weights require a current GPU property bridge");
+                }
+                if (method == Amg::TrueImpesMethod::Analytic) {
+                    gpuIntensiveQuantitiesDispatcher_->computeAnalyticWeights(weights);
+                } else {
+                    gpuIntensiveQuantitiesDispatcher_->computeTrueImpesWeights(weights, timeStepSize);
+                }
+                return true;
+            }
         }
         return false;
     }
@@ -323,6 +610,18 @@ public:
 
     void advanceTimeLevel()
     {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasPrimaryVariables(0)) {
+                gpuIntensiveQuantitiesDispatcher_->bridge().advanceTimeLevel();
+                this->shiftStorageCache(1);
+                this->shiftIntensiveQuantityCache(1);
+                resetHostDownload_(/*timeIdx=*/1);
+                return;
+            }
+        }
+#endif
         ParentType::advanceTimeLevel();
 #if HAVE_CUDA
         if constexpr (Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
@@ -406,6 +705,7 @@ protected:
     }
 
     ElementChunks<GridView, Dune::Partitions::All> element_chunks_;
+    std::optional<ElementChunks<GridView, Dune::Partitions::Interior>> interior_element_chunks_;
 
 #if HAVE_CUDA
     bool useGpuIntensiveQuantitiesDispatcher_{false};
@@ -424,7 +724,8 @@ protected:
         download.reset();
         if (timeIdx < this->cachedIntensiveQuantityHistorySize()
             && !this->intensiveQuantityCache_[timeIdx].empty()
-            && !this->intensiveQuantityCacheUpToDate_[timeIdx].front()
+            && std::ranges::any_of(this->intensiveQuantityCacheUpToDate_[timeIdx],
+                                   [](auto valid) { return !valid; })
             && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(timeIdx)) {
             download.emplace();
         }
@@ -442,6 +743,8 @@ protected:
             }
         }
     }
+    mutable std::mutex gpuHostPrimaryVariablesMutex_;
+    mutable std::optional<unsigned> hostOutputTimeIdx_;
 
     void runGpuIntensiveQuantitiesDispatcher_(const unsigned timeIdx) const
     {
