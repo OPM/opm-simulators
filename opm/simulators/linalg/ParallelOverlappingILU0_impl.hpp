@@ -31,7 +31,9 @@
 #include <opm/simulators/linalg/GraphColoring.hpp>
 #include <opm/simulators/linalg/matrixblock.hh>
 
+#include <algorithm>
 #include <cassert>
+#include <numeric>
 
 namespace Opm
 {
@@ -472,9 +474,20 @@ update()
             ordering_ = reorderVerticesPreserving(colors, noColors, verticesPerColor,
                                                   graph);
         }
-        // The new ordering mixes interior and ghost rows, so the ghost rows
-        // are no longer last: factorize all rows.
-        interiorSize_ = A_->N();
+        // The colouring numbers interior and ghost rows alike. Order only the
+        // interior rows, in their colouring order, and keep the ghost rows
+        // last in their original order, so that the ghost-last factorization
+        // and apply() treat the interior rows only, as without an ordering.
+        if (interiorSize_ < A_->N()) {
+            std::vector<std::size_t> interiorRows(interiorSize_);
+            std::iota(interiorRows.begin(), interiorRows.end(), std::size_t{0});
+            std::ranges::sort(interiorRows, {},
+                              [this](const std::size_t row) { return ordering_[row]; });
+            for (std::size_t index = 0; index < interiorRows.size(); ++index) {
+                ordering_[interiorRows[index]] = index;
+            }
+            std::iota(ordering_.begin() + interiorSize_, ordering_.end(), interiorSize_);
+        }
     }
 
     std::vector<std::size_t> inverseOrdering(ordering_.size());
