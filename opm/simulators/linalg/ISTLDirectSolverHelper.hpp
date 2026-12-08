@@ -22,7 +22,7 @@
 
 #include <dune/common/version.hh>
 
-#if DUNE_VERSION_GT(DUNE_ISTL, 2, 10)
+#if DUNE_ISTL_HAVE_CONFIG_HH
 #include <dune-istl-config.hh>
 #endif
 
