@@ -44,8 +44,10 @@
 #if HAVE_CUDA
 #if USE_HIP
 #include <opm/simulators/linalg/gpuistl_hip/GpuBlackoilIntensiveQuantitiesDispatcher.hpp>
+#include <opm/simulators/linalg/gpuistl_hip/GpuFlowGasWaterEnergyBridge.hpp>
 #else
 #include <opm/simulators/linalg/gpuistl/GpuBlackoilIntensiveQuantitiesDispatcher.hpp>
+#include <opm/simulators/linalg/gpuistl/GpuFlowGasWaterEnergyBridge.hpp>
 #endif
 #include <algorithm>
 #include <array>
@@ -124,6 +126,63 @@ public:
                  "via the GpuBlackoilIntensiveQuantitiesDispatcher.");
         }
 #endif
+    }
+
+    // Publish host mirrors once before a read-only output traversal.
+    // The callback must join all workers before returning.
+    template <class Func>
+    void withHostStateForOutput(unsigned timeIdx, Func&& func) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasPrimaryVariables(timeIdx)
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasIntensiveQuantities(timeIdx)) {
+                assert(!hostOutputTimeIdx_);
+                ensureHostPrimaryVariables(timeIdx);
+                prepareHostIntensiveQuantities(timeIdx);
+                struct Scope {
+                    std::optional<unsigned>& slot;
+                    ~Scope() { slot.reset(); }
+                } scope{hostOutputTimeIdx_};
+                hostOutputTimeIdx_ = timeIdx;
+                std::forward<Func>(func)();
+                return;
+            }
+        }
+#endif
+        std::forward<Func>(func)();
+    }
+
+    using ParentType::globalResidual;
+
+    auto globalResidual(GetPropType<TypeTag, Properties::GlobalEqVector>& destination,
+                        const GetPropType<TypeTag, Properties::SolutionVector>& value) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()) {
+                const auto original = this->solution(0);
+                this->mutableSolution(0) = value;
+                markHostPrimaryVariablesModified(0);
+                const auto restore = [&]() {
+                    this->mutableSolution(0) = original;
+                    markHostPrimaryVariablesModified(0);
+                    invalidateAndUpdateIntensiveQuantities(0);
+                };
+                try {
+                    invalidateAndUpdateIntensiveQuantities(0);
+                    const auto result = ParentType::globalResidual(destination);
+                    restore();
+                    return result;
+                } catch (...) {
+                    restore();
+                    throw;
+                }
+            }
+        }
+#endif
+        return ParentType::globalResidual(destination, value);
     }
 
     void invalidateAndUpdateIntensiveQuantities(unsigned timeIdx) const
@@ -248,6 +307,28 @@ public:
         }
     }
 
+    /*!
+     * \brief Called by the update() method if it was
+     *        unsuccessful. This is primary a hook which the actual
+     *        model can overload.
+     */
+    void updateFailed()
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasPrimaryVariables(1)) {
+                gpuIntensiveQuantitiesDispatcher_->bridge().restorePreviousSolution();
+                evaluateResidentProperties(0);
+                return;
+            }
+        }
+#endif
+        // Prevent the CPU rollback from reloading IQs from the rejected step.
+        this->markHostPrimaryVariablesModified(/*timeIdx=*/0);
+        ParentType::updateFailed();
+    }
+
     // standard flow
     const IntensiveQuantities& intensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
     {
@@ -300,6 +381,58 @@ public:
         return useGpuIntensiveQuantitiesDispatcher_;
     }
 
+    void ensureHostPrimaryVariables(unsigned timeIdx) const
+    {
+        if (hostOutputTimeIdx_ == timeIdx) {
+            return;
+        }
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (!gpuIntensiveQuantitiesDispatcher_ || !gpuIntensiveQuantitiesDispatcher_->hasBridge()) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(gpuHostPrimaryVariablesMutex_);
+            auto& bridge = gpuIntensiveQuantitiesDispatcher_->bridge();
+            if (bridge.hasPrimaryVariables(timeIdx)) {
+                bridge.materializeHostPrimaryVariables(timeIdx, this->mutableSolution(timeIdx));
+            }
+        }
+    }
+
+    void markHostPrimaryVariablesModified(unsigned timeIdx) const
+    {
+        assert(!hostOutputTimeIdx_);
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()) {
+                gpuIntensiveQuantitiesDispatcher_->bridge().invalidateHostEditedPrimaryVariables(timeIdx);
+            }
+        }
+    }
+
+    template<class T = TypeTag>
+    auto& gpuNewtonDispatcher()
+    {
+        static_assert(gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<T>::value);
+        return *gpuIntensiveQuantitiesDispatcher_;
+    }
+
+    void evaluateResidentProperties(unsigned timeIdx) const
+    {
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            this->invalidateIntensiveQuantitiesCache(timeIdx);
+            gpuIntensiveQuantitiesDispatcher_->evaluateResident(timeIdx);
+            resetHostDownload_(timeIdx);
+        }
+    }
+
+    void reportGpuNewtonTransfers() const
+    {
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_) {
+                gpuIntensiveQuantitiesDispatcher_->reportTransferCounters();
+            }
+        }
+    }
+
     bool hasGpuPropertyAssemblyBridge() const
     {
         if constexpr (Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
@@ -323,6 +456,18 @@ public:
 
     void advanceTimeLevel()
     {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+            if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()
+                && gpuIntensiveQuantitiesDispatcher_->bridge().hasPrimaryVariables(0)) {
+                gpuIntensiveQuantitiesDispatcher_->bridge().advanceTimeLevel();
+                this->shiftStorageCache(1);
+                this->shiftIntensiveQuantityCache(1);
+                resetHostDownload_(/*timeIdx=*/1);
+                return;
+            }
+        }
+#endif
         ParentType::advanceTimeLevel();
 #if HAVE_CUDA
         if constexpr (Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
@@ -442,6 +587,8 @@ protected:
             }
         }
     }
+    mutable std::mutex gpuHostPrimaryVariablesMutex_;
+    mutable std::optional<unsigned> hostOutputTimeIdx_;
 
     void runGpuIntensiveQuantitiesDispatcher_(const unsigned timeIdx) const
     {
