@@ -83,6 +83,7 @@ class GpuFlowGasWaterEnergyBridge
     using Scalar = GetPropType<CpuTypeTag, Properties::Scalar>;
     using Problem = GetPropType<CpuTypeTag, Properties::Problem>;
     using SolutionVector = GetPropType<CpuTypeTag, Properties::SolutionVector>;
+    using HostPrimaryVariables = GetPropType<CpuTypeTag, Properties::PrimaryVariables>;
     using HostIntensiveQuantities = GetPropType<CpuTypeTag, Properties::IntensiveQuantities>;
     using CpuFluidSystem = GetPropType<CpuTypeTag, Properties::FluidSystem>;
 
