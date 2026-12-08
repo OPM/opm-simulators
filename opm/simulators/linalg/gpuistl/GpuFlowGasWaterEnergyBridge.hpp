@@ -156,6 +156,13 @@ public:
 
     // Only an explicit CPU mutation invalidates resident state. Taking a
     // non-const solution reference or refreshing its mirror does not.
+    void invalidateIntensiveQuantities(unsigned timeIdx)
+    {
+        validateTimeIdx_(timeIdx);
+        deviceIqValid_[timeIdx] = false;
+        iqGeneration_[timeIdx] = 0;
+    }
+
     void invalidateHostEditedPrimaryVariables(unsigned timeIdx)
     {
         validateTimeIdx_(timeIdx);
