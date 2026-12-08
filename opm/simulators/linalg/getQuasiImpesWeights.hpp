@@ -304,9 +304,9 @@ namespace Amg
                         // In reservoir volume units the weights are the partial
                         // volumes of the stored amounts (reservoir volume per
                         // surface volume), which are physically of order one.  A
-                        // very large one means that the max-abs scaling makes this
-                        // row much weaker than its neighbours, e.g. in cells
-                        // without oil where Bg depends unphysically strongly on Rv.
+                        // larger one means that the max-abs scaling makes this row
+                        // weaker than its neighbours by the same factor, e.g. in
+                        // cells without oil where Bg depends unphysically strongly on Rv.
                         const double largestPartialVolume = abs_max * poreVolumeFactor;
                         usePoreVolumeScaling =
                             options.scaling == TrueImpesWeightsOptions::Scaling::PoreVolume

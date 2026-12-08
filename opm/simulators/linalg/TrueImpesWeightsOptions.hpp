@@ -33,7 +33,7 @@ namespace Opm::Amg
 /// preconditioner sub-tree of the linear solver configuration:
 ///
 ///   "weight_scaling":       "max_abs" (default) or "pore_volume"
-///   "partial_volume_limit": number (default 50), non-positive disables
+///   "partial_volume_limit": number (default 5), non-positive disables
 struct TrueImpesWeightsOptions
 {
     /// How the weights of each cell are scaled.
@@ -54,9 +54,11 @@ struct TrueImpesWeightsOptions
     /// With max-abs scaling, use pore volume scaling in cells where the
     /// largest partial volume of the stored fluid amounts (reservoir volume
     /// per surface volume) exceeds this value.  Physical partial volumes are
-    /// of order one; a much larger one makes the max-abs scaled row much
-    /// weaker than its neighbours.  A non-positive value disables the check.
-    double partial_volume_limit = 50.0;
+    /// of order one; a larger one makes the max-abs scaled row weaker than
+    /// its neighbours by the same factor, and already a factor of about 7
+    /// can make the CPR pressure solve fail.  A non-positive value disables
+    /// the check.
+    double partial_volume_limit = 5.0;
 
     static std::string toString(const Scaling scaling)
     {

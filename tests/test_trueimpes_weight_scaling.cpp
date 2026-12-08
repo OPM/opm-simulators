@@ -170,11 +170,16 @@ bool isRvCell(const SimulatorT<TypeTag>& simulator, const std::size_t cell)
         == PrimaryVariables::GasMeaning::Rv;
 }
 
-// Region 1 of trueimpes_weight_scaling.DATA has the PVTG table with a very
-// strong Bg(Rv) dependence.
-bool inSteepPvtgRegion(const SimulatorT<TypeTag>& simulator, const std::size_t cell)
+// Gas cap PVTG tables of trueimpes_weight_scaling.DATA, by PVT region.
+enum class GasCapPvtg { Steep, Regular, Moderate };
+
+GasCapPvtg gasCapPvtg(const SimulatorT<TypeTag>& simulator, const std::size_t cell)
 {
-    return simulator.problem().pvtRegionIndex(cell) == 0;
+    switch (simulator.problem().pvtRegionIndex(cell)) {
+    case 0: return GasCapPvtg::Steep;
+    case 1: return GasCapPvtg::Regular;
+    default: return GasCapPvtg::Moderate;
+    }
 }
 
 } // namespace
@@ -260,7 +265,9 @@ BOOST_AUTO_TEST_CASE(PoreVolumeScalingIncludesSolvent)
 // large get pore volume scaling instead.  In the steep PVTG column the
 // elimination of Rv gives the vaporised oil a partial volume of order 1e4, which
 // would make the max-abs scaled rows of the gas cap about 1e4 times weaker than
-// their neighbours.  All other cells keep exactly the max-abs weights.
+// their neighbours.  In the moderate PVTG column it is about 7, which is still
+// enough to make the cprw linear solver fail in a field model with such a gas
+// cap.  All other cells keep exactly the max-abs weights.
 BOOST_AUTO_TEST_CASE(PartialVolumeLimitSwitchesDegenerateCellsToPoreVolumeScaling)
 {
     const auto simulator = initialisedSimulator<TypeTag>("trueimpes_weight_scaling.DATA");
@@ -276,13 +283,14 @@ BOOST_AUTO_TEST_CASE(PartialVolumeLimitSwitchesDegenerateCellsToPoreVolumeScalin
     const auto poreVolume =
         trueImpesWeights<TypeTag>(*simulator, Options{Options::Scaling::PoreVolume});
 
-    int numGuardedCells = 0;
+    int numSteepCells = 0;
+    int numModerateCells = 0;
     int numRegularRvCells = 0;
     for (std::size_t cell = 0; cell < numDof; ++cell) {
         const bool rvCell = isRvCell(*simulator, cell);
-        const bool steepRegion = inSteepPvtgRegion(*simulator, cell);
+        const auto pvtg = gasCapPvtg(*simulator, cell);
         BOOST_TEST_CONTEXT("cell " << cell << ", Rv cell " << rvCell
-                           << ", steep PVTG region " << steepRegion)
+                           << ", PVT region " << simulator->problem().pvtRegionIndex(cell))
         {
             // Largest partial volume, i.e. the largest weight in reservoir
             // volume units.
@@ -290,16 +298,23 @@ BOOST_AUTO_TEST_CASE(PartialVolumeLimitSwitchesDegenerateCellsToPoreVolumeScalin
             for (const double w : poreVolume[cell]) {
                 largestPartialVolume = std::max(largestPartialVolume, std::abs(w));
             }
-            if (rvCell && steepRegion) {
-                ++numGuardedCells;
-                BOOST_CHECK_GT(largestPartialVolume, 1.0e3);
+            if (rvCell && pvtg != GasCapPvtg::Regular) {
+                if (pvtg == GasCapPvtg::Steep) {
+                    ++numSteepCells;
+                    BOOST_CHECK_GT(largestPartialVolume, 1.0e3);
+                }
+                else {
+                    ++numModerateCells;
+                    BOOST_CHECK_GT(largestPartialVolume, defaults.partial_volume_limit);
+                    BOOST_CHECK_LT(largestPartialVolume, 10.0);
+                }
                 for (int eq = 0; eq < Indices::numEq; ++eq) {
                     BOOST_CHECK_EQUAL(guarded[cell][eq], poreVolume[cell][eq]);
                 }
             }
             else {
                 numRegularRvCells += rvCell ? 1 : 0;
-                BOOST_CHECK_LT(largestPartialVolume, 5.0);
+                BOOST_CHECK_LT(largestPartialVolume, 2.0);
                 for (int eq = 0; eq < Indices::numEq; ++eq) {
                     BOOST_CHECK_EQUAL(guarded[cell][eq], maxAbs[cell][eq]);
                 }
@@ -307,9 +322,10 @@ BOOST_AUTO_TEST_CASE(PartialVolumeLimitSwitchesDegenerateCellsToPoreVolumeScalin
         }
     }
 
-    // Both gas caps must be represented with Rv as primary variable,
+    // All three gas caps must be represented with Rv as primary variable,
     // otherwise the test is vacuous.
-    BOOST_CHECK_GT(numGuardedCells, 0);
+    BOOST_CHECK_GT(numSteepCells, 0);
+    BOOST_CHECK_GT(numModerateCells, 0);
     BOOST_CHECK_GT(numRegularRvCells, 0);
 }
 
@@ -317,7 +333,7 @@ BOOST_AUTO_TEST_CASE(OptionsFromPropertyTree)
 {
     const auto defaults = Options::fromPropertyTree(Opm::PropertyTree{});
     BOOST_CHECK(defaults.scaling == Options::Scaling::MaxAbs);
-    BOOST_CHECK_EQUAL(defaults.partial_volume_limit, 50.0);
+    BOOST_CHECK_EQUAL(defaults.partial_volume_limit, 5.0);
 
     Opm::PropertyTree prm;
     prm.put("weight_scaling", std::string{"pore_volume"});
@@ -342,7 +358,7 @@ BOOST_AUTO_TEST_CASE(OptionsFromPropertyTree)
     for (const auto& tree : {Opm::setupCPRW("cprw", parameters),
                              Opm::setupCPR("cpr_trueimpes", parameters)}) {
         BOOST_CHECK_EQUAL(tree.get<std::string>("preconditioner.weight_scaling"), "max_abs");
-        BOOST_CHECK_EQUAL(tree.get<double>("preconditioner.partial_volume_limit"), 50.0);
+        BOOST_CHECK_EQUAL(tree.get<double>("preconditioner.partial_volume_limit"), 5.0);
     }
     const auto system = Opm::setupSystemCPR("system_cprw", parameters);
     BOOST_CHECK_EQUAL(system.get<std::string>(
