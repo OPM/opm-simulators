@@ -573,6 +573,8 @@ PhaseSaturations(const PhaseSaturations& rhs)
         : matLawMgr_(rhs.matLawMgr_)
         , swatInit_ (rhs.swatInit_)
         , scaleToSwatinit_(rhs.scaleToSwatinit_)
+        , maxPcBeforeSwatinit_(rhs.maxPcBeforeSwatinit_)
+        , swatinitModifiedSwl_(rhs.swatinitModifiedSwl_)
         , sat_      (rhs.sat_)
         , press_    (rhs.press_)
 {
@@ -594,8 +596,8 @@ deriveSaturations(const Position& x,
     this->setEvaluationPoint(x, reg, ptable);
     this->initializePhaseQuantities();
 
+    this->swatinitModifiedSwl_ = false;
     if (this->applySwatinitScaling()) {
-        this->swlBeforeSwatinit_ = this->matLawMgr_.oilWaterScaledEpsInfoDrainage(x.cell).Swl;
         this->maxPcBeforeSwatinit_ = this->matLawMgr_.swatinitMaxPc(x.cell);
     }
 
@@ -779,7 +781,7 @@ fixUnphysicalTransition()
     // Recalculate phase saturations using the implied gas/water capillary
     // pressure: Pg - Pw.
     const auto pcgw = this->press_.gas - this->press_.water;
-    if (this->applySwatinitScaling() && !this->swatinitMovedConnateWater()) {
+    if (this->applySwatinitScaling() && !this->swatinitModifiedSwl_) {
         // Re-scale Pc to reflect imposed sw for vanishing oil phase.  This
         // seems consistent with ECLIPSE, but fails to honour SWATINIT in
         // case of non-trivial gas/oil capillary pressure.
@@ -789,7 +791,7 @@ fixUnphysicalTransition()
         // Pg - Pw would too, so that curve stays; where this call applies it,
         // the maximum from before deriveWaterSat() is restored.
         auto [swout, newSwatInit] = this->applySwatInit(pcgw, sw);
-        if (this->swatinitMovedConnateWater()) {
+        if (this->swatinitModifiedSwl_) {
             this->matLawMgr_.applyRestartSwatInit(this->evalPt_.position->cell,
                                                   this->maxPcBeforeSwatinit_);
         }
@@ -939,7 +941,10 @@ std::pair<typename FluidSystem::Scalar, bool>
 PhaseSaturations<MaterialLawManager, FluidSystem, Region, CellID>::
 applySwatInit(const Scalar pcow, const Scalar sw)
 {
-    return this->matLawMgr_.applySwatinit(this->evalPt_.position->cell, pcow, sw);
+    const auto result = this->matLawMgr_.applySwatinit(this->evalPt_.position->cell, pcow, sw);
+    this->swatinitModifiedSwl_ = this->swatinitModifiedSwl_ || result.modifiedSwl;
+
+    return {result.sw, result.newSwatInit};
 }
 
 template <class MaterialLawManager, class FluidSystem, class Region, typename CellID>

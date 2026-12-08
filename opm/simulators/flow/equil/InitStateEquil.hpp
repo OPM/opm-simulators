@@ -482,20 +482,13 @@ private:
         return this->scaleToSwatinit_ && !this->swatInit_.empty();
     }
 
-    /// Connate water saturation and maximum capillary pressure of the
-    /// current cell before the current evaluation scaled its curve to
-    /// honour SWATINIT.
-    Scalar swlBeforeSwatinit_{};
+    /// Maximum capillary pressure of the current cell before the current
+    /// evaluation scaled its curve to honour SWATINIT.
     Scalar maxPcBeforeSwatinit_{};
 
-    /// Whether the current evaluation moved the connate water saturation
-    /// of the current cell, as PPCWMAX item 2 = YES does.
-    bool swatinitMovedConnateWater() const
-    {
-        const auto cell = this->evalPt_.position->cell;
-        return this->matLawMgr_.oilWaterScaledEpsInfoDrainage(cell).Swl
-            != this->swlBeforeSwatinit_;
-    }
+    /// Whether the current evaluation applied PPCWMAX item 2 = YES, which
+    /// keeps the maximum capillary pressure and moves the end points.
+    bool swatinitModifiedSwl_{false};
 
     /// Evaluated phase saturations.
     PhaseQuantityValue<Scalar> sat_;
@@ -577,7 +570,8 @@ private:
     ///
     /// Uses explicitly passed-in saturation value.  Also updates the
     /// material law container's internal notion of the maximum attainable
-    /// O/W capillary pressure value.
+    /// O/W capillary pressure value, and records whether PPCWMAX item 2 =
+    /// YES applied.
     ///
     /// \param[in] pc x/W capillary pressure value (Px - Pw; x in {O, G}).
     ///

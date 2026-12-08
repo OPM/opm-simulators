@@ -2474,6 +2474,23 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    ppcwmax_modify_swl_production
+  FILENAME
+    PPCWMAX-02
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ppcwmax
+)
+
+add_test_compareECLFiles(
+  CASENAME
     ppcwmax_modify_swl
   FILENAME
     PPCWMAX-03
