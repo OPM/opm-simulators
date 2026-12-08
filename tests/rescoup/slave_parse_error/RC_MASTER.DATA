@@ -15,9 +15,7 @@
 --   System MPICH  (v4.2.1): master hangs on MPI_Recv until timeout (exit code 124)
 --   OpenMPI       (v5.0.8): master hangs on MPI_Recv until timeout (exit code 124)
 --
--- Usage: mpirun -np 1 flow RC_MASTER.DATA --parsing-strictness=low
--- (--parsing-strictness=low is needed because RC keywords are not yet
--- activated in opm-common, pending PR #5643)
+-- Usage: mpirun -np 1 flow RC_MASTER.DATA
 
 ------------------------------------------------------------------------------------------------
 RUNSPEC

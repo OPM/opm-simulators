@@ -6,8 +6,7 @@
 -- Reservoir coupling master deck for the unit tests in
 -- tests/rescoup/test_rescoup_constraints.cpp.  No slave is started: the test
 -- sets the data the slaves would have reported, and the master group to slave
--- mapping that spawning the slaves would have set from GRUPMAST.  The deck must
--- be read with --parsing-strictness=low, as for a coupled run.
+-- mapping that spawning the slaves would have set from GRUPMAST.
 --
 -- Group hierarchy: as in RC_MASTER_GROUP_EXCLUSION_SIBLINGS.DATA, with an ORAT
 -- target of 400 on the plain group P.

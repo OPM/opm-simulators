@@ -70,11 +70,17 @@ echo ""
 timeout 10 \
     "$MPI_LAUNCHER" -np 1 "$FLOW_BINARY" \
     RC_MASTER.DATA \
-    --parsing-strictness=low \
     --output-dir=. \
-    2>&1
+    2>&1 | tee master_output.txt
 
-EXIT_CODE=$?
+EXIT_CODE=${PIPESTATUS[0]}
+
+# Exit code 1 alone would also come from an error in the master's own deck.
+# Require the master's message that a slave failed.
+if [ $EXIT_CODE -eq 1 ] && ! grep -q "Received FAILED status from slave" master_output.txt; then
+    echo "FAIL: Master exited with code 1, but not because a slave failed"
+    exit 1
+fi
 
 if [ $EXIT_CODE -eq 1 ]; then
     echo "PASS: Master detected slave failure (exit code 1)"

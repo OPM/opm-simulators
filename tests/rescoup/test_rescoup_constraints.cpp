@@ -55,7 +55,6 @@
 #include <opm/simulators/flow/FlowProblemBlackoil.hpp>
 #include <opm/simulators/flow/rescoup/ReservoirCoupling.hpp>
 #include <opm/simulators/flow/rescoup/ReservoirCouplingMaster.hpp>
-#include <opm/simulators/utils/readDeck.hpp>
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 #include <opm/simulators/wells/FractionCalculator.hpp>
 #include <opm/simulators/wells/GroupState.hpp>
@@ -83,29 +82,6 @@ using SimulatorFixture = Opm::SimulatorFixture;
 BOOST_GLOBAL_FIXTURE(SimulatorFixture);
 
 namespace {
-
-//! \brief Like Opm::initSimulator(), but reads the deck with low parsing strictness
-//!
-//! The reservoir coupling keywords (SLAVES, GRUPMAST) are still on the list of
-//! keywords flow rejects by default, so a coupled run needs
-//! --parsing-strictness=low, and so does this test's master deck.
-template <class TypeTag>
-std::unique_ptr<Opm::GetPropType<TypeTag, Opm::Properties::Simulator>>
-initMasterSimulator(const std::string& filename)
-{
-    using Simulator = Opm::GetPropType<TypeTag, Opm::Properties::Simulator>;
-
-    Opm::setupSimulatorParameters<TypeTag>(filename, "test_rescoup_constraints");
-    auto& params = Opm::FlowGenericVanguard::modelParams_;
-    Opm::readDeck(Opm::FlowGenericVanguard::comm(), filename,
-                  params.eclState_, params.eclSchedule_, params.udqState_,
-                  params.actionState_, params.wtestState_, params.eclSummaryConfig_,
-                  /*python=*/nullptr, /*parsingStrictness=*/"low",
-                  /*actionParsingStrictness=*/"normal", /*inputSkipMode=*/"100",
-                  /*ignoredKeywords=*/"", /*initFromRestart=*/false, /*checkDeck=*/false,
-                  /*keepKeywords=*/false, /*outputInterval=*/{}, /*slaveMode=*/false);
-    return std::make_unique<Simulator>();
-}
 
 const std::string flat_deck{"RC_MASTER_GROUP_EXCLUSION.DATA"};
 const std::string nested_deck{"RC_MASTER_GROUP_EXCLUSION_NESTED.DATA"};
@@ -177,7 +153,7 @@ struct RescoupConstraintsFixture : ToleranceAndUnitFixture
             slave_group_reports_.at(group).num_group_controlled_water_injectors = 0;
         }
         uncoupled_slaves_ = uncoupled_slaves;
-        simulator_ = initMasterSimulator<TypeTag>(data_file);
+        simulator_ = Opm::initSimulator<TypeTag>(data_file.c_str(), "test_rescoup_constraints");
         setupMaster_();
         wellModel().setReservoirCouplingMaster(master_.get());
 
