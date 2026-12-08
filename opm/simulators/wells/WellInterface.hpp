@@ -428,6 +428,14 @@ public:
         return max_inoperable_alq_;
     }
 
+    //! Record that the well could not operate with lift gas rate alq.
+    void recordInoperableAlq(const Scalar alq)
+    {
+        if (!max_inoperable_alq_ || alq > *max_inoperable_alq_) {
+            max_inoperable_alq_ = alq;
+        }
+    }
+
     void updateConnectionDFactor(const Simulator& simulator,
                                  SingleWellStateType& ws) const;
 
