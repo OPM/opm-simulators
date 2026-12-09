@@ -1335,7 +1335,7 @@ makeWatPressure(const typename WPress::InitCond& ic,
 
 namespace DeckDependent {
 
-std::vector<EquilRecord>
+inline std::vector<EquilRecord>
 getEquil(const EclipseState& state)
 {
     const auto& init = state.getInitConfig();
