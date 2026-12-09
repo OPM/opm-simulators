@@ -28,7 +28,10 @@
 #include <dune/common/typetraits.hh>
 #include <dune/common/version.hh>
 
+#if DUNE_ISTL_HAVE_CONFIG_HH
 #include <dune-istl-config.hh>
+#endif
+
 #include <dune/istl/superlu.hh>
 #include <dune/istl/umfpack.hh>
 #include <dune/istl/istlexception.hh>
