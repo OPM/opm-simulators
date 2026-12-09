@@ -532,6 +532,11 @@ protected:
     void initializeWellProdIndCalculators();
     void initializeWellPerfData();
 
+    /// Well models that add connections at run time may accept connection
+    /// cells missing from the grid; by default that is an error.
+    virtual bool continueOnMissingWellConnections() const
+    { return false; }
+
     bool wasDynamicallyShutThisTimeStep(const std::size_t well_index) const;
 
     void updateWsolvent(const Group& group,
