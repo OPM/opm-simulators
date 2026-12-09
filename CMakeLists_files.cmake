@@ -500,6 +500,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_compwell_connection_pressure.cpp
   tests/test_compwell_crossflow.cpp
   tests/test_compwell_equations.cpp
+  tests/test_compwell_gaswat.cpp
   tests/test_compwell_jacobian.cpp
   tests/test_compwell_pvt_region.cpp
   tests/test_compwell_schedule_stop.cpp
