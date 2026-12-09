@@ -145,3 +145,41 @@ BOOST_AUTO_TEST_CASE(ScalarAndMissingProperties)
     BOOST_CHECK_THROW(setup.local.get_double("NO_SUCH_PROPERTY"), std::exception);
     BOOST_CHECK(!setup.local.has_double("NO_SUCH_PROPERTY"));
 }
+
+BOOST_AUTO_TEST_CASE(DefaultedFromDistributedStatus)
+{
+    using Opm::value::status;
+
+    // Fills the local cache as distributing the grid does, value status
+    // included.
+    struct DistributedProps : public Opm::ParallelFieldPropsManager
+    {
+        using Opm::ParallelFieldPropsManager::ParallelFieldPropsManager;
+
+        void distribute(const std::string& keyword, const std::vector<status>& valueStatus)
+        {
+            auto& field = this->m_doubleProps[keyword];
+            field.data.assign(valueStatus.size(), 0.2);
+            field.value_status = valueStatus;
+        }
+    };
+
+    Opm::FieldPropsManager global;
+    DistributedProps local(global);
+    local.distribute("SWCR", {status::deck_value, status::valid_default, status::empty_default});
+
+    const auto defaulted = local.defaulted_double("SWCR");
+    const std::vector<bool> expected {false, true, true};
+    BOOST_CHECK_EQUAL_COLLECTIONS(
+        defaulted.begin(), defaulted.end(), expected.begin(), expected.end());
+}
+
+BOOST_AUTO_TEST_CASE(NoDefaultedWithoutDistributedStatus)
+{
+    Setup setup(false);
+
+    // Fetched from rank zero on first use, without value status.
+    setup.local.get_double("PORO");
+    BOOST_CHECK_THROW(setup.local.defaulted_double("PORO"), std::exception);
+    BOOST_CHECK_THROW(setup.local.defaulted_double("NO_SUCH_PROPERTY"), std::exception);
+}

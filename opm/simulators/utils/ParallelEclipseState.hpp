@@ -92,6 +92,12 @@ public:
     //! \param keyword Name of property
     bool has_double(const std::string& keyword) const override;
 
+    //! \brief Per-cell flags, using compressed indices: true where a double
+    //! property was not set in the input.
+    //! \param keyword Name of property
+    //! \details Only for properties distributed with their value status.
+    std::vector<bool> defaulted_double(const std::string& keyword) const override;
+
     //! \brief Returns a list of registered FIP regions.
     std::vector<std::string> fip_regions() const override;
 

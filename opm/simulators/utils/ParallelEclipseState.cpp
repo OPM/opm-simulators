@@ -26,6 +26,7 @@
 
 #include <opm/common/ErrorMacros.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <map>
 #include <regex>
@@ -238,6 +239,22 @@ bool ParallelFieldPropsManager::has_double(const std::string& keyword) const
 {
     auto it = m_doubleProps.find(keyword);
     return it != m_doubleProps.end();
+}
+
+std::vector<bool> ParallelFieldPropsManager::defaulted_double(const std::string& keyword) const
+{
+    // Properties fetched from the root process on first use carry no value
+    // status.
+    const auto it = m_doubleProps.find(keyword);
+    const auto unknown = [](const value::status st) { return st == value::status::uninitialized; };
+    if (it == m_doubleProps.end() || std::ranges::any_of(it->second.value_status, unknown)) {
+        OPM_THROW(std::runtime_error, "No distributed value status for property: " + keyword);
+    }
+
+    const auto& status = it->second.value_status;
+    std::vector<bool> defaulted(status.size());
+    std::transform(status.begin(), status.end(), defaulted.begin(), &value::defaulted);
+    return defaulted;
 }
 
 std::vector<std::string> ParallelFieldPropsManager::fip_regions() const
