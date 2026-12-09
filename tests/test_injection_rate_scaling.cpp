@@ -23,18 +23,21 @@
 /*!
  * \file
  * \brief Test of GroupStateHelper::updateWellRatesFromGroupTargetScale(),
- *        which scales the well rates after a group switches control.
+ *        which scales the well rates after a group switches control, and of
+ *        the scaling factor that a group control switch gives it.
  *
  * Group hierarchy used in the test (INJECTION_RATE_SCALING.DATA):
  * \code
- *                FIELD
- *                  |
- *                PLAT
- *              /      \
- *          MANI        SUB (own gas control, none for water)
- *        /  |  \       /  \
+ *                          FIELD
+ *                 /          |          \
+ *               PLAT        VGRP          RGRP
+ *              /      \    (water VREP)   (water RESV)
+ *          MANI        SUB  VPROD VWINJ   RWINJ RGINJ
+ *        /  |  \       /  \       VGINJ
  *    PROD WINJ GINJ  SWINJ SGINJ
  * \endcode
+ *
+ * SUB has its own gas control, and none for water.
  */
 
 #define BOOST_TEST_MODULE InjectionRateScaling
@@ -44,17 +47,21 @@
 #include <opm/input/eclipse/Schedule/Group/Group.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/simulators/flow/FlowProblemBlackoil.hpp>
+#include <opm/simulators/utils/DeferredLogger.hpp>
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
+#include <opm/simulators/wells/BlackoilWellModelConstraints.hpp>
 #include <opm/simulators/wells/GroupState.hpp>
 #include <opm/simulators/wells/WellState.hpp>
 
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Opm::Properties::TTag {
@@ -75,6 +82,7 @@ struct RateScalingFixture : ToleranceAndUnitFixture
     using TypeTag = Opm::Properties::TTag::TestInjectionRateScalingTypeTag;
     using WellModel = Opm::BlackoilWellModel<TypeTag>;
     using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    using Scalar = Opm::GetPropType<TypeTag, Opm::Properties::Scalar>;
     using IndexTraits = typename FluidSystem::IndexTraitsType;
 
     //! Rates in SM3/day (surface) and RM3/day (reservoir), positive for
@@ -101,11 +109,11 @@ struct RateScalingFixture : ToleranceAndUnitFixture
         oil_pos_ = pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx);
         gas_pos_ = pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
 
-        setInjector_("WINJ", water_pos_);
-        setInjector_("SWINJ", water_pos_);
-        setInjector_("GINJ", gas_pos_);
-        setInjector_("SGINJ", gas_pos_);
-        setProducer_("PROD");
+        setInjector("WINJ", water_pos_);
+        setInjector("SWINJ", water_pos_);
+        setInjector("GINJ", gas_pos_);
+        setInjector("SGINJ", gas_pos_);
+        setProducer("PROD");
 
         auto& gs = wellModel().groupState();
         for (const auto phase : {Opm::Phase::WATER, Opm::Phase::OIL, Opm::Phase::GAS}) {
@@ -122,9 +130,9 @@ struct RateScalingFixture : ToleranceAndUnitFixture
 
     WellModel& wellModel() { return simulator_->problem().wellModel(); }
 
-    const Opm::Group& plat() const
+    const Opm::Group& group(const std::string& name) const
     {
-        return simulator_->vanguard().schedule().getGroup("PLAT", report_step_idx_);
+        return simulator_->vanguard().schedule().getGroup(name, report_step_idx_);
     }
 
     //! Scales the wells below PLAT, as after a switch of PLAT's control.
@@ -133,7 +141,29 @@ struct RateScalingFixture : ToleranceAndUnitFixture
                    const std::optional<Opm::Phase> phase = std::nullopt)
     {
         wellModel().groupStateHelper().updateWellRatesFromGroupTargetScale(
-            factor, plat(), is_injector, wellModel().wellState(), phase);
+            factor, group("PLAT"), is_injector, wellModel().wellState(), phase);
+    }
+
+    //! Runs the control update of one group, as in a well iteration: checks
+    //! its limits, switches its control, and scales its wells. Returns true
+    //! if a control was switched.
+    bool updateGroupControl(const std::string& name)
+    {
+        const Opm::BlackoilWellModelConstraints<Scalar, IndexTraits> constraints(wellModel());
+        std::map<std::string, std::array<std::vector<Opm::Group::InjectionCMode>, 3>> switched_inj;
+        std::map<std::string, std::vector<Opm::Group::ProductionCMode>> switched_prod;
+        std::map<std::string, std::pair<std::string, std::string>> closed_offending_wells;
+        Opm::DeferredLogger deferred_logger;
+        return constraints.updateGroupIndividualControl(group(name),
+                                                        report_step_idx_,
+                                                        /*max_number_of_group_switch=*/3,
+                                                        /*update_group_switching_log=*/true,
+                                                        switched_inj,
+                                                        switched_prod,
+                                                        closed_offending_wells,
+                                                        wellModel().groupState(),
+                                                        wellModel().wellState(),
+                                                        deferred_logger);
     }
 
     //! The surface and reservoir rate of a well in its own phase, after scaling,
@@ -151,6 +181,28 @@ struct RateScalingFixture : ToleranceAndUnitFixture
     {
         checkClose(actual.surface, surface);
         checkClose(actual.reservoir, reservoir);
+    }
+
+    // Without rates given, the setters below set arbitrary rates: the tests
+    // check ratios. The surface and the reservoir rate differ, so that a
+    // mix-up of the two shows as a wrong ratio.
+
+    //! Puts an injector under group control, with the given rates in its
+    //! phase, and zero in the others.
+    void setInjector(const std::string& name,
+                     const int pos,
+                     const Rates& rates = {.surface = 1000.0, .reservoir = 1100.0})
+    {
+        setRates_(name, pos, rates);
+        wellModel().wellState().well(name).injection_cmode = Opm::Well::InjectorCMode::GRUP;
+    }
+
+    //! Puts a producer under group control, with the given oil rates.
+    void setProducer(const std::string& name,
+                     const Rates& rates = {.surface = -500.0, .reservoir = -600.0})
+    {
+        setRates_(name, oil_pos_, rates);
+        wellModel().wellState().well(name).production_cmode = Opm::Well::ProducerCMode::GRUP;
     }
 
     int water_pos_{0};
@@ -174,20 +226,6 @@ private:
         initial_[name] = rates;
     }
 
-    // The rates set by setInjector_() and setProducer_() are arbitrary: the
-    // tests check ratios. The surface and the reservoir rate differ, so that
-    // a mix-up of the two shows as a wrong ratio.
-    void setInjector_(const std::string& name, const int pos)
-    {
-        setRates_(name, pos, {.surface = 1000.0, .reservoir = 1100.0});
-        wellModel().wellState().well(name).injection_cmode = Opm::Well::InjectorCMode::GRUP;
-    }
-
-    void setProducer_(const std::string& name)
-    {
-        setRates_(name, oil_pos_, {.surface = -500.0, .reservoir = -600.0});
-        wellModel().wellState().well(name).production_cmode = Opm::Well::ProducerCMode::GRUP;
-    }
 };
 
 } // anonymous namespace
@@ -256,6 +294,67 @@ BOOST_AUTO_TEST_CASE(IndividuallyControlledInjectorIsNotScaled)
 
     checkRatio(ratio("WINJ"), 1.0, 1.0);
     checkRatio(ratio("SWINJ"), 0.5, 0.5);
+}
+
+//! \brief VGRP has a VREP limit of fraction 1.0 for water. The producer's
+//!        reservoir rate gives a voidage target of 1000 rm3/day; the group
+//!        injects 800 of water and 400 of gas. Water switches to VREP, and
+//!        only water is scaled, to the target minus the gas: 600, a factor
+//!        0.75.
+BOOST_AUTO_TEST_CASE(VrepSwitchScalesWaterToItsShareOfTheTarget)
+{
+    setProducer("VPROD", {.surface = -500.0, .reservoir = -1000.0});
+    setInjector("VWINJ", water_pos_, {.surface = 780.0, .reservoir = 800.0});
+    setInjector("VGINJ", gas_pos_, {.surface = 40000.0, .reservoir = 400.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("VGRP", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+    gs.injection_control("VGRP", Opm::Phase::GAS, Opm::Group::InjectionCMode::RATE);
+
+    BOOST_CHECK(updateGroupControl("VGRP"));
+
+    BOOST_CHECK(gs.injection_control("VGRP", Opm::Phase::WATER) == Opm::Group::InjectionCMode::VREP);
+    checkRatio(ratio("VWINJ"), 0.75, 0.75);
+    checkRatio(ratio("VGINJ"), 1.0, 1.0);
+    checkRatio(ratio("VPROD"), 1.0, 1.0);
+}
+
+//! \brief As above, but the gas injection alone, 1100 rm3/day, is more than
+//!        the voidage target of 1000. Nothing is left for water, so it is
+//!        scaled to zero, and gas is not touched.
+BOOST_AUTO_TEST_CASE(VrepSwitchScalesWaterToZeroWhenGasExceedsTheTarget)
+{
+    setProducer("VPROD", {.surface = -500.0, .reservoir = -1000.0});
+    setInjector("VWINJ", water_pos_, {.surface = 780.0, .reservoir = 800.0});
+    setInjector("VGINJ", gas_pos_, {.surface = 110000.0, .reservoir = 1100.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("VGRP", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+    gs.injection_control("VGRP", Opm::Phase::GAS, Opm::Group::InjectionCMode::RATE);
+
+    BOOST_CHECK(updateGroupControl("VGRP"));
+
+    BOOST_CHECK(gs.injection_control("VGRP", Opm::Phase::WATER) == Opm::Group::InjectionCMode::VREP);
+    checkRatio(ratio("VWINJ"), 0.0, 0.0);
+    checkRatio(ratio("VGINJ"), 1.0, 1.0);
+    checkRatio(ratio("VPROD"), 1.0, 1.0);
+}
+
+//! \brief RGRP has a RESV limit of 1500 rm3/day for water, which limits the
+//!        reservoir injection of all phases. The group injects 2000 of water
+//!        and 1000 of gas. Water switches to RESV, and only water is scaled,
+//!        to the limit minus the gas: 500, a factor 0.25.
+BOOST_AUTO_TEST_CASE(ResvSwitchScalesWaterToItsShareOfTheLimit)
+{
+    setInjector("RWINJ", water_pos_, {.surface = 1900.0, .reservoir = 2000.0});
+    setInjector("RGINJ", gas_pos_, {.surface = 100000.0, .reservoir = 1000.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("RGRP", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+    gs.injection_control("RGRP", Opm::Phase::GAS, Opm::Group::InjectionCMode::RATE);
+
+    BOOST_CHECK(updateGroupControl("RGRP"));
+
+    BOOST_CHECK(gs.injection_control("RGRP", Opm::Phase::WATER) == Opm::Group::InjectionCMode::RESV);
+    checkRatio(ratio("RWINJ"), 0.25, 0.25);
+    checkRatio(ratio("RGINJ"), 1.0, 1.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
