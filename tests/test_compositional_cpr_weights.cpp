@@ -29,6 +29,7 @@
 #include <opm/material/constraintsolvers/PTFlash.hpp>
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
+#include <opm/material/fluidmatrixinteractions/MaterialTraits.hpp>
 #include <opm/material/fluidsystems/GenericOilGasWaterFluidSystem.hpp>
 #include <opm/models/ptflash/flashintensivequantities.hh>
 #include <opm/models/ptflash/flashlocalresidual.hh>
@@ -65,7 +66,16 @@ struct TestExtensiveQuantities {};
 
 // Stub the surrounding cell/linearizer interfaces. Flash, storage derivatives,
 // and true-IMPES weight construction all use their production implementations.
+// A material law has the phase layout of its traits, here that of the
+// material law of the compositional simulator.
+using PhaseLayout = FluidSystem</*waterEnabled=*/true>;
 struct TestMaterialLaw
+    : public Opm::ThreePhaseMaterialTraits<double,
+                                           /*wettingPhaseIdx=*/PhaseLayout::waterPhaseIdx,
+                                           /*nonWettingPhaseIdx=*/PhaseLayout::oilPhaseIdx,
+                                           /*gasPhaseIdx=*/PhaseLayout::gasPhaseIdx,
+                                           /*enableHysteresis=*/false,
+                                           /*enableEndpointScaling=*/false>
 {
     struct Params {};
     template<class Values, class FluidState>
