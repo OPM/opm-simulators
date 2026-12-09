@@ -2014,7 +2014,11 @@ public:
             solution(timeIdx).resize(numDof);
         }
 
-        auxMod->applyInitial();
+        // Modules with degrees of freedom are initialised from applyInitialSolution(),
+        // which would otherwise zero what is set here.
+        if (auxMod->numDofs() == 0) {
+            auxMod->applyInitial();
+        }
     }
 
     /*!
