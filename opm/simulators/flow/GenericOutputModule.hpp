@@ -109,6 +109,9 @@ public:
     /// density averages.
     void prepareDensityAccumulation();
 
+    /// Whether block output requires the finalized regional phase densities.
+    bool blockDataNeedsAverageDensity() const;
+
     /// Run cross-rank parallel accumulation of per-region phase density
     /// running sums (average values).
     void accumulateDensityParallel();

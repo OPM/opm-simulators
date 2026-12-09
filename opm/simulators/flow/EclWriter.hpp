@@ -877,6 +877,8 @@ private:
                          isSubStep && !writeAllSolutions,
                          log, forceRestartFieldAllocation);
 
+        const bool deferBlockData = this->outputModule_->blockDataNeedsAverageDensity();
+
         OPM_BEGIN_PARALLEL_TRY_CATCH();
 
         {
@@ -903,7 +905,9 @@ private:
                             elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
 
                             this->outputModule_->processElement(elemCtx);
-                            this->outputModule_->processElementBlockData(elemCtx);
+                            if (!deferBlockData) {
+                                this->outputModule_->processElementBlockData(elemCtx);
+                            }
 
                             // Reuse the IQs already loaded into the element context. A
                             // separate parallel FIP traversal reloads the whole cache and,
@@ -932,7 +936,6 @@ private:
                                                    ThreadManager::maxThreads());
                 processChunks(chunks);
             }
-            this->outputModule_->clearExtractors();
         }
 
         OPM_END_PARALLEL_TRY_CATCH("EclWriter::prepareLocalCellData() failed: ",
@@ -940,6 +943,20 @@ private:
 
         // Propagate rank-local exceptions before entering output collectives.
         this->outputModule_->accumulateDensityParallel();
+
+        if (deferBlockData) {
+            // Datum-corrected block pressure needs density from every rank.
+            OPM_BEGIN_PARALLEL_TRY_CATCH();
+            ElementContext elemCtx(simulator_);
+            for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
+                elemCtx.updatePrimaryStencil(elem);
+                elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+                this->outputModule_->processElementBlockData(elemCtx);
+            }
+            OPM_END_PARALLEL_TRY_CATCH("EclWriter::prepareLocalCellData() block output failed: ",
+                                       this->simulator_.vanguard().grid().comm());
+        }
+        this->outputModule_->clearExtractors();
         this->outputModule_->validateLocalData();
     }
 

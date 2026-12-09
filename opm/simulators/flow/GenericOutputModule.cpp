@@ -212,6 +212,14 @@ outputTimeStamp(const std::string& lbl,
 }
 
 template<class FluidSystem>
+bool GenericOutputModule<FluidSystem>::
+blockDataNeedsAverageDensity() const
+{
+    return this->summaryConfig_.match("BPP[OGW]") ||
+           this->summaryConfig_.match("LBPP[OGW]");
+}
+
+template<class FluidSystem>
 void GenericOutputModule<FluidSystem>::
 prepareDensityAccumulation()
 {
