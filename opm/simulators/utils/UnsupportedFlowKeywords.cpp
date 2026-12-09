@@ -203,7 +203,6 @@ const KeywordValidation::UnsupportedKeywords& unsupportedKeywords()
         {"GASPERIO", {true, std::nullopt}},
         {"GASSATC", {true, std::nullopt}},
         {"GASYEAR", {true, std::nullopt}},
-        {"GASWAT", {false, std::nullopt}},
         {"GCALECON", {true, std::nullopt}},
         {"GCONCAL", {true, std::nullopt}},
         {"GCONENG", {true, std::nullopt}},

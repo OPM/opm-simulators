@@ -237,6 +237,16 @@ private:
  *
  * Each equilibration region is integrated with one equation of state, so its
  * cells must belong to a single reservoir EOS region.
+ *
+ * With the GASWAT option, the liquid phase of the equation of state is the
+ * aqueous phase, and there is no water phase of its own. The gas-water contact
+ * of EQUIL item 3 then takes the place of the gas-oil contact, whose items 5
+ * and 6 are ignored, and, as for the gas-oil contact, a capillary pressure at
+ * the contact (item 4) is not supported. A region with an aqueous zone, of
+ * type 3 or with a COMPVD table naming both phases, gives the gas above the
+ * contact the connate saturation of the aqueous phase: the cell's total
+ * composition mixes the gas with the aqueous composition at the contact, and
+ * the initial flash splits it.
  */
 template <class FluidSystem>
 class InitialStateComputer
@@ -364,7 +374,9 @@ public:
             // The type 3 gas is saturated at the contact, so the lower pressure
             // above it splits that gas slightly. Below the water-oil contact
             // the pore space holds water.
-            if ((reg.initType == 1) && !(waterActive && (cellCenterDepth[cell] > reg.zwoc))) {
+            // With GASWAT, the connate brine above the contact splits off by design.
+            if ((reg.initType == 1) && !(waterActive && (cellCenterDepth[cell] > reg.zwoc))
+                && !holdsConnateBrine(reg, cellCenterDepth[cell], cell)) {
                 twoPhaseCheckRegions_[cell] = eqlnum[cell];
             }
         }
@@ -496,6 +508,12 @@ private:
         /// the row labels bound the gas zone, so a cell at this depth stays in
         /// it even when the contact lies on it.
         Scalar lastVaporDepth{};
+        /// Depth of the first liquid row of such a table.
+        Scalar firstLiquidDepth{};
+        /// With GASWAT, the aqueous composition at the gas-water contact of a
+        /// region with an aqueous zone, which gives the connate brine above the
+        /// contact.
+        std::optional<CompVec> contactAqueous{};
         /// Gas-zone composition of a type 3 region whose COMPVD names both phases.
         std::vector<TabulatedFunction> vaporVdTable;
         /// Equilibrium vapour at the contact for type 3 without gas-zone rows.
@@ -518,6 +536,57 @@ private:
         /// The water column of each PVT region in pvtRegions.
         std::map<unsigned, WaterPressFunc> waterPressure;
     };
+
+    /// The contact between the gas and the liquid zone, as messages name it.
+    /// With GASWAT the liquid is aqueous, and EQUIL item 3 gives the contact.
+    static std::string contactName()
+    {
+        return FluidSystem::isGasWat() ? "gas-water contact" : "gas-oil contact";
+    }
+
+    /// Whether a cell holds connate brine next to its gas: with GASWAT, above
+    /// the contact of a region with an aqueous zone, and with a positive
+    /// connate water saturation.
+    bool holdsConnateBrine(const Region& reg, const Scalar depth, const std::size_t cell) const
+    {
+        return FluidSystem::isGasWat() && reg.contactAqueous.has_value()
+            && isInGasZone(reg, depth) && (waterLimit(connateWater_, cell, Scalar{0}) > 0);
+    }
+
+    /// The total composition of gas \p gas with the aqueous phase \p aqueous at
+    /// saturation \p aqueousSaturation, at pressure \p pressure and temperature
+    /// \p temperature: the phases' compositions weighted by their moles in the
+    /// pore volume.
+    static CompVec withConnateBrine(const Region& reg,
+                                    const CompVec& gas,
+                                    const CompVec& aqueous,
+                                    const Scalar aqueousSaturation,
+                                    const Scalar pressure,
+                                    const Scalar temperature)
+    {
+        CompositionalFluidState<Scalar, FluidSystem> fs;
+        fs.setTemperature(temperature);
+        fs.setPressure(FluidSystem::oilPhaseIdx, pressure);
+        fs.setPressure(FluidSystem::gasPhaseIdx, pressure);
+        for (int c = 0; c < numComponents; ++c) {
+            fs.setMoleFraction(FluidSystem::oilPhaseIdx, c, aqueous[c]);
+            fs.setMoleFraction(FluidSystem::gasPhaseIdx, c, gas[c]);
+        }
+        typename FluidSystem::template ParameterCache<Scalar> paramCache(reg.eosRegion);
+        paramCache.updatePhase(fs, FluidSystem::oilPhaseIdx);
+        paramCache.updatePhase(fs, FluidSystem::gasPhaseIdx);
+        const auto molarDensity = [&fs, &paramCache](const unsigned phaseIdx) {
+            return FluidSystem::density(fs, paramCache, phaseIdx) / fs.averageMolarMass(phaseIdx);
+        };
+        const Scalar aqueousMoles = aqueousSaturation * molarDensity(FluidSystem::oilPhaseIdx);
+        const Scalar gasMoles = (1 - aqueousSaturation) * molarDensity(FluidSystem::gasPhaseIdx);
+
+        CompVec z{};
+        for (int c = 0; c < numComponents; ++c) {
+            z[c] = (aqueousMoles * aqueous[c] + gasMoles * gas[c]) / (aqueousMoles + gasMoles);
+        }
+        return z;
+    }
 
     /// Each pressure column must reach the water-oil contact before another
     /// column can be anchored there. Keep the cell span separate for diagnostics.
@@ -689,19 +758,20 @@ private:
             OPM_THROW(std::runtime_error,
                       fmt::format("The COMPVD table of region {} puts its vapour rows down to "
                                   "{} m and its liquid rows from {} m, which do not meet at "
-                                  "the gas-oil contact at {} m. EQUIL item 10 = {} takes the "
+                                  "the {} at {} m. EQUIL item 10 = {} takes the "
                                   "contact as the reference depth, so the rows must agree "
                                   "with it.",
-                                  regionIdx + 1, lastVapor, firstLiquid, reg.zgoc,
-                                  reg.initType));
+                                  regionIdx + 1, lastVapor, firstLiquid, contactName(),
+                                  reg.zgoc, reg.initType));
         }
 
-        OpmLog::warning(fmt::format("Equilibration region {}: the gas-oil contact at {} m lies "
+        OpmLog::warning(fmt::format("Equilibration region {}: the {} at {} m lies "
                                     "outside the COMPVD phase change between the last vapour "
                                     "row at {} m and the first liquid row at {} m. With EQUIL "
                                     "item 10 = 1 the rows give the composition versus depth, "
                                     "so the gas zone ends at {} m instead.",
-                                    regionIdx + 1, reg.zgoc, lastVapor, firstLiquid, boundary));
+                                    regionIdx + 1, contactName(), reg.zgoc, lastVapor,
+                                    firstLiquid, boundary));
         return boundary;
     }
 
@@ -848,14 +918,20 @@ private:
                                   reg.initType, regionIdx + 1));
         }
 
-        if (record.gasOilContactCapillaryPressure() != 0.0) {
+        // The flash has one pressure for the phases of the equation of state,
+        // so there is no capillary pressure between them. With GASWAT, those
+        // phases meet at the gas-water contact of EQUIL items 3 and 4.
+        const bool gasWat = FluidSystem::isGasWat();
+        const auto [pcItem, pcContact] = gasWat
+            ? std::pair{4, record.waterOilContactCapillaryPressure()}
+            : std::pair{6, record.gasOilContactCapillaryPressure()};
+        if (pcContact != 0.0) {
             OPM_THROW(std::runtime_error,
-                      fmt::format("Compositional equilibration only supports zero gas-oil "
-                                  "contact capillary pressure (EQUIL item 6); region {} "
+                      fmt::format("Compositional equilibration only supports zero {} "
+                                  "capillary pressure (EQUIL item {}); region {} "
                                   "specifies {} bar.",
-                                  regionIdx + 1,
-                                  unit::convert::to(record.gasOilContactCapillaryPressure(),
-                                                    unit::barsa)));
+                                  contactName(), pcItem, regionIdx + 1,
+                                  unit::convert::to(pcContact, unit::barsa)));
         }
 
         if (const auto accuracy = record.initializationTargetAccuracy(); accuracy != 0) {
@@ -865,9 +941,14 @@ private:
                                   regionIdx + 1, accuracy));
         }
 
-        reg.zgoc = record.gasOilContactDepth();
+        reg.zgoc = gasWat ? record.waterOilContactDepth() : record.gasOilContactDepth();
         reg.datum = record.datumDepth();
         reg.statedGoc = reg.zgoc;
+        if (gasWat && (record.gasOilContactDepth() != 0.0)) {
+            OpmLog::info(fmt::format("Equilibration region {}: the gas-oil contact (EQUIL item "
+                                     "5) is ignored with GASWAT, where item 3 gives the "
+                                     "gas-water contact.", regionIdx + 1));
+        }
 
         // With one composition keyword, a missing regional record inherits the
         // nearest preceding record. If both keywords are present, each region
@@ -933,8 +1014,8 @@ private:
                     OPM_THROW(std::runtime_error,
                               fmt::format("Region {} states a vapour composition in COMPVD "
                                           "while EQUIL item 10 is 3, which takes the liquid "
-                                          "composition at the gas-oil contact.",
-                                          regionIdx + 1));
+                                          "composition at the {}.",
+                                          regionIdx + 1, contactName()));
                 }
                 setupComposition(reg.compositionVdTable, compvd,
                                  allRows(compvd.getDepthColumn().size()));
@@ -950,6 +1031,7 @@ private:
                 reg.zgoc = zoneBoundary(compvd, vaporRows, liquidRows, reg, regionIdx);
                 reg.twoZone = true;
                 reg.lastVaporDepth = compvd.getDepthColumn()[vaporRows.back()];
+                reg.firstLiquidDepth = compvd.getDepthColumn()[liquidRows.front()];
                 if (reg.initType == 1) {
                     setupComposition(reg.compositionVdTable, compvd,
                                      allRows(compvd.getDepthColumn().size()));
@@ -959,6 +1041,14 @@ private:
                     setupComposition(reg.compositionVdTable, compvd, liquidRows);
                 }
             }
+        }
+
+        // With GASWAT, the liquid at the contact of a region with an aqueous zone
+        // is the connate brine of the gas above it: for type 3 the liquid
+        // composition at the contact, and for type 1 that of the first liquid row.
+        if (gasWat && ((reg.initType == 3) || reg.twoZone)) {
+            reg.contactAqueous = composition(reg, (reg.initType == 3) ? reg.zgoc
+                                                                      : reg.firstLiquidDepth);
         }
 
         if (tables.hasTables("RTEMPVD")) {
@@ -1246,11 +1336,12 @@ private:
         if ((reg.zgoc > span[0]) && (reg.zgoc < hydrocarbonBottom) &&
             !compositionVariesBetween(reg, span[0], reg.zgoc) &&
             !compositionVariesBetween(reg, reg.zgoc, hydrocarbonBottom)) {
-            OpmLog::warning(fmt::format("Equilibration region {}: the gas-oil contact "
+            OpmLog::warning(fmt::format("Equilibration region {}: the {} "
                                         "at {} m lies inside a type-1 region, but the "
                                         "composition does not vary across the contact. "
                                         "Compositional variation is required for proper "
-                                        "phase labeling.", regionIdx + 1, reg.zgoc));
+                                        "phase labeling.", regionIdx + 1, contactName(),
+                                        reg.zgoc));
         }
 
         const ODE ode([&reg](const Scalar depth) { return composition(reg, depth); },
@@ -1339,10 +1430,11 @@ private:
         const Scalar inputReferenceDepth = record.datumDepth();
         if (inputReferenceDepth != reg.zgoc) {
             OpmLog::warning(fmt::format("Equilibration region {}: the reference depth {} m "
-                                        "does not coincide with the gas-oil contact when "
+                                        "does not coincide with the {} when "
                                         "EQUIL item 10 is 3; resetting it to the contact "
                                         "depth {} m.",
-                                        regionIdx + 1, inputReferenceDepth, reg.zgoc));
+                                        regionIdx + 1, inputReferenceDepth, contactName(),
+                                        reg.zgoc));
         }
 
         const CompVec liquid = composition(reg, reg.zgoc);
@@ -1352,8 +1444,9 @@ private:
         if (!SaturationPressure<Scalar, FluidSystem>::bubblePressure(liquid, temp, reg.eosRegion,
                                                                      psat, vapor)) {
             OPM_THROW(std::runtime_error,
-                      fmt::format("The saturation pressure calculation at the gas-oil "
-                                  "contact of region {} did not converge.", regionIdx + 1));
+                      fmt::format("The saturation pressure calculation at the {} "
+                                  "of region {} did not converge.", contactName(),
+                                  regionIdx + 1));
         }
         reg.vaporComposition = vapor;
 
@@ -1370,18 +1463,19 @@ private:
 
         OpmLog::info(fmt::format("Equilibration region {}: two phases, liquid composition "
                                  "specified (EQUIL item 10 is 3). The saturation pressure "
-                                 "at the gas-oil contact ({} m) is {:.6g} bar.",
-                                 regionIdx + 1, reg.zgoc,
+                                 "at the {} ({} m) is {:.6g} bar.",
+                                 regionIdx + 1, contactName(), reg.zgoc,
                                  unit::convert::to(psat, unit::barsa)));
 
         if (resetToPsat) {
             OpmLog::warning(fmt::format("Equilibration region {}: the datum pressure {:.6g} bar "
                                         "differs from the saturation pressure {:.6g} bar at the "
-                                        "gas-oil contact by one atmosphere or more; the "
+                                        "{} by one atmosphere or more; the "
                                         "saturation pressure is used instead.",
                                         regionIdx + 1,
                                         unit::convert::to(inputPressure, unit::barsa),
-                                        unit::convert::to(psat, unit::barsa)));
+                                        unit::convert::to(psat, unit::barsa),
+                                        contactName()));
         }
 
         const ODE oilOde([&reg](const Scalar depth) { return composition(reg, depth); },
@@ -1472,8 +1566,18 @@ private:
         fs.setSaturation(inGasZone ? FluidSystem::gasPhaseIdx : reg.nominalPhaseIdx,
                          Scalar{1} - sWat);
 
+        // With GASWAT, the gas above the contact holds the connate brine.
+        CompVec cellComposition = z;
+        if (holdsConnateBrine(reg, depth, cell)) {
+            const Scalar sAqueous = waterLimit(connateWater_, cell, Scalar{0});
+            cellComposition = withConnateBrine(reg, z, *reg.contactAqueous, sAqueous,
+                                               hydrocarbonPressure, fs.temperature(0));
+            fs.setSaturation(FluidSystem::oilPhaseIdx, sAqueous);
+            fs.setSaturation(FluidSystem::gasPhaseIdx, Scalar{1} - sAqueous);
+        }
+
         for (int c = 0; c < numComponents; ++c) {
-            fs.setMoleFraction(c, z[c]);
+            fs.setMoleFraction(c, cellComposition[c]);
         }
         return press;
     }
@@ -1602,6 +1706,11 @@ private:
                                                     : reg.nominalPhaseIdx;
             (hydrocarbonPhase == FluidSystem::gasPhaseIdx ? row.sgas : row.soil)
                 = Scalar{1} - row.swat;
+            // With GASWAT, the gas above the contact holds the connate brine.
+            if (FluidSystem::isGasWat() && reg.contactAqueous.has_value() && inGasZone) {
+                row.soil = where.swl;
+                row.sgas = Scalar{1} - where.swl;
+            }
 
             if (reg.statedSaturationPressure.has_value()) {
                 row.statedPsat = Details::evalDepthTable(*reg.statedSaturationPressure, depth);
@@ -1630,6 +1739,24 @@ private:
             }
             if ((row.soil + row.sgas == 0) && !totalWithoutHydrocarbon) {
                 row.total = CompVec{};
+            }
+
+            // With GASWAT, a cell above the contact holds the contact brine as
+            // connate brine, as in assignCell().
+            if (FluidSystem::isGasWat() && reg.contactAqueous.has_value() && inGasZone
+                && (where.swl > 0)) {
+                row.oil = *reg.contactAqueous;
+                row.total = withConnateBrine(reg, row.gas, *reg.contactAqueous, where.swl,
+                                             cellPressure,
+                                             Details::evalDepthTable(reg.tempVdTable, depth));
+            }
+
+            // With GASWAT, the liquid of the equation of state is the aqueous
+            // phase, which the report shows as water.
+            if (FluidSystem::isGasWat()) {
+                row.pwat = std::exchange(row.poil, Scalar{0});
+                row.denw = std::exchange(row.deno, Scalar{0});
+                row.swat = std::exchange(row.soil, Scalar{0});
             }
         }
         return rows;

@@ -203,7 +203,15 @@ public:
             }
         }
         if(phases.active(Phase::WATER)){
-            if(waterEnabled == false){
+            // With GASWAT, water is a component of the equation of state, and
+            // the aqueous phase is the liquid phase of the simulator.
+            if (runspec.gasWat()) {
+                if (oilEnabled == false) {
+                    throw std::runtime_error("Input specifies GASWAT while simulator has no "
+                                             "liquid phase for the aqueous phase");
+                }
+            }
+            else if(waterEnabled == false){
                 throw std::runtime_error("Input specifies water while simulator has it disabled");
             }
         }

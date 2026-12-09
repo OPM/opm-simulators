@@ -679,6 +679,18 @@ macro(opm-simulators_tests_hook)
           -i ${PROJECT_SOURCE_DIR}/tests
           -r ${PROJECT_BINARY_DIR}/tests/results/flow_comp+comp_explicit_saturation_inputs
     )
+
+    # A gas-brine deck with the GASWAT option runs on the simulator without a
+    # water phase, and aquifers and hysteresis are rejected.
+    add_test(
+      NAME
+        runSimulator/comp_gaswat_setup
+      COMMAND
+        ${PROJECT_SOURCE_DIR}/tests/run-comp-gaswat-setup-test.sh
+          -e $<TARGET_FILE:flow_comp>
+          -i ${PROJECT_SOURCE_DIR}/tests
+          -r ${PROJECT_BINARY_DIR}/tests/results/flow_comp+comp_gaswat_setup
+    )
   endif()
 
   if(BUILD_FLOW)

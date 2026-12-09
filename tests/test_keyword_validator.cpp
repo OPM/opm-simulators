@@ -884,6 +884,32 @@ PROPS
     }
 }
 
+BOOST_AUTO_TEST_CASE(gaswat_is_supported_in_compositional_and_storage_runs)
+{
+    const auto validateGasWat = [](const std::string& runspec) {
+        const auto deck = Parser {}.parseString("RUNSPEC\nGASWAT\n" + runspec);
+        std::vector<ValidationError> errors;
+        specialValidation().at("GASWAT")(deck, deck["GASWAT"].back(), errors);
+        return errors;
+    };
+
+    // Compositional runs and the CO2 and H2 storage options support GASWAT.
+    for (const auto* runspec : {"COMPS\n3 /\n", "CO2STORE\n", "CO2STOR\n", "H2STORE\n"}) {
+        BOOST_TEST_CONTEXT(runspec)
+        {
+            BOOST_CHECK(validateGasWat(runspec).empty());
+        }
+    }
+
+    // A black-oil run without them is warned about.
+    const auto errors = validateGasWat("");
+    BOOST_REQUIRE_EQUAL(errors.size(), 1);
+    BOOST_CHECK(!errors[0].critical);
+    BOOST_REQUIRE(errors[0].user_message.has_value());
+    BOOST_CHECK(errors[0].user_message->find("only supported in compositional runs")
+                != std::string::npos);
+}
+
 BOOST_AUTO_TEST_CASE(only_the_neutral_factli_multiplier_is_accepted)
 {
     const auto validateFactli = [](const Deck& deck) {
