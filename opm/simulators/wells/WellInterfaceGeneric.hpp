@@ -253,6 +253,10 @@ public:
         inj_fc_multiplier_ = inj_fc_multiplier;
     }
 
+    //! \brief Filter-cake (WINJDAM) multipliers per local perforation; empty without filtration.
+    const std::vector<Scalar>& filterCakeMultipliers() const
+    { return inj_fc_multiplier_; }
+
     void resetWellOperability();
 
     virtual std::vector<Scalar> getPrimaryVars() const
