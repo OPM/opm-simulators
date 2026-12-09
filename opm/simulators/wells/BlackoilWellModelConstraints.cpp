@@ -228,9 +228,9 @@ checkVrepConstraint(const Opm::Group& group,
             Scalar phase_rate = groupStateHelper.sumWellResRates(group, phasePos, /*is_injector=*/true);
             // sum over all nodes
             phase_rate = wellModel.comm().sum(phase_rate);
+            const Scalar voidage_target = controls.target_void_fraction * voidage_rate;
             const Scalar phase_target =
-                std::max<Scalar>(0,
-                         controls.target_void_fraction * voidage_rate - (total_rate - phase_rate));
+                std::max(Scalar{0}, voidage_target - (total_rate - phase_rate));
             const Scalar scale = phase_rate > 1e-12
                 ? phase_target / phase_rate
                 : 1.0;
