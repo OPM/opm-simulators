@@ -50,9 +50,22 @@ allocate(const unsigned bufferSize,
         }
     }
 
+    // The composition of the liquid phase, which with GASWAT is the aqueous
+    // phase that AMF also names.
+    writeXmf_ = false;
+    writeAmf_ = false;
     if (auto& xmf = rstKeywords["XMF"]; xmf > 0 && FluidSystem::phaseIsActive(oilPhaseIdx)) {
-        this->allocated_ = true;
+        writeXmf_ = true;
         xmf = 0;
+    }
+    if (FluidSystem::isGasWat()) {
+        if (auto& amf = rstKeywords["AMF"]; amf > 0) {
+            writeAmf_ = true;
+            amf = 0;
+        }
+    }
+    if (writeXmf_ || writeAmf_) {
+        this->allocated_ = true;
         for (int i = 0; i < numComponents; ++i) {
             phaseMoleFractions_[oilPhaseIdx][i].resize(bufferSize, 0.0);
         }
@@ -66,7 +79,9 @@ allocate(const unsigned bufferSize,
         }
     }
 
-    if (auto& poil = rstKeywords["POIL"]; poil > 0 && FluidSystem::phaseIsActive(oilPhaseIdx)) {
+    if (auto& poil = rstKeywords[std::string{liquidPressureName_()}];
+        poil > 0 && FluidSystem::phaseIsActive(oilPhaseIdx))
+    {
         this->allocated_ = true;
         poil = 0;
         oilPressure_.resize(bufferSize, 0.0);
@@ -177,7 +192,7 @@ assignVaporFraction(const unsigned globalDofIdx,
 template<class FluidSystem>
 void CompositionalContainer<FluidSystem>::
 outputRestart(data::Solution& sol,
-              ScalarBuffer& oil_saturation)
+              ScalarBuffer& liquid_saturation)
 {
     using DataEntry =
         std::tuple<std::string, UnitSystem::measure, std::vector<Scalar>&>;
@@ -205,12 +220,17 @@ outputRestart(data::Solution& sol,
         }
     }
 
-    // XMF
+    // XMF, and AMF with GASWAT, both from the liquid phase
     if (!phaseMoleFractions_[oilPhaseIdx][0].empty()) {
         for (int i = 0; i < numComponents; ++i) {
-            const auto name = fmt::format("XMF{}", i + 1);  // Generate XMF1, XMF2, ...
-            entries.emplace_back(name, UnitSystem::measure::identity,
-                                 phaseMoleFractions_[oilPhaseIdx][i]);
+            auto& fractions = phaseMoleFractions_[oilPhaseIdx][i];
+            if (writeXmf_ && writeAmf_) {
+                sol.insert(fmt::format("AMF{}", i + 1), UnitSystem::measure::identity,
+                           ScalarBuffer(fractions), data::TargetType::RESTART_SOLUTION);
+            }
+            // Generate XMF1, XMF2, ..., or AMF1, AMF2, ...
+            const auto name = fmt::format("{}{}", writeXmf_ ? "XMF" : "AMF", i + 1);
+            entries.emplace_back(name, UnitSystem::measure::identity, fractions);
         }
     }
 
@@ -223,11 +243,13 @@ outputRestart(data::Solution& sol,
         }
     }
 
-    if (!oil_saturation.empty()) {
-        entries.emplace_back("SOIL", UnitSystem::measure::identity, oil_saturation);
+    // With GASWAT, the liquid phase is the aqueous phase.
+    if (!liquid_saturation.empty()) {
+        entries.emplace_back(FluidSystem::isGasWat() ? "SWAT" : "SOIL",
+                             UnitSystem::measure::identity, liquid_saturation);
     }
 
-    entries.emplace_back("POIL", UnitSystem::measure::pressure, oilPressure_);
+    entries.emplace_back(liquidPressureName_(), UnitSystem::measure::pressure, oilPressure_);
     entries.emplace_back("PGAS", UnitSystem::measure::pressure, gasPressure_);
     entries.emplace_back("PSAT", UnitSystem::measure::pressure, saturationPressure_);
     entries.emplace_back("VMF", UnitSystem::measure::identity, vaporFraction_);

@@ -493,6 +493,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_compequil.cpp
   tests/test_compequil_gaswat.cpp
   tests/test_compequil_solvd.cpp
+  tests/test_comp_gaswat_output.cpp
   tests/test_compositional_cpr_weights.cpp
   tests/test_compositionalcontainer.cpp
   tests/test_compositional_source.cpp
