@@ -886,7 +886,10 @@ public:
 
             unsigned tableIdx = 0;
             if (!this->rockTableIdx_.empty()) {
-                tableIdx = this->rockTableIdx_[globalSpaceIdx];
+                // Auxiliary DOFs have no entry here; they take the first ROCK region.
+                if (globalSpaceIdx < this->rockTableIdx_.size()) {
+                    tableIdx = this->rockTableIdx_[globalSpaceIdx];
+                }
             }
             return this->rockParams_[tableIdx].referencePressure;
         }
@@ -905,7 +908,7 @@ public:
 
     const MaterialLawParams& materialLawParams(unsigned globalDofIdx) const
     {
-        return materialLawManager_->materialLawParams(globalDofIdx);
+        return materialLawManager_->materialLawParams(auxCellSaturationProxy_(globalDofIdx));
     }
 
     //! Grid cell whose saturation functions a DOF uses; identity for grid cells.
@@ -914,7 +917,7 @@ public:
 
     const MaterialLawParams& materialLawParams(unsigned globalDofIdx, FaceDir::DirEnum facedir) const
     {
-        return materialLawManager_->materialLawParams(globalDofIdx, facedir);
+        return materialLawManager_->materialLawParams(auxCellSaturationProxy_(globalDofIdx), facedir);
     }
 
     /*!
@@ -1067,13 +1070,13 @@ public:
     solidEnergyLawParams(unsigned globalSpaceIdx,
                          unsigned /*timeIdx*/) const
     {
-        return this->thermalLawManager_->solidEnergyLawParams(globalSpaceIdx);
+        return this->thermalLawManager_->solidEnergyLawParams(auxCellSaturationProxy_(globalSpaceIdx));
     }
     const ThermalConductionLawParams &
     thermalConductionLawParams(unsigned globalSpaceIdx,
                                unsigned /*timeIdx*/)const
     {
-        return this->thermalLawManager_->thermalConductionLawParams(globalSpaceIdx);
+        return this->thermalLawManager_->thermalConductionLawParams(auxCellSaturationProxy_(globalSpaceIdx));
     }
 
     /*!
@@ -1260,7 +1263,10 @@ public:
 
         unsigned tableIdx = 0;
         if (!this->rockTableIdx_.empty())
-            tableIdx = this->rockTableIdx_[elementIdx];
+            // Auxiliary DOFs have no entry here; they take the first ROCK region.
+            if (elementIdx < this->rockTableIdx_.size()) {
+                tableIdx = this->rockTableIdx_[elementIdx];
+            }
 
         const auto& fs = intQuants.fluidState();
         const auto& rock_config = this->simulator().vanguard().eclState().getSimulationConfig().rock_config();
@@ -2441,7 +2447,10 @@ protected:
 
         unsigned tableIdx = 0;
         if (!this->rockTableIdx_.empty())
-            tableIdx = this->rockTableIdx_[elementIdx];
+            // Auxiliary DOFs have no entry here; they take the first ROCK region.
+            if (elementIdx < this->rockTableIdx_.size()) {
+                tableIdx = this->rockTableIdx_[elementIdx];
+            }
 
         const auto& fs = intQuants.fluidState();
         const auto& rock_config = this->simulator().vanguard().eclState().getSimulationConfig().rock_config();
