@@ -136,6 +136,14 @@ public:
         const auto& config = this->eclState().getSimulationConfig();
         const auto& phases = runspec.phases();
 
+        // ENTHALPY (the pressure-enthalpy formulation) is not implemented by this simulator. The keyword makes
+        // isThermal() true, so this has to come before the check of the energy module below, which would
+        // advise a deck with ENTHALPY to try xxx_energy.
+        if (config.enthalpyIsPrimaryVariable()) {
+            throw std::runtime_error("The ENTHALPY keyword (the pressure-enthalpy formulation) is not implemented "
+                                     "by this simulator");
+        }
+
         // check for correct module setup
         if (config.isThermal()) {
             if (getPropValue<TypeTag, Properties::EnergyModuleType>() != EnergyModules::FullyImplicitThermal) {
