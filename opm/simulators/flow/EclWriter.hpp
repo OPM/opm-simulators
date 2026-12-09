@@ -880,6 +880,8 @@ private:
                          isSubStep && !writeAllSolutions,
                          log, forceRestartFieldAllocation);
 
+        const bool deferBlockData = this->outputModule_->blockDataNeedsAverageDensity();
+
         OPM_BEGIN_PARALLEL_TRY_CATCH();
 
         {
@@ -892,7 +894,7 @@ private:
                                      this->outputModule_->hasBlockExtractors();
                                      this->outputModule_->hasLgrBlockExtractors();
                                      this->outputModule_->canUseCompactFipOutput(); }) {
-                if (isSubStep && !Parameters::Get<Parameters::EnableWriteAllSolutions>()
+                if (!deferBlockData && isSubStep && !writeAllSolutions
                     && !this->outputModule_->needInterfaceFluxes(isSubStep)
                     && this->outputModule_->canUseCompactFipOutput()
                     && !this->outputModule_->hasLgrBlockExtractors()) {
@@ -977,7 +979,9 @@ private:
                                 elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
 
                                 this->outputModule_->processElement(elemCtx);
-                                this->outputModule_->processElementBlockData(elemCtx);
+                                if (!deferBlockData) {
+                                    this->outputModule_->processElementBlockData(elemCtx);
+                                }
 
                                 // Reuse the IQs already loaded into the element context. A
                                 // separate parallel FIP traversal reloads the whole cache and,
@@ -1015,7 +1019,6 @@ private:
                     processCells();
                 }
             }
-            this->outputModule_->clearExtractors();
         }
 
         OPM_END_PARALLEL_TRY_CATCH("EclWriter::prepareLocalCellData() failed: ",
@@ -1023,6 +1026,27 @@ private:
 
         // Propagate rank-local exceptions before entering output collectives.
         this->outputModule_->accumulateDensityParallel();
+
+        if (deferBlockData) {
+            // Datum-corrected block pressure needs density from every rank.
+            OPM_BEGIN_PARALLEL_TRY_CATCH();
+            const auto processBlockData = [&] {
+                ElementContext elemCtx(simulator_);
+                for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
+                    elemCtx.updatePrimaryStencil(elem);
+                    elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+                    this->outputModule_->processElementBlockData(elemCtx);
+                }
+            };
+            if constexpr (requires { simulator_.model().withHostStateForOutput(0u, processBlockData); }) {
+                simulator_.model().withHostStateForOutput(0u, processBlockData);
+            } else {
+                processBlockData();
+            }
+            OPM_END_PARALLEL_TRY_CATCH("EclWriter::prepareLocalCellData() block output failed: ",
+                                       this->simulator_.vanguard().grid().comm());
+        }
+        this->outputModule_->clearExtractors();
         this->outputModule_->validateLocalData();
     }
 
