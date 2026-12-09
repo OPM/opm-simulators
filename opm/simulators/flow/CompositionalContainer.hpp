@@ -31,6 +31,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Opm {
@@ -86,6 +87,8 @@ public:
     /// \p liquidFraction is the flash liquid fraction L: exactly one denotes
     /// liquid only, exactly zero vapour only, and other values denote two phases.
     /// Use L because computed phase saturations can contain round-off residuals.
+    /// With GASWAT, \p oilPressure also selects the lower or upper dew point of
+    /// a gas (SaturationPressure::dewPressure()).
     /// Plain-value arguments allow testing phase selection without a simulator.
     [[nodiscard]] static std::optional<Scalar>
     cellSaturationPressure(const Scalar liquidFraction,
@@ -98,7 +101,7 @@ public:
                              const Scalar vmf);
 
     void outputRestart(data::Solution& sol,
-                       ScalarBuffer& oil_saturation);
+                       ScalarBuffer& liquid_saturation);
 
     bool moleFractionsAllocated() const
     { return !moleFractions_[0].empty(); }
@@ -127,12 +130,19 @@ public:
     { return allocated_; }
 
 private:
+    /// The restart name of the liquid pressure, PWAT with GASWAT.
+    static std::string_view liquidPressureName_()
+    { return FluidSystem::isGasWat() ? "PWAT" : "POIL"; }
+
     bool allocated_ = false;
     // total mole fractions for each component
     std::array<ScalarBuffer, numComponents> moleFractions_;
     // mole fractions for each component in each phase
     std::array<std::array<ScalarBuffer, numComponents>, numPhases> phaseMoleFractions_;
-    // phase pressures (POIL, PGAS)
+    // whether the liquid composition is written as XMF, and with GASWAT as AMF
+    bool writeXmf_ = false;
+    bool writeAmf_ = false;
+    // phase pressures (POIL or PWAT, PGAS)
     ScalarBuffer oilPressure_;
     ScalarBuffer gasPressure_;
     // saturation pressure (PSAT)
