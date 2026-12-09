@@ -292,8 +292,9 @@ isRelClose(const DenseAd::Evaluation<Scalar, numDerivs, staticSize>& a,
  * \brief Checks that each GPU result is close to its CPU result.
  *
  * The comparison is passed in as \p isClose(cpu, gpu), so that it can be built from
- * overloads in the test's own namespace. \p describePoint(i) returns something printable
- * that identifies point i in the error message.
+ * overloads in the test's own namespace. If the tolerance depends on the point, \p isClose
+ * can instead take the index of the point, as isClose(cpu, gpu, i). \p describePoint(i)
+ * returns something printable that identifies point i in the error message.
  */
 template <class Result, class IsClose, class DescribePoint>
 void
@@ -305,7 +306,13 @@ checkResults(const std::vector<Result>& cpu,
 {
     BOOST_REQUIRE_EQUAL(cpu.size(), gpu.size());
     for (std::size_t i = 0; i < cpu.size(); ++i) {
-        BOOST_CHECK_MESSAGE(isClose(cpu[i], gpu[i]),
+        bool close = false;
+        if constexpr (std::is_invocable_r_v<bool, IsClose&, const Result&, const Result&, std::size_t>) {
+            close = isClose(cpu[i], gpu[i], i);
+        } else {
+            close = isClose(cpu[i], gpu[i]);
+        }
+        BOOST_CHECK_MESSAGE(close,
                             name << " at point " << i << " (" << describePoint(i)
                                  << "): CPU = " << cpu[i] << ", GPU = " << gpu[i]);
     }

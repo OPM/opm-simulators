@@ -57,9 +57,8 @@
 
 #include <opm/simulators/linalg/gpuistl/GpuBuffer.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuView.hpp>
-#include <opm/simulators/linalg/gpuistl/detail/gpu_safe_call.hpp>
 
-#include <cuda_runtime.h>
+#include "GpuTestHelpers.hpp"
 
 #include <algorithm>
 #include <array>
@@ -79,6 +78,9 @@ namespace {
 
 using Opm::gpuistl::GpuBuffer;
 using Opm::gpuistl::GpuView;
+using Opm::gpuistl::test::evaluateOnCpu;
+using Opm::gpuistl::test::evaluateOnGpu;
+using Opm::gpuistl::test::isRelClose;
 using Opm::VectorWithDefaultAllocator;
 using Indices = Opm::BlackOilDefaultFluidSystemIndices;
 
@@ -569,62 +571,19 @@ struct ReferenceDensity {
     { return fluidSystem.referenceDensity(phaseIdx, pt.regionIdx); }
 };
 
-template <class Functor, class FluidSystem, class Point, class Result>
-__global__ void evaluateKernel(Functor f, FluidSystem fluidSystem, const Point* points,
-                               Result* results, std::size_t n)
-{
-    const std::size_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) {
-        results[i] = f(fluidSystem, points[i]);
-    }
-}
-
-template <class Functor, class FluidSystem, class Point>
-auto evaluateOnCpu(Functor f, const FluidSystem& fluidSystem, const std::vector<Point>& points)
-{
-    using Result = decltype(f(fluidSystem, points.front()));
-    std::vector<Result> results;
-    results.reserve(points.size());
-    for (const auto& pt : points) {
-        results.push_back(f(fluidSystem, pt));
-    }
-    return results;
-}
-
-template <class Functor, class FluidSystem, class Point>
-auto evaluateOnGpu(Functor f, FluidSystem fluidSystem, const std::vector<Point>& points)
-{
-    using Result = decltype(f(fluidSystem, points.front()));
-    const GpuBuffer<Point> gpuPoints(points);
-    GpuBuffer<Result> gpuResults(points.size());
-
-    constexpr unsigned threadsPerBlock = 128;
-    const auto numBlocks
-        = static_cast<unsigned>((points.size() + threadsPerBlock - 1) / threadsPerBlock);
-    evaluateKernel<<<numBlocks, threadsPerBlock>>>(f, fluidSystem, gpuPoints.data(),
-                                                   gpuResults.data(), points.size());
-    OPM_GPU_SAFE_CALL(cudaPeekAtLastError());
-    OPM_GPU_SAFE_CALL(cudaDeviceSynchronize());
-
-    return gpuResults.asStdVector();
-}
-
 template <std::floating_point Scalar>
-bool isClose(Scalar a, Scalar b)
-{
-    if (a == b) {
-        return true;
-    }
-    return std::abs(a - b) <= relTol<Scalar> * std::max(std::abs(a), std::abs(b));
-}
+bool isClose(Scalar a, Scalar b, const TestPoint<Scalar>&)
+{ return isRelClose(a, b, relTol<Scalar>); }
 
 //! A derivative is also close if the difference, times the size of its variable at \p pt,
 //! is small compared to the value. Derivatives that are zero up to round-off (for example
 //! the water viscosity with zero viscosibility) would otherwise fail the relative check.
+//! The scale differs between the variables, so isRelClose() with a single derivative
+//! floor does not fit.
 template <class Scalar>
 bool isClose(const Evaluation<Scalar>& a, const Evaluation<Scalar>& b, const TestPoint<Scalar>& pt)
 {
-    if (!isClose(a.value(), b.value())) {
+    if (!isRelClose(a.value(), b.value(), relTol<Scalar>)) {
         return false;
     }
 
@@ -637,11 +596,20 @@ bool isClose(const Evaluation<Scalar>& a, const Evaluation<Scalar>& b, const Tes
     for (int varIdx = 0; varIdx < Evaluation<Scalar>::numVars; ++varIdx) {
         const Scalar da = a.derivative(varIdx);
         const Scalar db = b.derivative(varIdx);
-        if (!isClose(da, db) && std::abs(da - db) * varScale[varIdx] > relTol<Scalar> * valueScale) {
+        if (!isRelClose(da, db, relTol<Scalar>)
+            && std::abs(da - db) * varScale[varIdx] > relTol<Scalar> * valueScale) {
             return false;
         }
     }
     return true;
+}
+
+template <class Scalar>
+std::ostream& operator<<(std::ostream& os, const TestPoint<Scalar>& pt)
+{
+    return os << "region " << pt.regionIdx << ", p = " << pt.p << ", Rs = " << pt.rs
+              << ", Rv = " << pt.rv << ", Sw = " << pt.sw << ", Sg = " << pt.sg
+              << ", So = " << pt.so;
 }
 
 template <class Result, class Scalar>
@@ -650,21 +618,12 @@ void checkResults(const std::vector<Result>& cpu,
                   const std::vector<TestPoint<Scalar>>& points,
                   const std::string& name)
 {
-    BOOST_REQUIRE_EQUAL(cpu.size(), gpu.size());
-    for (std::size_t i = 0; i < cpu.size(); ++i) {
-        bool close = false;
-        if constexpr (std::is_floating_point_v<Result>) {
-            close = isClose(cpu[i], gpu[i]);
-        } else {
-            close = isClose(cpu[i], gpu[i], points[i]);
-        }
-        BOOST_CHECK_MESSAGE(close,
-                            name << " at point " << i << " (region " << points[i].regionIdx
-                                 << ", p = " << points[i].p << ", Rs = " << points[i].rs
-                                 << ", Rv = " << points[i].rv << ", Sw = " << points[i].sw
-                                 << ", Sg = " << points[i].sg << ", So = " << points[i].so
-                                 << "): CPU = " << cpu[i] << ", GPU = " << gpu[i]);
-    }
+    BOOST_REQUIRE_EQUAL(cpu.size(), points.size());
+    Opm::gpuistl::test::checkResults(
+        cpu, gpu,
+        [&points](const Result& a, const Result& b, std::size_t i) { return isClose(a, b, points[i]); },
+        [&points](std::size_t i) { return points[i]; },
+        name);
 }
 
 //! Evaluates \p f with the CPU and the GPU fluid system, and compares the results.
