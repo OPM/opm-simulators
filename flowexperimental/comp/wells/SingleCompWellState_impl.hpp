@@ -94,6 +94,7 @@ update_injector_targets(const Well& well,
         inj_surf_rate = inj_controls.surface_rate;
     }
 
+    using WellPhases = CompWellPhases<FluidSystem>;
     switch (inj_controls.injector_type) {
         case InjectorType::WATER:
             if constexpr (FluidSystem::waterEnabled) {
@@ -108,6 +109,11 @@ update_injector_targets(const Well& well,
                 }
                 this->wellbore_water_volume_fraction = 1.;
                 this->surface_phase_rates[FluidSystem::waterPhaseIdx] = inj_surf_rate;
+            } else if (FluidSystem::isGasWat()) {
+                // With GASWAT, the water injector injects H2O, a component of
+                // the equation of state; its surface phase is the aqueous liquid.
+                this->total_molar_fractions = injectionStream(schedule_state, well);
+                this->surface_phase_rates[WellPhases::waterPhaseIdx()] = inj_surf_rate;
             } else {
                 OPM_THROW(std::runtime_error,
                           "The water injector " + this->name + " needs an active water phase");
@@ -150,6 +156,9 @@ update_producer_targets(const Well& well,
         this->total_molar_fractions = cell_mole_fractions[this->connection_data.cell_index[0]];
     }
 
+    // With GASWAT, the aqueous liquid is the water, and there is no oil.
+    using WellPhases = CompWellPhases<FluidSystem>;
+
     this->bhp = prod_controls.bhp_limit;
     this->production_cmode = prod_controls.cmode;
 
@@ -159,11 +168,11 @@ update_producer_targets(const Well& well,
     const Scalar production_rate = -1000.0 * Opm::unit::cubic(Opm::unit::meter) / Opm::unit::day;
     switch (prod_controls.cmode) {
     case Well::ProducerCMode::BHP:
-        if (FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)) {
+        if (WellPhases::hasOil()) {
             this->surface_phase_rates[FluidSystem::oilPhaseIdx] = production_rate;
         }
-        if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
-            this->surface_phase_rates[FluidSystem::waterPhaseIdx] = production_rate;
+        if (WellPhases::hasWater()) {
+            this->surface_phase_rates[WellPhases::waterPhaseIdx()] = production_rate;
         }
         if (FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)) {
             this->surface_phase_rates[FluidSystem::gasPhaseIdx] = 100. * production_rate;
@@ -173,15 +182,18 @@ update_producer_targets(const Well& well,
         this->surface_phase_rates[FluidSystem::oilPhaseIdx] = -prod_controls.oil_rate;
         break;
     case Well::ProducerCMode::WRAT:
-        if constexpr (FluidSystem::waterEnabled) {
-            this->surface_phase_rates[FluidSystem::waterPhaseIdx] = -prod_controls.water_rate;
+        if (WellPhases::hasWater()) {
+            this->surface_phase_rates[WellPhases::waterPhaseIdx()] = -prod_controls.water_rate;
         }
         break;
     case Well::ProducerCMode::GRAT:
         this->surface_phase_rates[FluidSystem::gasPhaseIdx] = -prod_controls.gas_rate;
         break;
     case Well::ProducerCMode::LRAT:
-        this->surface_phase_rates[FluidSystem::oilPhaseIdx] = -prod_controls.liquid_rate;
+        this->surface_phase_rates[WellPhases::hasOil()
+                                      ? static_cast<unsigned>(FluidSystem::oilPhaseIdx)
+                                      : WellPhases::waterPhaseIdx()]
+            = -prod_controls.liquid_rate;
         break;
     default:
         break;
@@ -189,10 +201,24 @@ update_producer_targets(const Well& well,
 }
 
 template <typename FluidSystem>
-const std::vector<double>&
+std::vector<double>
 SingleCompWellState<FluidSystem>::
 injectionStream(const ScheduleState& schedule_state, const Well& well)
 {
+    if (well.injectorType() == InjectorType::WATER) {
+        if (!FluidSystem::isGasWat()) {
+            OPM_THROW(std::logic_error, "The water injector " + well.name()
+                      + " injects a water phase of its own, not a stream");
+        }
+        std::vector<double> water(FluidSystem::numComponents, 0.0);
+        for (unsigned comp_idx = 0; comp_idx < water.size(); ++comp_idx) {
+            if (FluidSystem::isWaterComponent(comp_idx)) {
+                water[comp_idx] = 1.0;
+            }
+        }
+        return water;
+    }
+
     const auto* stream = well.injectorType() == InjectorType::OIL
         ? schedule_state.oil_injection_stream(well.name())
         : schedule_state.gas_injection_stream(well.name());

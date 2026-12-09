@@ -182,13 +182,15 @@ report() const
         return {};
     }
     using rt = data::Rates::opt;
+    // With GASWAT, the surface water is the aqueous liquid, and there is no oil.
+    using WellPhases = CompWellPhases<FluidSystem>;
 
     const auto setSurfaceRates = [](data::Rates& rates, std::span<const Scalar> surface_rates)
     {
-        if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
-            rates.set(rt::wat, surface_rates[FluidSystem::waterPhaseIdx]);
+        if (WellPhases::hasWater()) {
+            rates.set(rt::wat, surface_rates[WellPhases::waterPhaseIdx()]);
         }
-        if (FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)) {
+        if (WellPhases::hasOil()) {
             rates.set(rt::oil, surface_rates[FluidSystem::oilPhaseIdx]);
         }
         if (FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)) {

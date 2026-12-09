@@ -25,6 +25,7 @@
 #include <flowexperimental/comp/wells/CompWellEquations.hpp>
 #include <flowexperimental/comp/wells/CompWellFlash.hpp>
 #include <flowexperimental/comp/wells/CompWellInterface.hpp>
+#include <flowexperimental/comp/wells/CompWellPhases.hpp>
 #include <flowexperimental/comp/wells/CompWellPrimaryVariables.hpp>
 
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
