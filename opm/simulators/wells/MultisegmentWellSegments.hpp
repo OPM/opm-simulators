@@ -160,6 +160,23 @@ public:
         return local_perforation_depth_diffs_[local_perf_index];
     }
 
+    //! \brief Length of a segment along the tubing, from the outlet segment's node.
+    //!
+    //! Zero for the top segment.
+    Scalar length(const int seg) const
+    {
+        return lengths_[seg];
+    }
+
+    //! \brief Length of tubing closest to the segment's node.
+    //!
+    //! The mean of the segment's length and the length of the inlet segment on the same
+    //! branch, if any.
+    Scalar nodeContactLength(const int seg) const
+    {
+        return node_contact_lengths_[seg];
+    }
+
     void copyPhaseDensities(SegmentState<Scalar>& segSol) const;
 
 private:
@@ -186,6 +203,10 @@ private:
     std::vector<std::vector<int>> inlets_;
 
     std::vector<Scalar> depth_diffs_;
+
+    // see length() and nodeContactLength()
+    std::vector<Scalar> lengths_;
+    std::vector<Scalar> node_contact_lengths_;
 
     std::vector<Scalar> surface_densities_;
 

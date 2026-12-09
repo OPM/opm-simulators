@@ -31,6 +31,7 @@
 #include <opm/common/OpmLog/OpmLog.hpp>
 
 #include <opm/input/eclipse/Schedule/MSW/Segment.hpp>
+#include <opm/input/eclipse/Schedule/MSW/SegmentHeatTransfer.hpp>
 #include <opm/input/eclipse/Schedule/MSW/Valve.hpp>
 #include <opm/input/eclipse/Schedule/MSW/WellSegments.hpp>
 #include <opm/input/eclipse/Schedule/Well/Connection.hpp>
@@ -75,6 +76,7 @@ namespace Opm
     , regularize_(false)
     , segment_fluid_initial_(this->numberOfSegments(), std::vector<Scalar>(this->num_conservation_quantities_, 0.0))
     , segment_initial_energy_(this->numberOfSegments(), 0.0)
+    , segment_initial_temperature_(this->numberOfSegments(), 0.0)
     , segment_fluid_state_(this->numberOfSegments(), SegmentFluidState<EvalWell>{})
     , segment_pvt_(this->numberOfSegments())
     {
@@ -717,6 +719,8 @@ namespace Opm
             }
             if constexpr (has_energy) {
                 segment_initial_energy_[seg] = computeSegmentEnergy<Scalar>(seg);
+                segment_initial_temperature_[seg] =
+                    this->primary_variables_.getSegmentTemperature(seg).value();
             }
         }
     }
@@ -2088,6 +2092,10 @@ namespace Opm
                 }
             }
 
+            if constexpr (has_energy) {
+                this->assembleSegmentHeatTransfer(seg);
+            }
+
             // the fourth equation, the pressure drop equation
             if (seg == 0) { // top segment, pressure equation is the control equation
                 const bool stopped_or_zero_target = this->stoppedOrZeroRateTarget(groupStateHelper);
@@ -2779,6 +2787,19 @@ namespace Opm
             }
         }
         energy_flux *= this->well_efficiency_factor_;
+
+        // Heat conduction from the segment to the connection cell over the connection's
+        // thermal length (COMPSEGS item 10).
+        for (const auto& coeff : this->wellEcl().getSegments()[seg].heatTransfer()) {
+            if (coeff.type() == SegmentHeatTransferCoeff::Type::COMP &&
+                coeff.thermalResistance() > 0.) {
+                const auto& connection = this->well_ecl_.getConnections()
+                    [this->perforationData()[local_perf_index].ecl_index];
+                energy_flux += (connection.thermalLength() / coeff.thermalResistance())
+                    * (this->primary_variables_.getSegmentTemperature(seg)
+                       - this->extendEval(fs.temperature(0)));
+            }
+        }
         // Reservoir energy source term: kept raw (the reservoir scales it
         // centrally in computeSource(), as for standard wells) — do not pre-scale.
         this->connectionRates_[local_perf_index][Indices::contiEnergyEqIdx] = Base::restrictEval(energy_flux);
@@ -2791,6 +2812,84 @@ namespace Opm
                                   Indices::contiEnergyEqIdx,
                                   energy_scaling_factor_ * energy_flux,
                                   this->linSys_);
+    }
+
+    template <typename TypeTag>
+    void
+    MultisegmentWell<TypeTag>::
+    assembleSegmentHeatTransfer(const int seg)
+    {
+        const auto& segment_set = this->wellEcl().getSegments();
+        const auto& segment = segment_set[seg];
+
+        // Conduction along the pipe wall between the segment's node and its outlet's node.
+        const Scalar length = this->segments_.length(seg);
+        const Scalar wall_conduction = segment.wallThermalConductivity() * segment.wallArea();
+        if (length > 0. && wall_conduction > 0.) {
+            const int outlet = segment_set.segmentNumberToIndex(segment.outletSegment());
+            assembleSegmentConduction(seg, outlet, wall_conduction / length, 1.0);
+        }
+
+        for (const auto& coeff : segment.heatTransfer()) {
+            const Scalar resistance = coeff.thermalResistance();
+            if (!(resistance > 0.)) {
+                continue;
+            }
+
+            switch (coeff.type()) {
+            case SegmentHeatTransferCoeff::Type::TEMP: {
+                const Scalar contact_length =
+                    coeff.contactLength().value_or(this->segments_.nodeContactLength(seg));
+                const EvalWell heat_out = energy_scaling_factor_ * (contact_length / resistance)
+                    * (this->primary_variables_.getSegmentTemperature(seg) - *coeff.temperature());
+                MultisegmentWellAssemble(*this).
+                    assembleHeatTransferTerm(seg, seg, heat_out, this->linSys_);
+                break;
+            }
+
+            case SegmentHeatTransferCoeff::Type::SEG: {
+                const int target = segment_set.segmentNumberToIndex(coeff.targetSegment());
+                if (target < 0 || target == seg) {
+                    continue;
+                }
+                const Scalar contact_length =
+                    coeff.contactLength().value_or(this->segments_.nodeContactLength(seg));
+                assembleSegmentConduction(seg, target, contact_length / resistance,
+                                          coeff.interpolationConstant());
+                break;
+            }
+
+            // COMP is assembled with the connection energy terms, see assemblePerforationEnergyEq()
+            case SegmentHeatTransferCoeff::Type::COMP:
+            case SegmentHeatTransferCoeff::Type::NONE:
+                break;
+            }
+        }
+    }
+
+    template <typename TypeTag>
+    void
+    MultisegmentWell<TypeTag>::
+    assembleSegmentConduction(const int seg,
+                              const int other,
+                              const Scalar conductance,
+                              const Scalar weight)
+    {
+        // The heat flow from seg to other is
+        //   conductance * (weight * (T_seg - T_other) + (1 - weight) * (T0_seg - T0_other)),
+        // with T0 the temperatures at the start of the time step. Each term is assembled into
+        // the block of the segment whose temperature it depends on.
+        const Scalar c = energy_scaling_factor_ * conductance;
+        const Scalar explicit_part = c * (1.0 - weight)
+            * (segment_initial_temperature_[seg] - segment_initial_temperature_[other]);
+        const EvalWell t_seg = c * weight * this->primary_variables_.getSegmentTemperature(seg);
+        const EvalWell t_other = c * weight * this->primary_variables_.getSegmentTemperature(other);
+
+        MultisegmentWellAssemble assemble(*this);
+        assemble.assembleHeatTransferTerm(seg, seg, t_seg + explicit_part, this->linSys_);
+        assemble.assembleHeatTransferTerm(seg, other, -t_other, this->linSys_);
+        assemble.assembleHeatTransferTerm(other, other, t_other - explicit_part, this->linSys_);
+        assemble.assembleHeatTransferTerm(other, seg, -t_seg, this->linSys_);
     }
 
     template <typename TypeTag>
@@ -2859,7 +2958,8 @@ namespace Opm
 
         ValueType result {0.};
         const auto& segment_fluid_state = this->segment_fluid_state_[seg];
-        const Scalar segment_volume = this->wellEcl().getSegments()[seg].volume();
+        const auto& segment = this->wellEcl().getSegments()[seg];
+        const Scalar segment_volume = segment.volume();
         for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
             if (!FluidSystem::phaseIsActive(phaseIdx)) {
                 continue;
@@ -2869,6 +2969,18 @@ namespace Opm
             const auto rho = obtain(segment_fluid_state.density(phaseIdx));
             result += segment_volume * u * s * rho;
         }
+
+        // The pipe wall is taken to be in thermal equilibrium with the segment fluid, so its
+        // heat capacity adds to the segment's thermal inertia. Zero unless the deck gives both
+        // the wall cross-sectional area (WELSEGS item 10/13) and its volumetric heat capacity
+        // (item 11/14).
+        const Scalar wall_heat_capacity = segment.wallArea() * this->segments_.length(seg)
+                                        * segment.wallVolumetricHeatCapacity();
+        if (wall_heat_capacity > 0.) {
+            result += wall_heat_capacity
+                * obtain(this->primary_variables_.getSegmentTemperature(seg));
+        }
+
         return result;
     }
 
