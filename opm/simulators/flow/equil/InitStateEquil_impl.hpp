@@ -59,9 +59,11 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 
 namespace Opm {
 namespace EQUIL {
@@ -1960,68 +1962,81 @@ calcPressSatRsRv(const RMap& reg,
     auto vspan  = std::array<Scalar, 2>{};
 
     std::vector<int> regionIsEmpty(rec.size(), 0);
+    // An error in this rank's cells is held until every rank has made the
+    // reductions below, which the other ranks still make; then every rank throws.
+    std::exception_ptr localError;
+    std::string localMessage;
     for (std::size_t r = 0; r < rec.size(); ++r) {
         const auto& cells = reg.cells(r);
 
         Details::verticalExtent(cells, cellZMinMax_, comm, vspan);
 
-        const auto acc = rec[r].initializationTargetAccuracy();
-        if (acc > 0) {
-            if (this->depthEdited_) {
-                OpmLog::warning("DEPTH has been edited in the EDIT section, but equilibration "
-                                "region " + std::to_string(r + 1) + " uses a tilted block "
-                                "accuracy (EQUIL item 9 > 0). The cells are shifted rigidly "
-                                "to the edited depths, but the block geometry used for the "
-                                "tilted cross-sections is not, so the result may be wrong. "
-                                "Use item 9 = 0 or < 0.");
-            }
-            // The grid blocks are treated as being tilted
-            // First check if the region has cells
-            if (cells.empty()) {
-                regionIsEmpty[r] = 1;
-                continue;
-            }
-            const auto eqreg = EquilReg {
-                rec[r], this->rsFunc_[r], this->rvFunc_[r], this->rvwFunc_[r],
-                this->tempVdTable_[r], this->saltVdTable_[r], this->regionPvtIdx_[r]
-            };
-            // Ensure contacts are within the span
-            vspan[0] = std::min(vspan[0], std::min(eqreg.zgoc(), eqreg.zwoc()));
-            vspan[1] = std::max(vspan[1], std::max(eqreg.zgoc(), eqreg.zwoc()));
-            ptable.equilibrate(eqreg, vspan);
-            // For titled blocks, we can use a simple weightening based on title of the grid
-            // this->equilibrateTiltedFaultBlockSimple(cells, eqreg, gridView, acc, ptable, psat);
-            this->equilibrateTiltedFaultBlock(cells, eqreg, gridView, acc, ptable, psat);
+        if (localError) {
+            continue;
         }
-        else if (acc == 0) {
-            if (cells.empty()) {
-                regionIsEmpty[r] = 1;
-                continue;
+        try {
+            const auto acc = rec[r].initializationTargetAccuracy();
+            if (acc > 0) {
+                if (this->depthEdited_) {
+                    OpmLog::warning("DEPTH has been edited in the EDIT section, but equilibration "
+                                    "region " + std::to_string(r + 1) + " uses a tilted block "
+                                    "accuracy (EQUIL item 9 > 0). The cells are shifted rigidly "
+                                    "to the edited depths, but the block geometry used for the "
+                                    "tilted cross-sections is not, so the result may be wrong. "
+                                    "Use item 9 = 0 or < 0.");
+                }
+                // The grid blocks are treated as being tilted
+                // First check if the region has cells
+                if (cells.empty()) {
+                    regionIsEmpty[r] = 1;
+                    continue;
+                }
+                const auto eqreg = EquilReg {
+                    rec[r], this->rsFunc_[r], this->rvFunc_[r], this->rvwFunc_[r],
+                    this->tempVdTable_[r], this->saltVdTable_[r], this->regionPvtIdx_[r]
+                };
+                // Ensure contacts are within the span
+                vspan[0] = std::min(vspan[0], std::min(eqreg.zgoc(), eqreg.zwoc()));
+                vspan[1] = std::max(vspan[1], std::max(eqreg.zgoc(), eqreg.zwoc()));
+                ptable.equilibrate(eqreg, vspan);
+                // For titled blocks, we can use a simple weightening based on title of the grid
+                // this->equilibrateTiltedFaultBlockSimple(cells, eqreg, gridView, acc, ptable, psat);
+                this->equilibrateTiltedFaultBlock(cells, eqreg, gridView, acc, ptable, psat);
             }
-            const auto eqreg = EquilReg {
-                rec[r], this->rsFunc_[r], this->rvFunc_[r], this->rvwFunc_[r],
-                this->tempVdTable_[r], this->saltVdTable_[r], this->regionPvtIdx_[r]
-            };
-            vspan[0] = std::min(vspan[0], std::min(eqreg.zgoc(), eqreg.zwoc()));
-            vspan[1] = std::max(vspan[1], std::max(eqreg.zgoc(), eqreg.zwoc()));
-            ptable.equilibrate(eqreg, vspan);
-            // Centre-point method
-            this->equilibrateCellCentres(cells, eqreg, ptable, psat);
+            else if (acc == 0) {
+                if (cells.empty()) {
+                    regionIsEmpty[r] = 1;
+                    continue;
+                }
+                const auto eqreg = EquilReg {
+                    rec[r], this->rsFunc_[r], this->rvFunc_[r], this->rvwFunc_[r],
+                    this->tempVdTable_[r], this->saltVdTable_[r], this->regionPvtIdx_[r]
+                };
+                vspan[0] = std::min(vspan[0], std::min(eqreg.zgoc(), eqreg.zwoc()));
+                vspan[1] = std::max(vspan[1], std::max(eqreg.zgoc(), eqreg.zwoc()));
+                ptable.equilibrate(eqreg, vspan);
+                // Centre-point method
+                this->equilibrateCellCentres(cells, eqreg, ptable, psat);
+            }
+            else if (acc < 0) {
+                if (cells.empty()) {
+                    regionIsEmpty[r] = 1;
+                    continue;
+                }
+                const auto eqreg = EquilReg {
+                    rec[r], this->rsFunc_[r], this->rvFunc_[r], this->rvwFunc_[r],
+                    this->tempVdTable_[r], this->saltVdTable_[r], this->regionPvtIdx_[r]
+                };
+                vspan[0] = std::min(vspan[0], std::min(eqreg.zgoc(), eqreg.zwoc()));
+                vspan[1] = std::max(vspan[1], std::max(eqreg.zgoc(), eqreg.zwoc()));
+                ptable.equilibrate(eqreg, vspan);
+                // Horizontal subdivision
+                this->equilibrateHorizontal(cells, eqreg, -acc, ptable, psat);
+            }
         }
-        else if (acc < 0) {
-            if (cells.empty()) {
-                regionIsEmpty[r] = 1;
-                continue;
-            }
-            const auto eqreg = EquilReg {
-                rec[r], this->rsFunc_[r], this->rvFunc_[r], this->rvwFunc_[r],
-                this->tempVdTable_[r], this->saltVdTable_[r], this->regionPvtIdx_[r]
-            };
-            vspan[0] = std::min(vspan[0], std::min(eqreg.zgoc(), eqreg.zwoc()));
-            vspan[1] = std::max(vspan[1], std::max(eqreg.zgoc(), eqreg.zwoc()));
-            ptable.equilibrate(eqreg, vspan);
-            // Horizontal subdivision
-            this->equilibrateHorizontal(cells, eqreg, -acc, ptable, psat);
+        catch (const std::exception& e) {
+            localError = std::current_exception();
+            localMessage = e.what();
         }
     }
     comm.min(regionIsEmpty.data(),regionIsEmpty.size());
@@ -2031,6 +2046,20 @@ calcPressSatRsRv(const RMap& reg,
                 OpmLog::warning("Equilibration region " + std::to_string(r + 1)
                                  + " has no active cells");
         }
+    }
+
+    // The lowest rank that failed, or the number of ranks if none did. That rank
+    // rethrows its error; the other ranks throw its message.
+    const int failedRank = comm.min(localError ? comm.rank() : comm.size());
+    if (failedRank < comm.size()) {
+        int length = static_cast<int>(localMessage.size());
+        comm.broadcast(&length, 1, failedRank);
+        localMessage.resize(length);
+        comm.broadcast(localMessage.data(), length, failedRank);
+        if (comm.rank() == failedRank) {
+            std::rethrow_exception(localError);
+        }
+        throw std::runtime_error(localMessage);
     }
 
     if (materialLawManager.enablePpcwmax()) {
