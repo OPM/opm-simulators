@@ -59,6 +59,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -207,19 +208,21 @@ public:
         this->compC_.outputRestart(sol, this->saturation_[oilPhaseIdx]);
         BaseType::assignToSolution(sol);
 
-        // Use the compositional restart names for phase densities and viscosities.
+        // Use the compositional restart names for phase densities and
+        // viscosities. With GASWAT, the liquid phase is the aqueous phase.
+        const bool gasWat = FluidSystem::isGasWat();
         this->assignPhaseProperties(sol, typename BaseType::PhasePropertyNames {
-            .oilDensity     = "DENO",
+            .oilDensity     = gasWat ? "DENW" : "DENO",
             .gasDensity     = "DENG",
             .waterDensity   = "DENW",
-            .oilViscosity   = "VOIL",
+            .oilViscosity   = gasWat ? "VWAT" : "VOIL",
             .gasViscosity   = "VGAS",
             .waterViscosity = "VWAT",
         });
 
         // Report compositional relative permeabilities under their restart names.
         using M = UnitSystem::measure;
-        this->assignBuffer(sol, "KRO", M::identity,
+        this->assignBuffer(sol, liquidRelPermName_(), M::identity,
                            relativePermeability_[oilPhaseIdx], oilPhaseIdx);
         this->assignBuffer(sol, "KRG", M::identity,
                            relativePermeability_[gasPhaseIdx], gasPhaseIdx);
@@ -492,6 +495,17 @@ public:
             };
         };
 
+        // With GASWAT, the liquid phase is the aqueous phase, which the water
+        // vectors report, and the oil vectors are zero.
+        const bool gasWat = FluidSystem::isGasWat();
+        const unsigned watIdx = gasWat ? static_cast<unsigned>(oilPhaseIdx)
+                                       : static_cast<unsigned>(waterPhaseIdx);
+        const auto zeroWithGasWat = [gasWat](auto value) {
+            return [gasWat, value](const Context& ectx) -> Scalar {
+                return gasWat ? Scalar{0} : value(ectx);
+            };
+        };
+
         const auto handlers = std::array{
             Entry{ScalarEntry{std::vector{"BPR"sv, "BPRESSUR"sv},
                               [](const Context& ectx)
@@ -508,21 +522,21 @@ public:
                   }
             },
             Entry{ScalarEntry{"BWPR"sv,
-                              [](const Context& ectx)
+                              [watIdx](const Context& ectx)
                               {
-                                  return FluidSystem::phaseIsActive(waterPhaseIdx)
-                                      ? getValue(ectx.fs.pressure(waterPhaseIdx))
+                                  return FluidSystem::phaseIsActive(watIdx)
+                                      ? getValue(ectx.fs.pressure(watIdx))
                                       : Scalar{0};
                               }
                   }
             },
             Entry{ScalarEntry{"BRPV"sv, reservoirPoreVolume}},
-            Entry{ScalarEntry{"BWPV"sv, phasePoreVolume(waterPhaseIdx)}},
-            Entry{ScalarEntry{"BOPV"sv, phasePoreVolume(oilPhaseIdx)}},
+            Entry{ScalarEntry{"BWPV"sv, phasePoreVolume(watIdx)}},
+            Entry{ScalarEntry{"BOPV"sv, zeroWithGasWat(phasePoreVolume(oilPhaseIdx))}},
             Entry{ScalarEntry{"BGPV"sv, phasePoreVolume(gasPhaseIdx)}},
             Entry{ScalarEntry{std::vector{"BSOIL"sv, "BOSAT"sv},
-                              [](const Context& ectx)
-                              { return ectx.intQuants.saturationForOutput(oilPhaseIdx); }
+                              zeroWithGasWat([](const Context& ectx)
+                              { return ectx.intQuants.saturationForOutput(oilPhaseIdx); })
                   }
             },
             Entry{ScalarEntry{std::vector{"BSGAS"sv, "BGSAT"sv},
@@ -531,14 +545,14 @@ public:
                   }
             },
             Entry{ScalarEntry{std::vector{"BSWAT"sv, "BWSAT"sv},
-                              [](const Context& ectx)
+                              [watIdx](const Context& ectx)
                               {
-                                  return ectx.intQuants.saturationForOutput(waterPhaseIdx);
+                                  return ectx.intQuants.saturationForOutput(watIdx);
                               }
                   }
             },
             Entry{ScalarEntry{std::vector{"BDENO"sv, "BODEN"sv},
-                              densityIfPresent(oilPhaseIdx)
+                              zeroWithGasWat(densityIfPresent(oilPhaseIdx))
                   }
             },
             Entry{ScalarEntry{std::vector{"BDENG"sv, "BGDEN"sv},
@@ -546,11 +560,11 @@ public:
                   }
             },
             Entry{ScalarEntry{std::vector{"BDENW"sv, "BWDEN"sv},
-                              densityIfPresent(waterPhaseIdx)
+                              densityIfPresent(watIdx)
                   }
             },
             Entry{ScalarEntry{std::vector{"BVOIL"sv, "BOVIS"sv},
-                              viscosityIfPresent(oilPhaseIdx)
+                              zeroWithGasWat(viscosityIfPresent(oilPhaseIdx))
                   }
             },
             Entry{ScalarEntry{std::vector{"BVGAS"sv, "BGVIS"sv},
@@ -558,7 +572,7 @@ public:
                   }
             },
             Entry{ScalarEntry{std::vector{"BVWAT"sv, "BWVIS"sv},
-                              viscosityIfPresent(waterPhaseIdx)
+                              viscosityIfPresent(watIdx)
                   }
             },
             Entry{ScalarEntry{std::vector{"BTEMP"sv, "BTCNFHEA"sv},
@@ -762,7 +776,7 @@ protected:
         // Name each phase explicitly: the compositional phase ordering is not
         // the one the black-oil keyword names assume.
         const auto named = std::array{
-            std::pair{static_cast<unsigned>(oilPhaseIdx),   std::string_view{"KRO"}},
+            std::pair{static_cast<unsigned>(oilPhaseIdx),   liquidRelPermName_()},
             std::pair{static_cast<unsigned>(gasPhaseIdx),   std::string_view{"KRG"}},
             std::pair{static_cast<unsigned>(waterPhaseIdx), std::string_view{"KRW"}},
         };
@@ -778,6 +792,11 @@ protected:
 private:
     using ScalarBuffer = typename BaseType::ScalarBuffer;
     std::array<ScalarBuffer, numPhases> relativePermeability_;
+
+    //! \brief The restart name of the liquid relative permeability. With
+    //!        GASWAT, the liquid phase is the aqueous phase.
+    static std::string_view liquidRelPermName_()
+    { return FluidSystem::isGasWat() ? "KRW" : "KRO"; }
 
     bool isDefunctParallelWell(const std::string& wname) const override
     {

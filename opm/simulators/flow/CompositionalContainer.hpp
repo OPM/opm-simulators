@@ -31,6 +31,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Opm {
@@ -98,7 +99,7 @@ public:
                              const Scalar vmf);
 
     void outputRestart(data::Solution& sol,
-                       ScalarBuffer& oil_saturation);
+                       ScalarBuffer& liquid_saturation);
 
     bool moleFractionsAllocated() const
     { return !moleFractions_[0].empty(); }
@@ -127,12 +128,19 @@ public:
     { return allocated_; }
 
 private:
+    /// The restart name of the liquid pressure, PWAT with GASWAT.
+    static std::string_view liquidPressureName_()
+    { return FluidSystem::isGasWat() ? "PWAT" : "POIL"; }
+
     bool allocated_ = false;
     // total mole fractions for each component
     std::array<ScalarBuffer, numComponents> moleFractions_;
     // mole fractions for each component in each phase
     std::array<std::array<ScalarBuffer, numComponents>, numPhases> phaseMoleFractions_;
-    // phase pressures (POIL, PGAS)
+    // whether the liquid composition is written as XMF, and with GASWAT as AMF
+    bool writeXmf_ = false;
+    bool writeAmf_ = false;
+    // phase pressures (POIL or PWAT, PGAS)
     ScalarBuffer oilPressure_;
     ScalarBuffer gasPressure_;
     // saturation pressure (PSAT)
