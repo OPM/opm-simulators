@@ -279,7 +279,12 @@ public:
         const auto& nameToLevel = this->grid().getLgrNameToLevel();
         const auto& dims0 = this->grid().logicalCartesianSize(); // global level-0 dims
 
-        struct LgrBox { int i0,j0,k0,i1,j1,k1, rx,ry,rz, nx,ny, level; };
+        // Per axis: the refined columns of each host column (NXFIN/NYFIN/NZFIN, or an
+        // equal split), and the first refined column of each host column.
+        struct LgrBox {
+            int i0,j0,k0,i1,j1,k1, nx,ny, level;
+            std::array<std::vector<int>,3> count, first;
+        };
         std::vector<LgrBox> boxes;
         int maxLevel = 0;
         for (const auto& [name, level] : nameToLevel) {
@@ -290,8 +295,19 @@ public:
             const int ni = c.I2() - c.I1() + 1;
             const int nj = c.J2() - c.J1() + 1;
             const int nk = c.K2() - c.K1() + 1;
-            boxes.push_back({c.I1(), c.J1(), c.K1(), c.I2(), c.J2(), c.K2(),
-                             c.NX()/ni, c.NY()/nj, c.NZ()/nk, c.NX(), c.NY(), level});
+            LgrBox b{c.I1(), c.J1(), c.K1(), c.I2(), c.J2(), c.K2(), c.NX(), c.NY(), level, {}, {}};
+            const std::array<int,3> hosts{ni, nj, nk};
+            const std::array<int,3> refined{c.NX(), c.NY(), c.NZ()};
+            for (int d = 0; d < 3; ++d) {
+                // A graded box gives each host column its own number of refined columns.
+                const auto& counts = c.grading()[d].counts;
+                b.count[d] = counts.empty() ? std::vector<int>(hosts[d], refined[d] / hosts[d]) : counts;
+                b.first[d].resize(hosts[d], 0);
+                for (int h = 1; h < hosts[d]; ++h) {
+                    b.first[d][h] = b.first[d][h - 1] + b.count[d][h - 1];
+                }
+            }
+            boxes.push_back(std::move(b));
             maxLevel = std::max(maxLevel, level);
         }
 
@@ -314,12 +330,16 @@ public:
             for (const auto& b : boxes) {
                 if (pi >= b.i0 && pi <= b.i1 && pj >= b.j0 && pj <= b.j1 &&
                     pk >= b.k0 && pk <= b.k1) {
-                    const int di = idxInParent % b.rx;
-                    const int dj = (idxInParent / b.rx) % b.ry;
-                    const int dk = idxInParent / (b.rx*b.ry);
-                    const int li = (pi - b.i0)*b.rx + di;
-                    const int lj = (pj - b.j0)*b.ry + dj;
-                    const int lk = (pk - b.k0)*b.rz + dk;
+                    // The index in the parent counts with this host's own numbers
+                    // of children (i fastest), as the level grid numbers them.
+                    const int hi = pi - b.i0, hj = pj - b.j0, hk = pk - b.k0;
+                    const int cx = b.count[0][hi], cy = b.count[1][hj];
+                    const int di = idxInParent % cx;
+                    const int dj = (idxInParent / cx) % cy;
+                    const int dk = idxInParent / (cx*cy);
+                    const int li = b.first[0][hi] + di;
+                    const int lj = b.first[1][hj] + dj;
+                    const int lk = b.first[2][hk] + dk;
                     const auto lcart = static_cast<std::size_t>(
                         (lk*b.nx*b.ny) + (lj*b.nx) + li);
                     mappers[b.level][lcart] = leafIdx;
