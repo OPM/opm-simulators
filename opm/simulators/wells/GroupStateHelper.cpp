@@ -1855,17 +1855,6 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
         if (well_tmp.isInjector() && !is_injector)
             continue;
 
-        if (is_injector && injection_phase.has_value()) {
-            const auto injector_type
-                = well_tmp.injectionControls(this->summary_state_).injector_type;
-            const bool same_phase
-                = (*injection_phase == Phase::WATER && injector_type == InjectorType::WATER)
-                || (*injection_phase == Phase::OIL && injector_type == InjectorType::OIL)
-                || (*injection_phase == Phase::GAS && injector_type == InjectorType::GAS);
-            if (!same_phase)
-                continue;
-        }
-
         const auto well_index = well_state.index(well_name);
         if (!well_index.has_value())
             continue;
@@ -1873,6 +1862,16 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
         auto& ws = well_state.well(well_index.value());
         if (ws.status == Well::Status::SHUT)
             continue;
+
+        if (is_injector && injection_phase.has_value()) {
+            const auto injector_type = well_tmp.injectorType();
+            const bool same_phase
+                = (*injection_phase == Phase::WATER && injector_type == InjectorType::WATER)
+                || (*injection_phase == Phase::OIL && injector_type == InjectorType::OIL)
+                || (*injection_phase == Phase::GAS && injector_type == InjectorType::GAS);
+            if (!same_phase)
+                continue;
+        }
 
         // For injectors, scale the reservoir rates too: the RESV and VREP
         // injection checks read them.
