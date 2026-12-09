@@ -140,6 +140,15 @@ public:
                                const EvalWell& cq_s_effective,
                                Equations& eqns) const;
 
+    //! \brief Assemble a heat flow out of a segment into its energy equation.
+    //!
+    //! The derivatives of @p heat_out go to the block of @p deriv_seg, so it may only
+    //! depend on the primary variables of that segment.
+    void assembleHeatTransferTerm(const int seg,
+                                  const int deriv_seg,
+                                  const EvalWell& heat_out,
+                                  Equations& eqns) const;
+
 private:
     const WellInterfaceIndices<FluidSystem,Indices>& well_; //!< Reference to well
 };
