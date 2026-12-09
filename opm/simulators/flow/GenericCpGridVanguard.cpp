@@ -646,7 +646,9 @@ doCreateGrids_(const bool edge_conformal, const bool conformingLgr, EclipseState
                     // the simulation grid does not have, and gathering onto the
                     // I/O rank leaves them claimed by no rank -- 399 of them on
                     // Norne, being the 496 MINPV removed less the 97 inside the
-                    // refinement box, which the box refines away.
+                    // refinement box, which the box refines away. The numerical
+                    // aquifer cells go along too: level zero keeps them even with
+                    // zero thickness, and the grid processor drops them unless told.
                     const grdecl raw {
                         { retained->dims[0], retained->dims[1], retained->dims[2] },
                         retained->coord.data(),
@@ -655,7 +657,8 @@ doCreateGrids_(const bool edge_conformal, const bool conformingLgr, EclipseState
                     };
                     outGrid->processEclipseFormat(raw, retained->pinchNnc,
                                                   retained->pinchActive,
-                                                  retained->edgeConformal);
+                                                  retained->edgeConformal,
+                                                  retained->aquiferCells);
                     Opm::Refinement::GridStateWriter::setRetainedCornerPointInput(
                         *outGrid->currentData().front(), retained);
                     this->addLgrsUpdateLeafView(lgrs, lgrs.size(), *outGrid);
