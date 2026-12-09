@@ -34,6 +34,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace {
@@ -202,8 +203,19 @@ checkVrepConstraint(const Opm::Group& group,
         total_rate = wellModel.comm().sum(total_rate);
 
         if (controls.target_void_fraction * voidage_rate < total_rate) {
-            const Scalar scale = total_rate > 1e-12
-                ? controls.target_void_fraction * voidage_rate / total_rate
+            // Only the injectors of this phase are scaled, so the other
+            // phases keep their injection.  The target of this phase is
+            // therefore the voidage target minus the other phases, as in
+            // the VREP group target.
+            const int phasePos = activePhasePos(phase, pu);
+            Scalar phase_rate = groupStateHelper.sumWellResRates(group, phasePos, /*is_injector=*/true);
+            // sum over all nodes
+            phase_rate = wellModel.comm().sum(phase_rate);
+            const Scalar phase_target =
+                std::max<Scalar>(0,
+                         controls.target_void_fraction * voidage_rate - (total_rate - phase_rate));
+            const Scalar scale = phase_rate > 1e-12
+                ? phase_target / phase_rate
                 : 1.0;
             return std::make_pair(Opm::Group::InjectionCMode::VREP, scale);
         }
