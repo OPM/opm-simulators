@@ -46,7 +46,6 @@
 #include <opm/simulators/flow/ActionHandler.hpp>
 #include <opm/grid/LookUpData.hh>
 
-#include <opm/simulators/aquifers/NumericalAquiferAuxCells.hpp>
 #include <opm/simulators/flow/FlowProblem.hpp>
 #include <opm/simulators/flow/FlowProblemBlackoilProperties.hpp>
 #include <opm/simulators/flow/MixingRateControls.hpp>
@@ -321,29 +320,6 @@ public:
     /*!
      * \copydoc FvBaseProblem::finishInit
      */
-    /*!
-     * \brief Create the auxiliary cell modules this deck asks for.
-     *
-     * Called by the model before it sizes anything, which is the only point at which a
-     * module that introduces degrees of freedom may still be registered.
-     */
-    void registerAuxiliaryCellModules()
-    {
-        const auto& eclState = this->simulator().vanguard().eclState();
-
-        if ((eclState.numericalAquiferMode() == NumericalAquiferMode::AuxiliaryCells) &&
-            eclState.aquifer().hasNumericalAquifer())
-        {
-            const auto& aquifers = this->registerAuxCellModule_(
-                std::make_unique<NumericalAquiferAuxCells<TypeTag>>(this->simulator()));
-
-            if (this->simulator().gridView().comm().rank() == 0) {
-                OpmLog::info(fmt::format("Numerical aquifers represented as {} auxiliary "
-                                         "cells outside the grid", aquifers.numDofs()));
-            }
-        }
-    }
-
     void finishInit()
     {
         FlowProblemType::finishInit();
