@@ -24,6 +24,8 @@
 
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
+#include <opm/material/fluidmatrixinteractions/MaterialTraits.hpp>
+#include <opm/material/fluidsystems/BaseFluidSystem.hpp>
 #include <opm/models/utils/parametersystem.hpp>
 #include <opm/models/ptflash/flashintensivequantities.hh>
 
@@ -37,7 +39,7 @@ using Evaluation = Opm::DenseAd::Evaluation<double, 3>;
 // EOS. The production intensive-quantity update still computes its AD values,
 // applies the hydrocarbon floor, and provides the reporting accessors.
 template<bool waterEnabled>
-struct TestFluidSystem
+struct TestFluidSystem : public Opm::BaseFluidSystem<double, TestFluidSystem<waterEnabled>>
 {
     using Scalar = double;
     static constexpr int numComponents = 2;
@@ -104,7 +106,16 @@ struct FixedFlash
     }
 };
 
+// A material law has the phase layout of its traits, here that of the
+// material law of the compositional simulator.
+using PhaseLayout = TestFluidSystem</*waterEnabled=*/true>;
 struct TestMaterialLaw
+    : public Opm::ThreePhaseMaterialTraits<double,
+                                           /*wettingPhaseIdx=*/PhaseLayout::waterPhaseIdx,
+                                           /*nonWettingPhaseIdx=*/PhaseLayout::oilPhaseIdx,
+                                           /*gasPhaseIdx=*/PhaseLayout::gasPhaseIdx,
+                                           /*enableHysteresis=*/false,
+                                           /*enableEndpointScaling=*/false>
 {
     struct Params {};
     template<class Values, class FluidState>

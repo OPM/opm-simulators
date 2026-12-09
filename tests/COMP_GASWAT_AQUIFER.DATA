@@ -1,0 +1,41 @@
+-- This reservoir simulation deck is made available under the Open Database
+-- License: http://opendatacommons.org/licenses/odbl/1.0/. Any rights in
+-- individual contents of the database are licensed under the Database Contents
+-- License: http://opendatacommons.org/licenses/dbcl/1.0/
+
+-- Copyright (C) 2026, NORCE Research AS
+
+-- The GASWAT deck of COMP_GASWAT_SETUP.DATA with an analytic aquifer, which
+-- the GASWAT option does not support.
+
+RUNSPEC
+INCLUDE
+ 'include/comp_gaswat_runspec.inc' /
+
+GRID
+INCLUDE
+ 'include/comp_gaswat_grid.inc' /
+
+PROPS
+INCLUDE
+ 'include/comp_gaswat_props.inc' /
+
+SOLUTION
+INCLUDE
+ 'include/comp_gaswat_solution.inc' /
+
+AQUFETP
+-- id  datum  p    volume  compr   PI
+   1   1000   100  1.0E8   1.0E-5  100 /
+/
+
+AQUANCON
+   1  1 1  1 1  1 1  I- /
+/
+
+SCHEDULE
+
+TSTEP
+ 0.01 /
+
+END
