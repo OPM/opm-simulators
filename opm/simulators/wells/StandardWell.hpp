@@ -83,10 +83,26 @@ namespace Opm
         using Base::has_energy;
         using Base::has_bioeffects;
         using Base::has_micp;
+        using Base::has_watVapor;
+        using Base::has_disgas_in_water;
 
         using FoamModule = BlackOilFoamModule<TypeTag, has_foam>;
         using PolymerModule =  BlackOilPolymerModule<TypeTag, has_polymer>;
+        using SolventModule = BlackOilSolventModule<TypeTag, has_solvent>;
         using typename Base::PressureMatrix;
+
+        template <typename ValueType>
+        using WellboreFluidState = Base::template BlackOilFluidStateType<ValueType>;
+
+        // True when the composition switch primary variable is active, i.e. both oil and
+        // gas phases are present so that Rs/Rv are stored in the fluid state.
+        static constexpr bool compositionSwitchEnabled =
+            Indices::compositionSwitchIdx != std::numeric_limits<unsigned>::max();
+
+        // True when the fluid state stores a temperature, also in thermal modes without an
+        // energy equation.
+        static constexpr bool enable_temperature =
+            Base::energyModuleType != EnergyModules::NoTemperature;
 
         // number of the conservation equations
         static constexpr int numWellConservationEq = Indices::numPhases + Indices::numSolvents;
@@ -476,6 +492,43 @@ namespace Opm
 
         // density of the first perforation, might not be from this rank
         Scalar cachedRefDensity{0};
+
+        // this is an artificial wellbore volume to account for the fluid accumulation in the wellbore
+        // it is mostly helpful if the well is STOPPed or under zero rate target
+        static constexpr Scalar wellbore_volume = 0.1 * unit::cubic(unit::feet);
+
+        // the surface volume under surface conditions for different components at the beginning of the time step
+        std::vector<Scalar> fluids_initial_;
+
+        // fluid state representing the mixture in the wellbore, based on the
+        // well primary variables. it is used for the accumulation term of the
+        // well equations
+        WellboreFluidState<EvalWell> well_fluid_state_;
+
+        // the in-situ (wellbore condition) volume per unit surface volume of the
+        // wellbore mixture, consistent with well_fluid_state_
+        EvalWell wellbore_volume_ratio_{1.0};
+
+        // temperature and salt concentration of the first perforated cell,
+        // used as explicit quantities for the wellbore fluid state
+        typename Base::FSInfo first_perf_fs_info_{Scalar{288.71}, // 60 Fahrenheit
+                                                  Scalar{0.0}};
+
+        // the surface volumes in the wellbore at the beginning of the time step
+        void computeInitialFluids();
+
+        // update well_fluid_state_ and wellbore_volume_ratio_ from the current
+        // primary variables
+        void updateWellFluidState();
+
+        // fluid state of the wellbore mixture and its volume ratio, the in-situ volume per unit
+        // surface volume, which the fluid state does not store
+        template <typename ValueType>
+        std::pair<WellboreFluidState<ValueType>, ValueType>
+        createFluidState(const std::vector<ValueType>& fluid_composition,
+                         const ValueType& pressure,
+                         const ValueType& temperature,
+                         const Scalar saltConcentration = 0.0) const;
     };
 
 }
