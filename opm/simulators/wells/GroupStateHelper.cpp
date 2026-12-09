@@ -1874,11 +1874,13 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
         if (ws.status == Well::Status::SHUT)
             continue;
 
-        // scale rates
+        // For injectors, scale the reservoir rates too: the RESV and VREP
+        // injection checks read them.
         if (is_injector) {
             if (ws.injection_cmode == Well::InjectorCMode::GRUP)
                 for (int phase = 0; phase < np; phase++) {
                     ws.surface_rates[phase] *= scale;
+                    ws.reservoir_rates[phase] *= scale;
                 }
         } else {
             if (ws.production_cmode == Well::ProducerCMode::GRUP) {
