@@ -74,6 +74,7 @@
 
 #include <set>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 #include <stdexcept>
 #include <string>
@@ -226,6 +227,23 @@ public:
                     ownedLgrCells.emplace(level, levelCart);
                 }
             }
+            // A leaf refined before load balancing has no level grids: all its
+            // cells are on level 0.  Its refined cells are named by the vanguard's
+            // flat maps (LGR-local Cartesian index -> interior leaf cell).
+            this->flatLgrCellOfLeaf_.clear();
+            if constexpr (requires { simulator.vanguard().flatLgrMappers(); }) {
+                const auto& grid = simulator.vanguard().grid();
+                if (grid.maxLevel() == 0 && grid.leafHasParentCellIndices()) {
+                    const auto& mappers = simulator.vanguard().flatLgrMappers();
+                    for (std::size_t level = 1; level < mappers.size(); ++level) {
+                        for (const auto& [levelCart, leafIdx] : mappers[level]) {
+                            ownedLgrCells.emplace(static_cast<int>(level), static_cast<int>(levelCart));
+                            this->flatLgrCellOfLeaf_.emplace(leafIdx,
+                                std::make_pair(static_cast<int>(level), static_cast<int>(levelCart)));
+                        }
+                    }
+                }
+            }
         }
         this->setupLgrBlockData(
             lgrNameToLevel,
@@ -239,7 +257,9 @@ public:
         // slot and warn (the warning is also recorded in the .DBG file);
         // cells inside an LGR are addressed with the LB* keyword form.
         if constexpr (std::is_same_v<Grid, Dune::CpGrid>) {
-            if (simulator.vanguard().grid().maxLevel() > 0) {
+            // Also on a leaf refined before load balancing, whose cells are all on level 0.
+            if (simulator.vanguard().grid().maxLevel() > 0
+                || simulator.vanguard().grid().leafHasParentCellIndices()) {
                 const auto& lgrs = simulator.vanguard().eclState().getLgrs();
                 // The input grid exists on rank 0 only.
                 const auto& dims = simulator.vanguard().cartesianDimensions();
@@ -503,7 +523,19 @@ public:
             const std::vector<typename BlockExtractor::Exec>* bee_extractors = nullptr;
             const std::vector<typename BlockExtractor::Exec>* lgr_extractors = nullptr;
 
-            if (level == 0) {
+            // On a leaf refined before load balancing every cell is on level 0;
+            // its refined cells are those of the flat map built at setup.
+            const auto flat_it = this->flatLgrCellOfLeaf_.find(globalDofIdx);
+            if (flat_it != this->flatLgrCellOfLeaf_.end()) {
+                const auto level_it = this->lgrBlockExtractors_.find(flat_it->second.first);
+                if (level_it != this->lgrBlockExtractors_.end()) {
+                    const auto cell_it = level_it->second.find(flat_it->second.second);
+                    if (cell_it != level_it->second.end()) {
+                        lgr_extractors = &cell_it->second;
+                    }
+                }
+            }
+            else if (level == 0) {
                 const auto cartesianIdx = elemCtx.simulator().vanguard().cartesianIndex(globalDofIdx);
                 const auto be_it  = this->blockExtractors_.find(cartesianIdx);
                 const auto bee_it = this->extraBlockExtractors_.find(cartesianIdx);
@@ -3507,6 +3539,10 @@ private:
     // the per-DOF lookup in processElementBlockData short-circuits O(1)
     // on levels with no LB* requests.  Empty for non-LGR runs.
     typename BlockExtractor::LgrExecMap lgrBlockExtractors_;
+
+    // On a leaf refined before load balancing: leaf cell -> (level, LGR-local
+    // Cartesian index) of the refined cells this rank owns.  Empty otherwise.
+    std::unordered_map<int, std::pair<int, int>> flatLgrCellOfLeaf_;
 };
 
 } // namespace Opm

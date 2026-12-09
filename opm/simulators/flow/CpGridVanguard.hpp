@@ -155,6 +155,16 @@ public:
                               conn.getI() + 1, conn.getJ() + 1, conn.getK() + 1, n));
     }
 
+    //! \brief The LGR cells of a leaf refined before load balancing, built once:
+    //! level -> (LGR-local Cartesian index -> interior leaf cell).
+    const std::vector<std::unordered_map<std::size_t,int>>& flatLgrMappers() const
+    {
+        if (!flatLgrMappers_.has_value()) {
+            this->buildFlatLgrMappers_();
+        }
+        return flatLgrMappers_.value();
+    }
+
     /// Leaf cell of a connection, resolved against the connection's own LGR.
     int compressedIndexForConnection(const Connection& conn) const
     {

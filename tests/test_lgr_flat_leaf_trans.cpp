@@ -54,6 +54,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -64,8 +65,9 @@ namespace {
 
 // A 4x4x2 grid.  LGR1 refines its middle 2x2x2 cells into 4x4x4 cells, so a
 // coarse cell next to the box faces two refined cells on each of its faces
-// there.  The tops of the first layer and an EDIT section are given.
-std::string deck(const std::string& tops = "16*2000", const std::string& edit = "")
+// there.  The tops of the first layer, an EDIT section and a SUMMARY section are given.
+std::string deck(const std::string& tops = "16*2000", const std::string& edit = "",
+                 const std::string& summary = "")
 {
     return R"(RUNSPEC
 DIMENS
@@ -116,6 +118,7 @@ ROCK
 SOLUTION
 EQUIL
  2000 200 2100 0 1000 0 /
+)" + summary + R"(
 SCHEDULE
 TSTEP
  1 /
@@ -490,5 +493,99 @@ BOOST_AUTO_TEST_CASE(ConnectionsOfAGradedBoxReachTheirCellsOnTheDistributedLeaf)
             BOOST_CHECK_EQUAL(comm.max(local[c + 1]), serial[c + 1]);
         }
     }
+    removeDeck(comm, deck_file);
+}
+
+namespace {
+
+using ElementContext = Opm::GetPropType<TypeTag, Opm::Properties::ElementContext>;
+using BlockValues = std::map<std::pair<std::string, int>, double>;
+using LgrBlockValues = std::map<std::tuple<std::string, int, int>, double>;
+
+std::unique_ptr<Simulator> runDeckWithOutput(const std::string& deck_file, const std::string& output_dir)
+{
+    return Opm::initSimulator<TypeTag>(deck_file.c_str(), "test_lgr_flat_leaf_trans",
+                                       /*threads_per_process=*/1, "normal",
+                                       { "--lgr-backend=conforming",
+                                         "--refine-before-redistribute=true",
+                                         "--output-dir=" + output_dir });
+}
+
+// The B* and LB* values of the cells this process owns, evaluated as the writer
+// evaluates them.
+std::pair<BlockValues, LgrBlockValues> blockValues(Simulator& simulator)
+{
+    auto& outputModule = simulator.problem().eclWriter().mutableOutputModule();
+    ElementContext elemCtx(simulator);
+    outputModule.setupExtractors(/*isSubStep=*/false, /*reportStepNum=*/0);
+    for (const auto& elem : elements(simulator.gridView(), Dune::Partitions::interior)) {
+        elemCtx.updatePrimaryStencil(elem);
+        elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+        outputModule.processElementBlockData(elemCtx);
+    }
+    outputModule.clearExtractors();
+    return { outputModule.getBlockData(), outputModule.getLgrBlockData() };
+}
+
+// Each value is held by one process alone, and is the serial one.
+template <class Key>
+void checkAgainstSerial(const Opm::Parallel::Communication& comm,
+                        const std::map<Key, double>& serial,
+                        const std::map<Key, double>& local)
+{
+    BOOST_CHECK_EQUAL(comm.sum(static_cast<int>(local.size())), static_cast<int>(serial.size()));
+    for (const auto& [key, value] : serial) {
+        const auto it = local.find(key);
+        BOOST_CHECK_EQUAL(comm.sum(it != local.end() ? 1 : 0), 1);
+        const double parallel = comm.sum(it != local.end() ? it->second : 0.0);
+        BOOST_CHECK_CLOSE(parallel, value, 1.0e-8);
+    }
+}
+
+} // Anonymous namespace
+
+// Refined before load balancing, the LB* vectors of refined cells take the
+// values of the refined grid of a serial run, on the process that owns each
+// cell; a B* vector of a coarse cell keeps its value; a B* vector of a cell
+// that the box refines away is dropped, as in the serial run.
+BOOST_AUTO_TEST_CASE(BlockVectorsOfTheDistributedLeafAreThoseOfTheRefinedGrid)
+{
+    const auto comm = Opm::FlowGenericVanguard::comm();
+    const auto deck_file = writeDeck(comm, deck("16*2000", "", R"(SUMMARY
+BPR
+ 1 1 1 /
+ 2 2 1 /
+/
+LBPR
+ 'LGR1' 1 1 1 /
+ 'LGR1' 4 4 4 /
+ 'LGR1' 2 3 2 /
+/
+)"));
+    const auto dir = std::filesystem::path(deck_file).parent_path();
+
+#if HAVE_MPI
+    Opm::FlowGenericVanguard::setCommunication(std::make_unique<Opm::Parallel::Communication>(MPI_COMM_SELF));
+#endif
+    BlockValues serialB;
+    LgrBlockValues serialLB;
+    {
+        const auto simulator = runDeckWithOutput(deck_file, (dir / ("serial" + std::to_string(comm.rank()))).string());
+        BOOST_REQUIRE_EQUAL(simulator->vanguard().grid().maxLevel(), 1);
+        std::tie(serialB, serialLB) = blockValues(*simulator);
+    }
+#if HAVE_MPI
+    Opm::FlowGenericVanguard::setCommunication(std::make_unique<Opm::Parallel::Communication>());
+#endif
+    // Cell (2,2,1) is refined away; three refined cells are addressed.
+    BOOST_REQUIRE_EQUAL(serialB.size(), 1U);
+    BOOST_REQUIRE_EQUAL(serialB.count({ "BPR", 1 }), 1U);
+    BOOST_REQUIRE_EQUAL(serialLB.size(), 3U);
+
+    const auto simulator = runDeckWithOutput(deck_file, (dir / "parallel").string());
+    const auto [localB, localLB] = blockValues(*simulator);
+    checkAgainstSerial(comm, serialB, localB);
+    checkAgainstSerial(comm, serialLB, localLB);
+
     removeDeck(comm, deck_file);
 }
