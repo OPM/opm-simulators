@@ -607,6 +607,10 @@ initializeWellPerfData()
             missingCells = "Connection cells of a well were not found "
                            "in grid on another rank";
         }
+        if (this->continueOnMissingWellConnections()) {
+            OpmLog::info(missingCells);
+            return;
+        }
         OPM_THROW(std::runtime_error, missingCells);
     }
 }
