@@ -515,7 +515,7 @@ public:
                           "reduce the extent of the refinement box(es).");
             }
 
-            this->grid_->setPartitionCellGroups(std::move(cellGroups), halo);
+            this->grid_->setPartitionCartesianIdxGroups(std::move(cellGroups), halo);
             OpmLog::info("Keeping " + std::to_string(numGroups)
                          + " LGR region(s) (with halo) together for load balancing.");
             return true;
