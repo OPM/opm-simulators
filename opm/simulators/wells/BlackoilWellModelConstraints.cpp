@@ -436,7 +436,8 @@ updateInjectionGroupControl(const Group& group,
             groupStateHelper().updateWellRatesFromGroupTargetScale(changed_this.second,
                                                            group,
                                                            /*is_injector=*/true,
-                                                           well_state);
+                                                           well_state,
+                                                           phase);
             changed = true;
         }
     }

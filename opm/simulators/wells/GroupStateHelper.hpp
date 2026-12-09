@@ -597,10 +597,17 @@ public:
         return *this->well_state_;
     }
 
+    /// \brief Scale the rates of the wells under group control below a group.
+    ///
+    /// \param injection_phase When set (with is_injector true), only the injectors
+    ///        of this phase are scaled, and a subgroup stops the recursion only if
+    ///        it has its own control for this phase.  When not set, injectors of
+    ///        all phases are scaled.
     void updateWellRatesFromGroupTargetScale(const Scalar scale,
                                              const Group& group,
                                              bool is_injector,
-                                             WellState<Scalar, IndexTraits>& well_state) const;
+                                             WellState<Scalar, IndexTraits>& well_state,
+                                             std::optional<Phase> injection_phase = std::nullopt) const;
 
     /// \brief The contribution of a single well to a group rate sum.
     ///

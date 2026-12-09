@@ -1815,13 +1815,17 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
     const Scalar scale,
     const Group& group,
     bool is_injector,
-    WellState<Scalar, IndexTraits>& well_state) const
+    WellState<Scalar, IndexTraits>& well_state,
+    std::optional<Phase> injection_phase) const
 {
     OPM_TIMEFUNCTION();
     for (const std::string& group_name : group.groups()) {
         bool individual_control = false;
         if (is_injector) {
             for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
+                if (injection_phase.has_value() && phase != *injection_phase) {
+                    continue;
+                }
                 const Group::InjectionCMode& current_group_control
                     = this->groupState().injection_control(group_name, phase);
                 individual_control = individual_control
@@ -1836,7 +1840,8 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
         }
         if (!individual_control) {
             const Group& group_tmp = this->schedule_.getGroup(group_name, this->report_step_);
-            this->updateWellRatesFromGroupTargetScale(scale, group_tmp, is_injector, well_state);
+            this->updateWellRatesFromGroupTargetScale(scale, group_tmp, is_injector,
+                                                      well_state, injection_phase);
         }
     }
 
@@ -1849,6 +1854,17 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
 
         if (well_tmp.isInjector() && !is_injector)
             continue;
+
+        if (is_injector && injection_phase.has_value()) {
+            const auto injector_type
+                = well_tmp.injectionControls(this->summary_state_).injector_type;
+            const bool same_phase
+                = (*injection_phase == Phase::WATER && injector_type == InjectorType::WATER)
+                || (*injection_phase == Phase::OIL && injector_type == InjectorType::OIL)
+                || (*injection_phase == Phase::GAS && injector_type == InjectorType::GAS);
+            if (!same_phase)
+                continue;
+        }
 
         const auto well_index = well_state.index(well_name);
         if (!well_index.has_value())
