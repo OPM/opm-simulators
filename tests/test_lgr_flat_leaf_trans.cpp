@@ -55,6 +55,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 using SimulatorFixture = Opm::SimulatorFixture;
 BOOST_GLOBAL_FIXTURE(SimulatorFixture);
@@ -345,6 +346,149 @@ EQUALS
     }
     else {
         BOOST_CHECK_NO_THROW(runDeck(deck_file));
+    }
+    removeDeck(comm, deck_file);
+}
+
+namespace {
+
+// A 5x5x2 grid with a graded box: its three host columns hold 2, 3 and 4 refined
+// columns in I (NXFIN) and 4, 3 and 2 in J (NYFIN).  Three wells perforate one
+// refined cell each: in a corner host, in the opposite corner host and in the
+// middle host.
+std::string gradedDeck()
+{
+    return R"(RUNSPEC
+DIMENS
+ 5 5 2 /
+OIL
+WATER
+METRIC
+START
+ 1 'JAN' 2020 /
+EQLDIMS
+/
+TABDIMS
+/
+WELLDIMS
+ 3 1 1 3 /
+GRID
+CARFIN
+'LGR1' 2 4 2 4 1 2 9 9 2 /
+NXFIN
+ 2 3 4 /
+NYFIN
+ 4 3 2 /
+ENDFIN
+DX
+ 50*100 /
+DY
+ 50*50 /
+DZ
+ 25*10 25*20 /
+TOPS
+ 25*2000 /
+PORO
+ 50*0.25 /
+PERMX
+ 50*100 /
+PERMY
+ 50*200 /
+PERMZ
+ 50*10 /
+PROPS
+SWOF
+ 0.2 0.0 1.0 0
+ 1.0 1.0 0.0 0 /
+PVTW
+ 200 1.0 4e-5 0.5 0 /
+PVDO
+ 100 1.05 1.0
+ 300 1.03 1.0 /
+DENSITY
+ 800 1000 1 /
+ROCK
+ 200 1e-5 /
+SOLUTION
+EQUIL
+ 2000 200 2100 0 1000 0 /
+SCHEDULE
+WELSPECL
+ 'LP1' 'G1' 'LGR1' 1 1 1* 'OIL' /
+ 'LP2' 'G1' 'LGR1' 9 9 1* 'OIL' /
+ 'LP3' 'G1' 'LGR1' 4 6 1* 'OIL' /
+/
+COMPDATL
+ 'LP1' 'LGR1' 1 1 1 1 'OPEN' 2* 0.2 /
+ 'LP2' 'LGR1' 9 9 2 2 'OPEN' 2* 0.2 /
+ 'LP3' 'LGR1' 4 6 1 1 'OPEN' 2* 0.2 /
+/
+WCONPROD
+ 'LP*' 'OPEN' 'BHP' 5* 100 /
+/
+TSTEP
+ 1 /
+END
+)";
+}
+
+// The parent Cartesian index and the index in the parent of the cell of each
+// well connection; -1 where this process does not hold the cell.
+std::vector<int> connectionCells(const Simulator& simulator)
+{
+    const auto& vanguard = simulator.vanguard();
+    const auto& gridView = vanguard.gridView();
+    std::vector<int> idxInParent(gridView.size(0), -1);
+    for (const auto& elem : elements(gridView)) {
+        idxInParent[gridView.indexSet().index(elem)] = elem.getIdxInParentCell();
+    }
+    std::vector<int> cells;
+    for (const auto& name : { "LP1", "LP2", "LP3" }) {
+        for (const auto& conn : vanguard.schedule().getWell(name, 0).getConnections()) {
+            const int idx = vanguard.compressedIndexForConnection(conn);
+            cells.push_back(idx < 0 ? -1 : static_cast<int>(vanguard.cartesianIndex(idx)));
+            cells.push_back(idx < 0 ? -1 : idxInParent[idx]);
+        }
+    }
+    return cells;
+}
+
+} // Anonymous namespace
+
+// Refined before load balancing, each well connection of a graded box reaches
+// the cell it reaches on the refined grid of a serial run: the same parent cell
+// and the same place in it, counted with that host's own numbers of children.
+BOOST_AUTO_TEST_CASE(ConnectionsOfAGradedBoxReachTheirCellsOnTheDistributedLeaf)
+{
+    const auto comm = Opm::FlowGenericVanguard::comm();
+    const auto deck_file = writeDeck(comm, gradedDeck());
+
+#if HAVE_MPI
+    Opm::FlowGenericVanguard::setCommunication(std::make_unique<Opm::Parallel::Communication>(MPI_COMM_SELF));
+#endif
+    std::vector<int> serial;
+    {
+        const auto simulator = runDeck(deck_file);
+        BOOST_REQUIRE_EQUAL(simulator->vanguard().grid().maxLevel(), 1);
+        serial = connectionCells(*simulator);
+    }
+#if HAVE_MPI
+    Opm::FlowGenericVanguard::setCommunication(std::make_unique<Opm::Parallel::Communication>());
+#endif
+    // Three connections, each a refined cell of a host of the box.
+    BOOST_REQUIRE_EQUAL(serial.size(), 6U);
+    BOOST_REQUIRE(std::ranges::none_of(serial, [](const int v) { return v < 0; }));
+
+    std::unique_ptr<Simulator> simulator;
+    BOOST_REQUIRE_NO_THROW(simulator = runDeck(deck_file));
+    const auto local = connectionCells(*simulator);
+    BOOST_REQUIRE_EQUAL(local.size(), serial.size());
+    for (std::size_t c = 0; c < serial.size(); c += 2) {
+        BOOST_TEST_CONTEXT("connection " << c / 2) {
+            BOOST_CHECK_EQUAL(comm.sum(local[c] >= 0 ? 1 : 0), 1);
+            BOOST_CHECK_EQUAL(comm.max(local[c]), serial[c]);
+            BOOST_CHECK_EQUAL(comm.max(local[c + 1]), serial[c + 1]);
+        }
     }
     removeDeck(comm, deck_file);
 }
