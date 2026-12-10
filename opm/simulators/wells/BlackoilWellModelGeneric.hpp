@@ -744,6 +744,8 @@ protected:
 
     BlackoilWellModelNetworkGeneric<Scalar,IndexTraits>& genNetwork_;
     bool enable_state_rollback_{false};
+    // --action-keep-well-state
+    bool action_keep_well_state_{false};
 
     /// Effective status applied during time-step setup to a well closed in
     /// WellTestState.
