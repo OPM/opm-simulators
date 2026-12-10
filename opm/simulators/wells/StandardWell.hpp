@@ -384,6 +384,7 @@ namespace Opm
                                  const int perf,
                                  WellStateType& well_state,
                                  std::vector<RateVector>& connectionRates,
+                                 const bool allow_cf,
                                  std::vector<EvalWell>& cq_s,
                                  EvalWell& water_flux_s,
                                  EvalWell& cq_s_zfrac_effective,

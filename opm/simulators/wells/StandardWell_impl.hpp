@@ -392,6 +392,8 @@ namespace Opm
 
         auto& perf_data = ws.perf_data;
         auto& perf_rates = perf_data.phase_rates;
+        // Once for the well: for a distributed well this is a decision of all its processes.
+        const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
         // A perforation's failure is its rank's alone; the well's ranks fail together
         // before the collectives below.
         std::optional<std::string> perf_failure;
@@ -401,7 +403,7 @@ namespace Opm
             std::vector<EvalWell> cq_s(this->num_conservation_quantities_, 0.0);
             EvalWell water_flux_s{0.0};
             EvalWell cq_s_zfrac_effective{0.0};
-            calculateSinglePerf(simulator, perf, well_state, connectionRates,
+            calculateSinglePerf(simulator, perf, well_state, connectionRates, allow_cf,
                                 cq_s, water_flux_s, cq_s_zfrac_effective, deferred_logger);
 
             // Equation assembly for this perforation.
@@ -512,12 +514,12 @@ namespace Opm
                         const int perf,
                         WellStateType& well_state,
                         std::vector<RateVector>& connectionRates,
+                        const bool allow_cf,
                         std::vector<EvalWell>& cq_s,
                         EvalWell& water_flux_s,
                         EvalWell& cq_s_zfrac_effective,
                         DeferredLogger& deferred_logger) const
     {
-        const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
         const EvalWell& bhp = this->primary_variables_.eval(Bhp);
         const int cell_idx = this->well_cells_[perf];
         const auto& intQuants = simulator.model().intensiveQuantities(cell_idx, /*timeIdx=*/ 0);
