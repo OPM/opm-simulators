@@ -535,8 +535,11 @@ getInjectionGroupTarget(
             // Without a control of its own for this phase and control mode, the
             // slave's GCONINJE must not take part in the minimum: its item is zero
             // when defaulted, and without a GCONINJE record for the phase there is
-            // no target to read at all.
-            if (!group.has_control(injection_phase, cmode)) {
+            // no target to read at all. SALE of a GCONSALE group is its own mode.
+            const bool is_sale_mode = injection_phase == Phase::GAS
+                && cmode == Group::InjectionCMode::SALE
+                && this->schedule_[this->report_step_].gconsale().has(group.name());
+            if (!is_sale_mode && !group.has_control(injection_phase, cmode)) {
                 return master_target;
             }
             Scalar slave_target = this->getInjectionGroupTargetForMode_(
