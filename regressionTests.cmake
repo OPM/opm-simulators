@@ -3501,6 +3501,28 @@ add_test_compareECLFiles(
     --enable-tuning=true
 )
 
+# A producer that can not operate is to be shut (no crossflow) or stopped (crossflow)
+foreach(case IN ITEMS
+    DEAD_WELL-SHUT
+    DEAD_WELL-STOP)
+  add_test_compareECLFiles(
+    CASENAME
+      ${case}
+    FILENAME
+      ${case}
+    SIMULATOR
+      flow
+    DEV_SIMULATOR
+      flow_oilwater
+    ABS_TOL
+      ${abs_tol}
+    REL_TOL
+      ${rel_tol}
+    DIR
+      dead_well
+  )
+endforeach()
+
 add_test_compareECLFiles(
   CASENAME
     rxft_smry
