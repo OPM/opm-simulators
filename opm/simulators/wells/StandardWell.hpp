@@ -42,6 +42,7 @@
 #include <dune/common/dynvector.hh>
 #include <dune/common/dynmatrix.hh>
 
+#include <array>
 #include <memory>
 #include <optional>
 
@@ -98,6 +99,22 @@ namespace Opm
         // gas phases are present so that Rs/Rv are stored in the fluid state.
         static constexpr bool compositionSwitchEnabled =
             Indices::compositionSwitchIdx != std::numeric_limits<unsigned>::max();
+
+        template <typename ValueType>
+        using PhaseValues = std::array<ValueType, FluidSystem::numPhases>;
+
+        // Reservoir volumes of the free phases of a mixture with the given component surface
+        // volumes, both by canonical phase index. Rs/Rv couple gas and oil, Rsw/Rvw gas and
+        // water, and the factor of an inactive transfer is zero. An inactive phase takes a zero
+        // surface volume and a nonzero inverse formation volume factor.
+        template <typename ValueType>
+        static PhaseValues<ValueType>
+        freePhaseVolumes(const PhaseValues<ValueType>& surface_volumes,
+                         const PhaseValues<ValueType>& inv_b,
+                         const ValueType& rs,
+                         const ValueType& rv,
+                         const ValueType& rsw,
+                         const ValueType& rvw);
 
         // True when the fluid state stores a temperature, also in thermal modes without an
         // energy equation.

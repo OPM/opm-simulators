@@ -292,3 +292,78 @@ BOOST_AUTO_TEST_CASE(TestBehavoir) {
         BOOST_CHECK(well->numStaticWellEq== 4);
     }
 }
+
+BOOST_AUTO_TEST_CASE(FreePhaseVolumes)
+{
+    using FluidSystem = StandardWell::FluidSystem;
+    using Values = StandardWell::PhaseValues<double>;
+    constexpr auto water = FluidSystem::waterPhaseIdx;
+    constexpr auto oil = FluidSystem::oilPhaseIdx;
+    constexpr auto gas = FluidSystem::gasPhaseIdx;
+
+    Values inv_b{};
+    inv_b[water] = 0.95;
+    inv_b[oil] = 0.8;
+    inv_b[gas] = 0.01;
+
+    const auto surface = [](const double w, const double o, const double g)
+    {
+        Values q{};
+        q[water] = w;
+        q[oil] = o;
+        q[gas] = g;
+        return q;
+    };
+
+    // the free phases and what they carry of the other components add up to the surface volumes
+    const auto check_balance = [&inv_b](const Values& q, const Values& volumes,
+                                        const double rs, const double rv,
+                                        const double rsw, const double rvw)
+    {
+        const double free_water = volumes[water] * inv_b[water];
+        const double free_oil = volumes[oil] * inv_b[oil];
+        const double free_gas = volumes[gas] * inv_b[gas];
+        BOOST_CHECK_CLOSE(free_water + rvw * free_gas, q[water], 1.0e-10);
+        BOOST_CHECK_CLOSE(free_oil + rv * free_gas, q[oil], 1.0e-10);
+        BOOST_CHECK_CLOSE(free_gas + rs * free_oil + rsw * free_water, q[gas], 1.0e-10);
+    };
+
+    // gas dissolved in water only: the dissolved gas is not free gas
+    {
+        const auto q = surface(1.0, 0.0, 10.0);
+        const auto volumes = StandardWell::freePhaseVolumes(q, inv_b, 0.0, 0.0, 2.0, 0.0);
+        BOOST_CHECK_CLOSE(volumes[gas], 8.0 / 0.01, 1.0e-10);
+        BOOST_CHECK_CLOSE(volumes[water], 1.0 / 0.95, 1.0e-10);
+        BOOST_CHECK_EQUAL(volumes[oil], 0.0);
+        check_balance(q, volumes, 0.0, 0.0, 2.0, 0.0);
+    }
+
+    // water vaporized in gas only: the vaporized water is not free water
+    {
+        const auto q = surface(1.0, 0.0, 100.0);
+        const auto volumes = StandardWell::freePhaseVolumes(q, inv_b, 0.0, 0.0, 0.0, 0.004);
+        BOOST_CHECK_CLOSE(volumes[gas], 100.0 / 0.01, 1.0e-10);
+        BOOST_CHECK_CLOSE(volumes[water], 0.6 / 0.95, 1.0e-10);
+        BOOST_CHECK_EQUAL(volumes[oil], 0.0);
+        check_balance(q, volumes, 0.0, 0.0, 0.0, 0.004);
+    }
+
+    // both gas-water transfers
+    {
+        const auto q = surface(1.0, 0.0, 100.0);
+        const auto volumes = StandardWell::freePhaseVolumes(q, inv_b, 0.0, 0.0, 2.0, 0.004);
+        BOOST_CHECK_CLOSE(volumes[gas], 98.0 / 0.992 / 0.01, 1.0e-10);
+        check_balance(q, volumes, 0.0, 0.0, 2.0, 0.004);
+    }
+
+    // water vaporized in gas with an oil phase: the gas-oil split sets the free gas
+    {
+        const auto q = surface(1.0, 5.0, 100.0);
+        const auto volumes = StandardWell::freePhaseVolumes(q, inv_b, 10.0, 0.001, 0.0, 0.004);
+        const double free_gas = 50.0 / 0.99;
+        BOOST_CHECK_CLOSE(volumes[gas], free_gas / 0.01, 1.0e-10);
+        BOOST_CHECK_CLOSE(volumes[oil], (5.0 - 0.001 * free_gas) / 0.8, 1.0e-10);
+        BOOST_CHECK_CLOSE(volumes[water], (1.0 - 0.004 * free_gas) / 0.95, 1.0e-10);
+        check_balance(q, volumes, 10.0, 0.001, 0.0, 0.004);
+    }
+}
