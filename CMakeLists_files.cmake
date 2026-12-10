@@ -527,6 +527,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_flashphasepresence.cpp
   tests/test_flexiblesolver.cpp
   tests/test_GasSatfuncConsistencyChecks.cpp
+  tests/test_gconsale.cpp
   tests/test_gconsump.cpp
   tests/test_glift1.cpp
   tests/test_graphcoloring.cpp
@@ -817,6 +818,7 @@ list (APPEND TEST_DATA_FILES
   tests/options_system_cprw_approx_wells.json
   tests/options_system_cprw_approx_wells_bad_outer.json
   tests/options_system_cprw_complete.json
+  tests/GCONSALE.DATA
   tests/GCONSUMP.DATA
   tests/GCONSUMP_COMPLEX.DATA
   tests/GROUP_HIGHER_CONSTRAINTS.DATA
