@@ -127,7 +127,7 @@ struct MaxWellStatusSwitchInInnerIterWells { static constexpr int value = 99; };
 struct MaxWellStatusSwitchForWells { static constexpr int value = 99; };
 struct ShutUnsolvableWells { static constexpr bool value = true; };
 struct AlternativeWellRateInit { static constexpr bool value = true; };
-struct ActionKeepWellState { static constexpr bool value = false; };
+struct ActionKeepWellState { static constexpr bool value = true; };
 struct StrictOuterIterWells { static constexpr int value = 6; };
 struct StrictInnerIterWells { static constexpr int value = 40; };
 
