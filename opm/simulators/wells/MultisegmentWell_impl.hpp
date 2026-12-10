@@ -1824,7 +1824,8 @@ namespace Opm
             converged = report.converged();
             if (this->parallel_well_info_.communication().size() > 1 &&
                 this->parallel_well_info_.communication().max(converged) != this->parallel_well_info_.communication().min(converged)) {
-                OPM_THROW(std::runtime_error, fmt::format("Misalignment of the parallel simulation run in iterateWellEqWithSwitching - the well calculation for well {} succeeded some ranks but failed on other ranks.", this->name()));
+                // Thrown on all the well's ranks at once, and handled as a failed inner solve.
+                OPM_THROW_NOLOG(NumericalProblem, fmt::format("Misalignment of the parallel simulation run in iterateWellEqWithSwitching - the well calculation for well {} succeeded some ranks but failed on other ranks.", this->name()));
             }
             if (converged) {
                 // if equations are sufficiently linear they might converge in less than min_its_after_switch
@@ -1954,6 +1955,10 @@ namespace Opm
         const unsigned watCompIdx = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx) ?
             FluidSystem::canonicalToActiveCompIdx(FluidSystem::waterCompIdx) : 0;
 
+        // A perforation's failure is its rank's alone; the well's ranks fail together
+        // before the collectives below.
+        std::optional<std::string> perf_failure;
+        try {
         for (int seg = 0; seg < nseg; ++seg) {
             // calculating the perforation rate for each perforation that belongs to this segment
             const EvalWell seg_pressure = this->primary_variables_.getSegmentPressure(seg);
@@ -2016,6 +2021,10 @@ namespace Opm
                 }
             }
         }
+        } catch (const NumericalProblem& e) {
+            perf_failure = e.what();
+        }
+        this->throwPerforationFailureOnAllRanks(perf_failure);
         if (this->parallel_well_info_.communication().size() > 1) {
             // accumulate resWell_ and duneD_ in parallel to get effects of all perforations (might be distributed),
             // together with the energy rate in thermal runs

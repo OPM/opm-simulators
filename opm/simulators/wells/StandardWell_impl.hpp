@@ -392,6 +392,10 @@ namespace Opm
 
         auto& perf_data = ws.perf_data;
         auto& perf_rates = perf_data.phase_rates;
+        // A perforation's failure is its rank's alone; the well's ranks fail together
+        // before the collectives below.
+        std::optional<std::string> perf_failure;
+        try {
         for (int perf = 0; perf < this->number_of_local_perforations_; ++perf) {
             // Calculate perforation quantities.
             std::vector<EvalWell> cq_s(this->num_conservation_quantities_, 0.0);
@@ -438,6 +442,10 @@ namespace Opm
                                     this->linSys_);
             }
         }
+        } catch (const NumericalProblem& e) {
+            perf_failure = e.what();
+        }
+        this->throwPerforationFailureOnAllRanks(perf_failure);
         // Update the connection
         this->connectionRates_ = connectionRates;
 

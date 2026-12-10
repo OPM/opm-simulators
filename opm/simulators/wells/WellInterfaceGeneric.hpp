@@ -152,6 +152,10 @@ public:
 
     const ParallelWellInfo<Scalar>& parallelWellInfo() const { return parallel_well_info_; }
 
+    /// Throw a NumericalProblem on all the ranks sharing this well if any of them
+    /// had \p failure in its own perforations. Collective over the well's ranks.
+    void throwPerforationFailureOnAllRanks(const std::optional<std::string>& failure) const;
+
     const std::vector<Scalar>& perfDepth() const { return perf_depth_; }
 
     std::vector<Scalar>& perfDepth() { return perf_depth_; }

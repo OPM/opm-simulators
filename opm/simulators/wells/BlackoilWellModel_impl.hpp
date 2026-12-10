@@ -62,6 +62,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <exception>
 #include <iomanip>
 #include <optional>
 #include <utility>
@@ -1566,10 +1567,22 @@ namespace Opm {
     prepareWellsBeforeAssembling(const double dt)
     {
         OPM_TIMEFUNCTION();
+        // A rank that left this loop at a failing well would meet the next
+        // distributed well's collectives alone: finish it, then fail together.
+        std::string failed;
         for (auto& well : well_container_) {
-            well->prepareWellBeforeAssembling(
-                simulator_, dt, this->groupStateHelper(), this->wellState()
-            );
+            try {
+                well->prepareWellBeforeAssembling(
+                    simulator_, dt, this->groupStateHelper(), this->wellState()
+                );
+            } catch (const std::exception& e) {
+                failed += fmt::format(" {} ({})", well->name(), e.what());
+            }
+        }
+        if (this->comm().max(failed.empty() ? 0 : 1) > 0) {
+            const std::string msg = failed.empty() ? std::string{"A well solve failed on another rank"}
+                                                   : "Well solves failed:" + failed;
+            OPM_THROW_NOLOG(NumericalProblem, msg);
         }
     }
 
@@ -1585,9 +1598,20 @@ namespace Opm {
         // on one of them (WetGasPvt::saturationPressure might throw if not converged)
         OPM_BEGIN_PARALLEL_TRY_CATCH();
 
+        // Each rank goes through all its wells, so the distributed ones stay in step.
+        std::exception_ptr failure;
         for (auto& well: well_container_) {
-            well->assembleWellEqWithoutIteration(simulator_, this->groupStateHelper(), dt, this->wellState(),
-                                                 /*solving_with_zero_rate=*/false);
+            try {
+                well->assembleWellEqWithoutIteration(simulator_, this->groupStateHelper(), dt, this->wellState(),
+                                                     /*solving_with_zero_rate=*/false);
+            } catch (...) {
+                if (!failure) {
+                    failure = std::current_exception();
+                }
+            }
+        }
+        if (failure) {
+            std::rethrow_exception(failure);
         }
         OPM_END_PARALLEL_TRY_CATCH_LOG(deferred_logger, "BlackoilWellModel::assembleWellEqWithoutIteration failed: ",
                                        this->terminal_output_, grid().comm());
@@ -2251,7 +2275,11 @@ namespace Opm {
                         simulator_, this->groupStateHelper(), this->wellState()
                     );
                 } catch (const std::exception& e) {
-                    const std::string msg = "Compute initial well solution for " + well->name() + " initially failed. Continue with the previous rates";
+                    const std::string msg = fmt::format("Compute initial well solution for {} initially failed "
+                                                        "(rank {} of {} sharing it: {}). Continue with the previous rates",
+                                                        well->name(),
+                                                        well->parallelWellInfo().communication().rank(),
+                                                        well->parallelWellInfo().communication().size(), e.what());
                     deferred_logger.warning("WELL_INITIAL_SOLVE_FAILED", msg);
                 }
             }

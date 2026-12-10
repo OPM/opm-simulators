@@ -693,7 +693,10 @@ namespace Opm
             }
 
         } catch (NumericalProblem& e ) {
-            const std::string msg = "Inner well iterations failed for well " + this->name() + " Treat the well as unconverged. ";
+            const std::string msg = fmt::format("Inner well iterations failed for well {} (rank {} of {} sharing it: {}) "
+                                                "Treat the well as unconverged. ", this->name(),
+                                                this->parallel_well_info_.communication().rank(),
+                                                this->parallel_well_info_.communication().size(), e.what());
             deferred_logger.warning("INNER_ITERATION_FAILED", msg);
             converged = false;
             solve_threw = true;
@@ -702,7 +705,13 @@ namespace Opm
         // otherwise be the starting point for the next solve of the well. This is also checked when the solve
         // reports convergence, as the convergence check might not detect non-finite residuals.
         // Unconverged solves with a finite state keep their (partial) progress.
-        if (well_state.well(this->indexOfWell()).restoreIfDiverged(ws_before_solve, solve_threw)) {
+        // The ranks sharing the well restore and re-assemble together.
+        bool restore = well_state.well(this->indexOfWell()).restoreIfDiverged(ws_before_solve, solve_threw);
+        if (this->parallel_well_info_.communication().size() > 1
+            && this->parallel_well_info_.communication().max(restore ? 1 : 0) > 0 && !restore) {
+            restore = well_state.well(this->indexOfWell()).restoreIfDiverged(ws_before_solve, /*solve_threw=*/true);
+        }
+        if (restore) {
             converged = false;
             // The primary variables used by the assembly, and the cached well equations whose residuals
             // are checked at the start of the next solve, are still from the failed iterate.
