@@ -270,6 +270,26 @@ wellTestALQ()
     return {cur_alq, success};
 }
 
+template<typename Scalar, typename IndexTraits>
+std::optional<Scalar>
+GasLiftSingleWellGeneric<Scalar, IndexTraits>::
+nextFlowingALQ() const
+{
+    if (!this->optimize_ || this->increment_ <= 0 || this->orig_alq_ >= this->max_alq_
+        || checkALQequal_(this->orig_alq_, this->max_alq_)) {
+        return std::nullopt;
+    }
+    const Scalar bhp = this->well_state_.well(this->well_name_).bhp;
+    const Scalar first_alq = std::min(this->orig_alq_ + this->increment_, this->max_alq_);
+    auto [rates, flowing_alq] = findFirstFlowingALQ_(first_alq, [&](Scalar alq) {
+        return computeLimitedWellRatesWithALQ_(alq, bhp);
+    });
+    if (!rates) {
+        return std::nullopt;
+    }
+    return flowing_alq;
+}
+
 /****************************************
  * Protected methods in alphabetical order
  ****************************************/
@@ -308,6 +328,10 @@ addOrSubtractAlqIncrement_(Scalar alq, bool increase) const
                 alq = 0.0;
                 limited = true;
             }
+        }
+        if (alq < this->floor_alq_) {
+            alq = this->floor_alq_;
+            limited = true;
         }
     }
     std::optional<Scalar> alq_opt {alq};
@@ -1099,11 +1123,9 @@ reduceALQtoGroupTarget(const Scalar orig_alq,
     RatesAndBhp rates {orig_rates};
     Scalar temp_alq = orig_alq;
     while (!stop_this_iteration) {
-        if (temp_alq == 0)
+        if (temp_alq <= this->floor_alq_)
             break;
-        temp_alq -= this->increment_;
-        if (temp_alq < 0)
-            temp_alq = 0;
+        temp_alq = std::max(temp_alq - this->increment_, this->floor_alq_);
         auto new_rates = computeWellRatesWithALQ_(temp_alq, rates.bhp);
         if (!new_rates)
             break;
@@ -1141,11 +1163,9 @@ reduceALQtoWellTarget_(const Scalar orig_alq,
     Scalar temp_alq = alq;
     std::optional<LimitedRatesAndBhp> new_rates = rates;
     while (true) {
-        if (temp_alq == 0)
+        if (temp_alq <= this->floor_alq_)
             break;
-        temp_alq -= this->increment_;
-        if (temp_alq < 0)
-            temp_alq = 0;
+        temp_alq = std::max(temp_alq - this->increment_, this->floor_alq_);
 
         auto temp_rates = computeLimitedWellRatesWithALQ_(temp_alq, (*new_rates).bhp);
         if (!temp_rates)
@@ -1467,6 +1487,9 @@ setAlqMinRate_(const GasLiftWell& well)
                             " Resetting value.");
         }
     }
+    // Unlike the minimum, the floor holds even if the well meets its targets with less lift gas
+    this->floor_alq_ = std::min(this->well_state_.well(this->well_name_).alq_state.get_floor(),
+                                this->max_alq_);
 }
 
 template<typename Scalar, typename IndexTraits>

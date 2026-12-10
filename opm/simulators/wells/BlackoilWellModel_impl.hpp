@@ -2041,12 +2041,25 @@ namespace Opm {
         OPM_TIMEFUNCTION();
         auto logger_guard = this->groupStateHelper().pushLogger();
         auto& local_deferredLogger = this->groupStateHelper().deferredLogger();
+        using GLiftEclWells = typename GasLiftGroupInfo<Scalar, IndexTraits>::GLiftEclWells;
+        GLiftEclWells ecl_well_map;
+        const bool glo_active = this->schedule().glo(simulator_.episodeIndex()).active();
+        if (glo_active) {
+            gaslift_.initGliftEclWellMap(well_container_, ecl_well_map);
+        }
         for (const auto& well : well_container_) {
             const auto& wname = well->name();
             const auto wasClosed = wellTestState.well_is_closed(wname);
             well->checkWellOperability(simulator_,
                                        this->wellState(),
                                        this->groupStateHelper());
+            // a producer under gas lift optimization may flow with more lift gas
+            if (glo_active && !wasClosed && !well->isOperableAndSolvable()) {
+                well->gliftIncreaseALQToFlow(simulator_,
+                                             this->wellState(),
+                                             this->groupStateHelper(),
+                                             ecl_well_map);
+            }
             const bool under_zero_target =
                 well->wellUnderZeroGroupRateTarget(this->groupStateHelper());
             well->updateWellTestState(this->wellState().well(wname),

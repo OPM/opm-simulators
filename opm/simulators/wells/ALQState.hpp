@@ -42,6 +42,11 @@ public:
     int  get_increment_count() const;
     int  get_decrement_count() const;
 
+    // Lift gas rate that kept the well flowing when it would otherwise have been shut at
+    // the end of a time step. Gas lift optimization only goes below it for group limits.
+    Scalar get_floor() const;
+    void set_floor(Scalar value);
+
     template<class Serializer>
     void serializeOp(Serializer& serializer)
     {
@@ -49,6 +54,7 @@ public:
         serializer(default_alq_);
         serializer(alq_increase_count_);
         serializer(alq_decrease_count_);
+        serializer(floor_alq_);
     }
 
     bool operator==(const ALQState&) const;
@@ -58,6 +64,7 @@ private:
     Scalar default_alq_{0.0};
     int alq_increase_count_{0};
     int alq_decrease_count_{0};
+    Scalar floor_alq_{0.0};
 };
 
 }

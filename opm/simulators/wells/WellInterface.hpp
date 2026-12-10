@@ -347,6 +347,14 @@ public:
                                              GLiftEclWells& ecl_well_map,
                                              DeferredLogger& deferred_logger);
 
+    // Raises the lift gas of an inoperable producer under gas lift optimization until it
+    // can flow at its THP limit. Returns true, keeping the raised lift gas, if the well is
+    // then operable.
+    bool gliftIncreaseALQToFlow(const Simulator& simulator,
+                                WellStateType& well_state,
+                                const GroupStateHelperType& groupStateHelper,
+                                GLiftEclWells& ecl_well_map);
+
     // check whether the well is operable under the current reservoir condition
     // mostly related to BHP limit and THP limit
     void updateWellOperability(const Simulator& simulator,

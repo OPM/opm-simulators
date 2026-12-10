@@ -482,6 +482,8 @@ init(const std::vector<Scalar>& cellPressures,
             // updateWellsDefaultALQ() below also resets it if the schedule changes the default.
             if (!new_well.events.hasEvent(WellState::event_mask)) {
                 new_well.alq_state = prev_well.alq_state;
+                // the lift gas floor only holds within the report step it was set in
+                new_well.alq_state.set_floor(0.0);
             }
 
             // Preserve the retained limit across time steps and shut periods

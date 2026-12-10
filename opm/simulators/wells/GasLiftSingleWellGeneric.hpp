@@ -115,6 +115,10 @@ public:
 
     std::pair<Scalar, bool> wellTestALQ();
 
+    // The smallest ALQ above the current one, in steps of the lift gas increment, with
+    // which the well can flow at its THP limit. Empty if there is none up to the maximum ALQ.
+    std::optional<Scalar> nextFlowingALQ() const;
+
     virtual const WellInterfaceGeneric<Scalar, IndexTraits>& getWell() const = 0;
 
 protected:
@@ -436,6 +440,7 @@ protected:
     Scalar increment_;
     Scalar max_alq_;
     Scalar min_alq_;
+    Scalar floor_alq_{0.0};
     Scalar orig_alq_;
     // Set by limitAlqToMax_() when it reduced the ALQ to the maximum. The group rates and the
     // well potentials are then reconciled with the reduced ALQ in getInitialRatesWithLimit_().

@@ -1599,6 +1599,59 @@ namespace Opm
     }
 
     template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    gliftIncreaseALQToFlow(const Simulator& simulator,
+                           WellStateType& well_state,
+                           const GroupStateHelperType& groupStateHelper,
+                           GLiftEclWells& ecl_well_map)
+    {
+        OPM_TIMEFUNCTION();
+        const auto& schedule = simulator.vanguard().schedule();
+        const auto& glo = schedule.glo(simulator.episodeIndex());
+        if (!this->isProducer() || !glo.active() || !glo.has_well(this->name())
+            || !glo.well(this->name()).use_glo()
+            || !this->wellHasTHPConstraints(simulator.vanguard().summaryState())) {
+            return false;
+        }
+
+        auto& deferred_logger = groupStateHelper.deferredLogger();
+        auto& alq_state = well_state.well(this->indexOfWell()).alq_state;
+        const Scalar old_alq = alq_state.get();
+        WellStateType well_state_copy = well_state;
+        auto glift = initializeGliftWellTest_<GasLiftSingleWell>(simulator,
+                                                                 well_state_copy,
+                                                                 groupStateHelper.groupState(),
+                                                                 ecl_well_map,
+                                                                 deferred_logger);
+        const auto flowing_alq = glift->nextFlowingALQ();
+        if (!flowing_alq) {
+            return false;
+        }
+
+        const Scalar alq = *flowing_alq;
+        alq_state.set(alq);
+        // updateWellOperability() leaves the solvable flag as it is
+        this->operability_status_.solvable = true;
+        updateWellOperability(simulator, well_state, groupStateHelper);
+        if (!this->isOperableAndSolvable()) {
+            alq_state.set(old_alq);
+            return false;
+        }
+        alq_state.set_floor(alq);
+
+        const auto& unit_system = schedule.getUnits();
+        const auto unit = unit_system.name(UnitSystem::measure::gas_surface_rate);
+        deferred_logger.info(fmt::format(
+            "Well {} can not flow at its THP limit with a lift gas rate of {} {}. "
+            "The lift gas rate is increased to {} {}.",
+            this->name(),
+            unit_system.from_si(UnitSystem::measure::gas_surface_rate, old_alq), unit,
+            unit_system.from_si(UnitSystem::measure::gas_surface_rate, alq), unit));
+        return true;
+    }
+
+    template<typename TypeTag>
     void
     WellInterface<TypeTag>::
     updateWellOperability(const Simulator& simulator,
