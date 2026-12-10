@@ -24,6 +24,8 @@
 #define OPM_INIT_STATE_EQUIL_IMPL_HPP
 
 #include <dune/grid/common/mcmgmapper.hh>
+#include <dune/grid/common/partitionset.hh>
+#include <dune/grid/common/rangegenerators.hh>
 
 #include <opm/common/OpmLog/OpmLog.hpp>
 
@@ -2028,6 +2030,22 @@ calcPressSatRsRv(const RMap& reg,
             if (regionIsEmpty[r]) //region is empty on all partitions
                 OpmLog::warning("Equilibration region " + std::to_string(r + 1)
                                  + " has no active cells");
+        }
+    }
+
+    if (materialLawManager.enablePpcwmax()) {
+        const ElementMapper elemMapper(gridView, Dune::mcmgElementLayout());
+        int numKeptSgu = 0;
+        for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
+            if (materialLawManager.swatinitKeptSgu(elemMapper.index(elem))) {
+                ++numKeptSgu;
+            }
+        }
+        numKeptSgu = comm.sum(numKeptSgu);
+        if (numKeptSgu > 0 && comm.rank() == 0) {
+            OpmLog::warning(fmt::format("PPCWMAX item 2 = YES left SGU unchanged in {} cells, "
+                                        "where 1 - SWATINIT is at or below SGCR and gas is "
+                                        "immobile.", numKeptSgu));
         }
     }
 }
