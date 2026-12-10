@@ -590,8 +590,10 @@ template<class Scalar> class WellContributions;
             void createWellContainer(const int report_step) override;
 
             // Puts a distributed well that its ranks hold in different states
-            // (shut, stopped, open) in the most closed of them on all.
-            void agreeDistributedWellStatus_(DeferredLogger& deferred_logger);
+            // (shut, stopped, open) in the most closed of them on all: removes it from
+            // wells_to_create, or stops it in the well state. Collective over all ranks.
+            void agreeDistributedWellStatus_(std::vector<int>& wells_to_create,
+                                             DeferredLogger& deferred_logger);
 
             WellInterfacePtr
             createWellPointer(const int wellID,

@@ -20,6 +20,7 @@
 #include<config.h>
 
 #include<opm/simulators/wells/ParallelWellInfo.hpp>
+#include<opm/simulators/wells/WellHelpers.hpp>
 
 #include <opm/simulators/utils/ParallelCommunication.hpp>
 
@@ -480,4 +481,41 @@ BOOST_AUTO_TEST_CASE(EmptyWell) {
     auto global_p = pw.broadcastFirstPerforationValue(local_p);
 
     BOOST_CHECK_EQUAL(local_p, global_p);
+}
+
+// The processes of a distributed well agree on the most closed of the statuses they
+// hold it in, before any of them constructs the well (which is collective over them).
+BOOST_AUTO_TEST_CASE(AgreeDistributedWellStatus)
+{
+    using Opm::wellhelpers::LocalWellStatus;
+    auto comm = Opm::Parallel::Communication(Dune::MPIHelper::getCommunicator());
+    const int rank = comm.rank();
+    const int last = comm.size() - 1;
+
+    // Well 0 is on all processes, shut on the last one only (open on all if serial).
+    // Well 1 is on the first two processes, open on rank 0 and stopped on rank 1.
+    // Well 2 is open on rank 0 only. Well 3 is not on any process.
+    // Index 7 is beyond the wells of the schedule and keeps its own status.
+    std::vector<std::pair<std::size_t, LocalWellStatus>> status;
+    status.emplace_back(0, (rank == last && last > 0) ? LocalWellStatus::Shut : LocalWellStatus::Open);
+    if (rank <= 1) {
+        status.emplace_back(1, rank == 0 ? LocalWellStatus::Open : LocalWellStatus::Stopped);
+    }
+    if (rank == 0) {
+        status.emplace_back(2, LocalWellStatus::Open);
+    }
+    status.emplace_back(7, LocalWellStatus::Stopped);
+
+    const auto agreed = Opm::wellhelpers::agreeDistributedWellStatus(status, 4, comm);
+
+    BOOST_REQUIRE_EQUAL(agreed.size(), status.size());
+    BOOST_CHECK(agreed.front() == (last > 0 ? LocalWellStatus::Shut : LocalWellStatus::Open));
+    std::size_t k = 1;
+    if (rank <= 1) {
+        BOOST_CHECK(agreed[k++] == (comm.size() > 1 ? LocalWellStatus::Stopped : LocalWellStatus::Open));
+    }
+    if (rank == 0) {
+        BOOST_CHECK(agreed[k++] == LocalWellStatus::Open);
+    }
+    BOOST_CHECK(agreed[k] == LocalWellStatus::Stopped);
 }

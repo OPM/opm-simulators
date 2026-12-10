@@ -48,6 +48,7 @@
 #include <opm/simulators/wells/ParallelWBPCalculation.hpp>
 #include <opm/simulators/wells/VFPProperties.hpp>
 #include <opm/simulators/wells/WellFractureFlowSplit.hpp>
+#include <opm/simulators/wells/WellHelpers.hpp>
 #include <opm/simulators/wells/GroupStateHelper.hpp>
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
@@ -942,6 +943,11 @@ namespace Opm {
 
         well_container_.clear();
 
+        // The wells to put in the container. The processes of a distributed well agree on
+        // its status before any of them constructs it, as the construction is collective
+        // over the processes of the well.
+        std::vector<int> wells_to_create;
+
         if (nw > 0) {
             well_container_.reserve(nw);
 
@@ -1116,13 +1122,7 @@ namespace Opm {
                     continue;
                 }
 
-                well_container_.emplace_back(this->createWellPointer(w, report_step));
-
-                if (ws.status == Well::Status::STOP) {
-                    well_container_.back()->stopWell();
-                    this->well_close_times_.erase(well_name);
-                    this->well_open_times_.erase(well_name);
-                }
+                wells_to_create.push_back(w);
             }
 
             if (!wcycle.empty()) {
@@ -1143,7 +1143,18 @@ namespace Opm {
             }
         }
 
-        this->agreeDistributedWellStatus_(local_deferredLogger);
+        this->agreeDistributedWellStatus_(wells_to_create, local_deferredLogger);
+
+        for (const int w : wells_to_create) {
+            well_container_.emplace_back(this->createWellPointer(w, report_step));
+
+            if (this->wellState().well(w).status == Well::Status::STOP) {
+                well_container_.back()->stopWell();
+                const auto& well_name = this->wells_ecl_[w].name();
+                this->well_close_times_.erase(well_name);
+                this->well_open_times_.erase(well_name);
+            }
+        }
 
         this->well_container_generic_.clear();
         for (auto& w : well_container_) {
@@ -1159,50 +1170,47 @@ namespace Opm {
     template<typename TypeTag>
     void
     BlackoilWellModel<TypeTag>::
-    agreeDistributedWellStatus_(DeferredLogger& deferred_logger)
+    agreeDistributedWellStatus_(std::vector<int>& wells_to_create,
+                                DeferredLogger& deferred_logger)
     {
         const auto& comm = simulator_.vanguard().grid().comm();
         if (comm.size() < 2) {
             return;
         }
-        // 0 shut, 1 stopped, 2 open; by the well's index in the schedule, and
-        // 3 from the ranks that do not have it.
+        using wellhelpers::LocalWellStatus;
         const int nw = this->numLocalWells();
-        std::vector<int> local(nw, 0);
-        for (const auto& well : well_container_) {
-            const int w = well->indexOfWell();
-            local[w] = (well->wellIsStopped() || this->wellState().well(w).status == WellStatus::STOP) ? 1 : 2;
+        std::vector<LocalWellStatus> local(nw, LocalWellStatus::Shut);
+        for (const int w : wells_to_create) {
+            local[w] = this->wellState().well(w).status == WellStatus::STOP
+                ? LocalWellStatus::Stopped : LocalWellStatus::Open;
         }
-        const auto distributed = [this](const int w)
-        { return this->local_parallel_well_info_[w].get().communication().size() > 1; };
-        std::vector<int> agreed(this->schedule().numWells(), 3);
+        std::vector<int> distributed;
+        std::vector<std::pair<std::size_t, LocalWellStatus>> status;
         for (int w = 0; w < nw; ++w) {
-            const auto seq = this->wells_ecl_[w].seqIndex();
-            if (distributed(w) && seq < agreed.size()) {
-                agreed[seq] = local[w];
+            if (this->local_parallel_well_info_[w].get().communication().size() > 1) {
+                distributed.push_back(w);
+                status.emplace_back(this->wells_ecl_[w].seqIndex(), local[w]);
             }
         }
-        comm.min(agreed.data(), static_cast<int>(agreed.size()));
+        const auto agreed = wellhelpers::agreeDistributedWellStatus(status, this->schedule().numWells(), comm);
 
         constexpr std::array<std::string_view, 3> names{"shut", "stopped", "open"};
-        for (int w = 0; w < nw; ++w) {
-            const auto seq = this->wells_ecl_[w].seqIndex();
-            if (!distributed(w) || seq >= agreed.size() || local[w] <= agreed[seq]) {
+        for (std::size_t k = 0; k < distributed.size(); ++k) {
+            const int w = distributed[k];
+            if (local[w] <= agreed[k]) {
                 continue;
             }
             const auto& name = this->wells_ecl_[w].name();
+            const auto local_name = names[static_cast<int>(local[w])];
+            const auto agreed_name = names[static_cast<int>(agreed[k])];
             deferred_logger.warning("DISTRIBUTED_WELL_STATUS",
                                     fmt::format("Well {} is {} on rank {} but {} on another of its ranks; "
                                                 "it is {} on all of them.",
-                                                name, names[local[w]], comm.rank(),
-                                                names[agreed[seq]], names[agreed[seq]]));
-            const auto it = std::ranges::find_if(well_container_,
-                                                 [w](const auto& well) { return well->indexOfWell() == w; });
-            if (agreed[seq] == 1) {
-                (*it)->stopWell();
+                                                name, local_name, comm.rank(), agreed_name, agreed_name));
+            if (agreed[k] == LocalWellStatus::Stopped) {
                 this->wellState().stopWell(w);
             } else {
-                well_container_.erase(it);
+                std::erase(wells_to_create, w);
                 this->wellState().shutWell(w);
             }
         }

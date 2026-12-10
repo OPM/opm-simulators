@@ -248,6 +248,32 @@ bool rateControlWithZeroInjTarget(const WellInjectionControls& controls,
     }
 }
 
+std::vector<LocalWellStatus>
+agreeDistributedWellStatus(const std::vector<std::pair<std::size_t, LocalWellStatus>>& status,
+                           const std::size_t num_wells,
+                           const Parallel::Communication& comm)
+{
+    // By the index of the well in the schedule, one above the most open status
+    // from the processes that do not hold the well as distributed.
+    constexpr int not_here = static_cast<int>(LocalWellStatus::Open) + 1;
+    std::vector<int> agreed(num_wells, not_here);
+    for (const auto& [seq, st] : status) {
+        if (seq < num_wells) {
+            agreed[seq] = static_cast<int>(st);
+        }
+    }
+    if (comm.size() > 1 && num_wells > 0) {
+        comm.min(agreed.data(), static_cast<int>(agreed.size()));
+    }
+
+    std::vector<LocalWellStatus> result;
+    result.reserve(status.size());
+    for (const auto& [seq, st] : status) {
+        result.push_back(seq < num_wells ? static_cast<LocalWellStatus>(agreed[seq]) : st);
+    }
+    return result;
+}
+
 template<class Scalar, int Dim>
 using Vec = Opm::BlockVector<Dune::FieldVector<Scalar,Dim>>;
 template<class Scalar>

@@ -35,6 +35,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace Opm {
 
@@ -134,6 +136,23 @@ bool rateControlWithZeroProdTarget(const WellProductionControls& controls,
 /// Helper to check whether the well is under zero injection rate control
 bool rateControlWithZeroInjTarget(const WellInjectionControls& controls,
                                   WellInjectorCMode mode);
+
+/// Status of a well on a process, ordered from the most closed (shut: not in the
+/// well container) to the most open.
+enum class LocalWellStatus : int { Shut = 0, Stopped = 1, Open = 2 };
+
+/// \brief The most closed status in which the processes sharing a distributed well hold it.
+///
+/// \param status For distributed wells on this process: the index of the well in the
+///               schedule (Well::seqIndex()) and its status on this process.
+/// \param num_wells Number of wells in the schedule.
+/// \param comm Communicator of all processes.
+/// \return The agreed status for each entry of \p status.
+/// Collective over \p comm, to be called by all processes, also those without distributed wells.
+std::vector<LocalWellStatus>
+agreeDistributedWellStatus(const std::vector<std::pair<std::size_t, LocalWellStatus>>& status,
+                           std::size_t num_wells,
+                           const Parallel::Communication& comm);
 
 } // namespace wellhelpers
 } // namespace Opm
