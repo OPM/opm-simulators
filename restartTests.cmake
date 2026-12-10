@@ -230,6 +230,27 @@ add_test_compare_restarted_simulation(
 
 add_test_compare_restarted_simulation(
   CASENAME
+    ppcwmax_05
+  FILENAME
+    PPCWMAX-05
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_restart}
+  REL_TOL
+    ${rel_tol_restart}
+  RESTART_STEP
+    7
+  DIR
+    ppcwmax
+  TEST_ARGS
+    --sched-restart=false
+)
+
+add_test_compare_restarted_simulation(
+  CASENAME
     network_01_restart
   FILENAME
     NETWORK-01-RESTART
