@@ -264,6 +264,8 @@ public:
     const std::vector<PerforationData<Scalar>>& perfData(const int well_idx) const
     { return well_perf_data_[well_idx]; }
 
+    const auto& localWellPerforations() const { return well_perf_data_; }
+
     const Parallel::Communication& comm() const { return comm_; }
 
     const EclipseState& eclipseState() const { return eclState_; }

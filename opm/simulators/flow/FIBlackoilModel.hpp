@@ -45,25 +45,37 @@
 #include <opm/simulators/linalg/TrueImpesWeights.hpp>
 #if USE_HIP
 #include <opm/simulators/linalg/gpuistl_hip/GpuBlackoilIntensiveQuantitiesDispatcher.hpp>
+#include <opm/simulators/linalg/gpuistl_hip/GpuBlackoilNohystIntensiveQuantities.hpp>
 #include <opm/simulators/linalg/gpuistl_hip/GpuFlowGasWaterEnergyBridge.hpp>
 #else
 #include <opm/simulators/linalg/gpuistl/GpuBlackoilIntensiveQuantitiesDispatcher.hpp>
+#include <opm/simulators/linalg/gpuistl/GpuBlackoilNohystIntensiveQuantities.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuFlowGasWaterEnergyBridge.hpp>
 #endif
-#include <algorithm>
-#include <array>
 #include <memory>
 #include <mutex>
-#include <optional>
+#include <string>
 #include <variant>
 #endif
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+
+namespace Opm::Parameters {
+
+struct ExperimentalAssembleReservoirOnGpu {
+    static constexpr bool value = false;
+};
+
+} // namespace Opm::Parameters
 
 namespace Opm {
 
@@ -107,12 +119,41 @@ public:
                                              ThreadManager::maxThreads());
         }
 #if HAVE_CUDA
-        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
-            useGpuIntensiveQuantitiesDispatcher_ =
-                Parameters::Get<Parameters::ExperimentalComputePropertiesOnGpu>();
-            OPM_ERROR_IF(useGpuIntensiveQuantitiesDispatcher_ && this->enableThermodynamicHints_,
-                         "--enable-thermodynamic-hints=true is unsupported with "
-                         "--experimental-compute-properties-on-gpu=true.");
+        const bool computePropertiesOnGpu =
+            Parameters::Get<Parameters::ExperimentalComputePropertiesOnGpu>(
+                /*errorIfNotRegistered=*/false);
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            useGpuReservoirAssembly_ = Parameters::Get<Parameters::ExperimentalAssembleReservoirOnGpu>();
+            if (useGpuReservoirAssembly_ && !computePropertiesOnGpu) {
+                OPM_THROW(std::invalid_argument,
+                          "GPU reservoir assembly requires --experimental-compute-properties-on-gpu=true");
+            }
+        } else if (Parameters::Get<Parameters::ExperimentalAssembleReservoirOnGpu>(
+                       /*errorIfNotRegistered=*/false)) {
+            OPM_THROW(std::invalid_argument,
+                      "--experimental-assemble-reservoir-on-gpu is only supported for non-hysteretic three-phase black oil");
+        }
+        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value
+                      || gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            useGpuIntensiveQuantitiesDispatcher_ = computePropertiesOnGpu;
+            if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+                OPM_ERROR_IF(useGpuIntensiveQuantitiesDispatcher_ && this->enableThermodynamicHints_,
+                             "--enable-thermodynamic-hints=true is unsupported with "
+                             "--experimental-compute-properties-on-gpu=true.");
+            }
+            // NLDD updates the intensive quantities per domain on the CPU,
+            // which would mix CPU and GPU results within one run.
+            if (useGpuIntensiveQuantitiesDispatcher_
+                && Parameters::Get<Parameters::NonlinearSolver>() == std::string("nldd")) {
+                OPM_THROW(std::invalid_argument,
+                          "--experimental-compute-properties-on-gpu=true is not supported "
+                          "with --nonlinear-solver=nldd");
+            }
+        }
+        else if (computePropertiesOnGpu) {
+            OPM_THROW(std::invalid_argument,
+                      "--experimental-compute-properties-on-gpu=true is not supported "
+                      "by the model this deck selects");
         }
 #endif
 
@@ -130,13 +171,41 @@ public:
     {
         ParentType::registerParameters();
 #if HAVE_CUDA
-        if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
-            Parameters::Register<Parameters::ExperimentalComputePropertiesOnGpu>
-                ("Experimental: compute BlackOilIntensiveQuantities on the GPU "
-                 "via the GpuBlackoilIntensiveQuantitiesDispatcher.");
-        }
+        // Registered for every TypeTag: flow parses the command line with a
+        // placeholder TypeTag before it selects the model, and aborts on
+        // parameters that TypeTag does not know.
+        Parameters::Register<Parameters::ExperimentalAssembleReservoirOnGpu>
+            ("Experimental: assemble the non-hysteretic three-phase reservoir on the GPU.");
+        Parameters::Register<Parameters::ExperimentalComputePropertiesOnGpu>
+            ("Experimental: compute the intensive quantities on the GPU. Supported "
+             "for CO2STORE (gas-water with energy) and for three-phase black-oil "
+             "with live oil (PVTO), dry gas (PVDG) or wet gas (PVTG with VAPOIL), "
+             "and PVTW water on one MPI process. Three-phase black-oil supports "
+             "endpoint scaling (ENDSCALE, SCALECRS) and SWATINIT, but not "
+             "hysteresis. Other decks are rejected at initialization.");
 #endif
     }
+
+    bool useGpuReservoirAssembly() const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            return useGpuReservoirAssembly_;
+        }
+#endif
+        return getPropValue<TypeTag, Properties::RunAssemblyOnGpu>();
+    }
+
+#if HAVE_CUDA
+    const auto& nohystGpuProperties() const
+        requires gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value
+    {
+        if (!gpuNohystIntensiveQuantities_) {
+            OPM_THROW(std::logic_error, "GPU reservoir assembly requires initialized properties");
+        }
+        return *gpuNohystIntensiveQuantities_;
+    }
+#endif
 
     // Publish host mirrors once before a read-only output traversal.
     // The callback must join all workers before returning.
@@ -144,6 +213,9 @@ public:
     void withHostStateForOutput(unsigned timeIdx, Func&& func) const
     {
 #if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            ensureHostIntensiveQuantities(timeIdx);
+        }
         if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()
                 && gpuIntensiveQuantitiesDispatcher_->bridge().hasPrimaryVariables(timeIdx)
@@ -217,6 +289,15 @@ public:
                                            Func&& func) const
     {
 #if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            if (timeIdx == 0 && useGpuReservoirAssembly_ && gpuNohystIntensiveQuantities_) {
+                for (const auto cell : cells) {
+                    ensureHostIntensiveQuantities(timeIdx, cell);
+                }
+                std::forward<Func>(func)();
+                return true;
+            }
+        }
         if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             if (timeIdx == 0 && gpuIntensiveQuantitiesDispatcher_
                 && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(timeIdx)) {
@@ -241,6 +322,24 @@ public:
                 } scope{hostOutputTimeIdx_};
                 hostOutputTimeIdx_ = timeIdx;
                 std::forward<Func>(func)();
+                return true;
+            }
+        }
+#endif
+        return false;
+    }
+
+    template <class Func>
+    bool withBlackoilReportCells(bool dryReport, Func&& func) const
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            if (nohystHostIqPending_[0].load(std::memory_order_acquire)) {
+                if (dryReport) {
+                    std::forward<Func>(func)(gpuNohystIntensiveQuantities_->dryReportCells());
+                } else {
+                    std::forward<Func>(func)(gpuNohystIntensiveQuantities_->reportCells());
+                }
                 return true;
             }
         }
@@ -274,14 +373,53 @@ public:
         }
         this->invalidateIntensiveQuantitiesCache(timeIdx);
         if constexpr (gridIsUnchanging) {
-            if constexpr (avoidElementContext) {
-                updateCachedIntQuants(timeIdx);
-                return;
-            }
 #if HAVE_CUDA
+            // Before the avoidElementContext branch, which returns. The GPU
+            // problem only holds the current time level, so timeIdx != 0
+            // (restart load) stays on the CPU.
+            if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+                if (timeIdx == 1 && useGpuReservoirAssembly_ && gpuNohystIntensiveQuantities_) {
+                    nohystHostIqPending_[1].store(false, std::memory_order_release);
+                    gpuNohystIntensiveQuantities_->invalidatePrevious();
+                }
+                if (useGpuIntensiveQuantitiesDispatcher_ && timeIdx == 0) {
+                    if (!gpuNohystIntensiveQuantities_) {
+                        gpuNohystIntensiveQuantities_ =
+                            std::make_unique<gpuistl::GpuBlackoilNohystIntensiveQuantities<TypeTag>>();
+                    }
+                    auto& cache = this->intensiveQuantityCache_[timeIdx];
+                    nohystHostIqPending_[0].store(false, std::memory_order_release);
+                    nohystSparseReads_[0] = 0;
+                    const bool resident = useGpuReservoirAssembly_ && !cache.empty();
+                    gpuNohystIntensiveQuantities_->update(this->simulator_.problem(),
+                                                          this->solution(timeIdx),
+                                                          resident ? std::span<IntensiveQuantities>{}
+                                                                   : std::span<IntensiveQuantities>{cache},
+                                                          timeIdx);
+                    if (resident) {
+                        // Well assembly consumes full IQs at scattered completions. Publish
+                        // those cells together before the first per-cell cache lookup.
+                        std::vector<unsigned> cells;
+                        for (const auto& well : this->simulator_.problem().wellModel().localWellPerforations()) {
+                            for (const auto& perf : well) {
+                                cells.push_back(perf.cell_index);
+                            }
+                        }
+                        gpuNohystIntensiveQuantities_->materializeWellCells(cells, cache);
+                        for (const auto cell : cells) {
+                            this->intensiveQuantityCacheUpToDate_[0][cell] = 1;
+                        }
+                    }
+                    nohystHostIqPending_[0].store(resident, std::memory_order_release);
+                    if (!resident) {
+                        std::ranges::fill(this->intensiveQuantityCacheUpToDate_[timeIdx], 1);
+                    }
+                    return;
+                }
+            }
             if constexpr (Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value)
             {
-                if (useGpuIntensiveQuantitiesDispatcher_) {
+                if (useGpuIntensiveQuantitiesDispatcher_ && timeIdx == 0) {
                     if constexpr (getPropValue<TypeTag, Properties::EnableDiffusion>()
                         || getPropValue<TypeTag, Properties::EnableDispersion>()) {
                         OPM_THROW(std::logic_error,
@@ -298,6 +436,10 @@ public:
                 }
             }
 #endif
+            if constexpr (avoidElementContext) {
+                updateCachedIntQuants(timeIdx);
+                return;
+            }
             OPM_BEGIN_PARALLEL_TRY_CATCH();
 #ifdef _OPENMP
 #pragma omp parallel for
@@ -488,9 +630,37 @@ private:
 
 public:
 #if HAVE_CUDA
+    const IntensiveQuantities* thermodynamicHint(unsigned globalIdx, unsigned timeIdx) const
+    {
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            if (this->enableThermodynamicHints_) {
+                ensureHostIntensiveQuantities(timeIdx, globalIdx);
+            }
+        }
+        return ParentType::thermodynamicHint(globalIdx, timeIdx);
+    }
+
+    const auto& intensiveQuantityCache() const
+    {
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            for (unsigned slot = 0; slot < this->cachedIntensiveQuantityHistorySize(); ++slot) {
+                ensureHostIntensiveQuantities(slot);
+            }
+        }
+        return ParentType::intensiveQuantityCache();
+    }
+
+    const auto& intensiveQuantityCache(unsigned timeIdx) const
+        requires gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value
+    {
+        ensureHostIntensiveQuantities(timeIdx);
+        return this->intensiveQuantityCache_[timeIdx];
+    }
+
     const IntensiveQuantities* cachedIntensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
     {
         if (hostOutputTimeIdx_ != timeIdx) {
+            ensureHostIntensiveQuantities(timeIdx, globalIdx);
             downloadHostIntensiveQuantities_(timeIdx);
         }
         return ParentType::cachedIntensiveQuantities(globalIdx, timeIdx);
@@ -500,11 +670,58 @@ public:
     // Finish any pending download here so workers only read the host cache.
     void prepareHostIntensiveQuantities(unsigned timeIdx) const
     {
+        ensureHostIntensiveQuantities(timeIdx);
         if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             if (timeIdx < hostDownload_.size() && hostDownload_[timeIdx]) {
                 downloadHostIntensiveQuantities_(timeIdx);
                 hostDownload_[timeIdx].reset();
             }
+        }
+    }
+
+    void ensureHostIntensiveQuantities(unsigned timeIdx,
+                                      std::optional<unsigned> globalIdx = std::nullopt) const
+    {
+        if (hostOutputTimeIdx_ == timeIdx) {
+            return;
+        }
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            if (timeIdx >= nohystHostIqPending_.size() || !nohystHostIqPending_[timeIdx].load(std::memory_order_acquire)) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(gpuHostIntensiveQuantitiesMutex_);
+            auto& valid = this->intensiveQuantityCacheUpToDate_[timeIdx];
+            auto cache = std::span<IntensiveQuantities>{this->intensiveQuantityCache_[timeIdx]};
+            // Wells generally touch only their perforations. A short contiguous
+            // download amortizes a copy for nearby cells. Output requests all cells.
+            constexpr std::size_t tile = 64;
+            if (globalIdx && valid[*globalIdx]) { return; }
+            // Some optional consumers traverse the grid one cell at a time.
+            // Switch to bulk publication once a traversal has missed the
+            // host cache across at least 1/64 of the tiles (at least 64 calls).
+            const bool sparse = globalIdx && ++nohystSparseReads_[timeIdx]
+                <= std::max<std::size_t>(64, cache.size() / (64 * tile));
+            const auto first = sparse ? (*globalIdx / tile) * tile : 0;
+            const auto last = sparse ? std::min(first + tile, cache.size()) : cache.size();
+            // When most cells are missing, one contiguous transfer avoids many
+            // short copies around scattered perforations. Preserve valid host entries.
+            if (!sparse && std::ranges::count(valid, 0) > static_cast<std::ptrdiff_t>(cache.size() / 2)) {
+                gpuNohystIntensiveQuantities_->materialize(0, cache, timeIdx, valid);
+                std::ranges::fill(valid, 1);
+                nohystHostIqPending_[timeIdx].store(false, std::memory_order_release);
+                return;
+            }
+            for (auto cell = first; cell < last;) {
+                if (valid[cell]) { ++cell; continue; }
+                const auto begin = cell;
+                while (cell < last && !valid[cell]) { ++cell; }
+                gpuNohystIntensiveQuantities_->materialize(begin, cache.subspan(begin, cell - begin), timeIdx);
+                std::fill(valid.begin() + begin, valid.begin() + cell, 1);
+            }
+            if (!sparse) {
+                nohystHostIqPending_[timeIdx].store(false, std::memory_order_release);
+            }
+            return;
         }
     }
 
@@ -533,6 +750,15 @@ public:
     void markHostPrimaryVariablesModified(unsigned timeIdx) const
     {
         assert(!hostOutputTimeIdx_);
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            if (timeIdx < nohystHostIqPending_.size()) {
+                // Rollback and restart edits supersede the respective device generation.
+                nohystHostIqPending_[timeIdx].store(false, std::memory_order_release);
+                if (timeIdx == 1 && gpuNohystIntensiveQuantities_) {
+                    gpuNohystIntensiveQuantities_->invalidatePrevious();
+                }
+            }
+        }
         if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             if (gpuIntensiveQuantitiesDispatcher_ && gpuIntensiveQuantitiesDispatcher_->hasBridge()) {
                 gpuIntensiveQuantitiesDispatcher_->bridge().invalidateHostEditedPrimaryVariables(timeIdx);
@@ -593,6 +819,12 @@ public:
                 return true;
             }
         }
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            if (method == Amg::TrueImpesMethod::Analytic && useGpuIntensiveQuantitiesDispatcher_
+                && gpuNohystIntensiveQuantities_) {
+                return gpuNohystIntensiveQuantities_->analyticWeights(weights.data(), weights.dim());
+            }
+        }
         return false;
     }
 
@@ -607,6 +839,38 @@ public:
         return gpuIntensiveQuantitiesDispatcher_->bridge();
     }
 #endif
+
+    void shiftIntensiveQuantityCache(unsigned numSlots = 1)
+    {
+#if HAVE_CUDA
+        if constexpr (gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value) {
+            if (numSlots == 1 && useGpuReservoirAssembly_ && gpuNohystIntensiveQuantities_) {
+                const bool copyHistory = this->cachedIntensiveQuantityHistorySize() > 1 &&
+                    !(this->enableStorageCache() && this->simulator_.problem().recycleFirstIterationStorage());
+                const bool defer = copyHistory && this->cachedIntensiveQuantityHistorySize() == 2 &&
+                    nohystHostIqPending_[0].load(std::memory_order_acquire);
+                if (!copyHistory) {
+                    // The host slot survives a recycling step; release its device backing first.
+                    ensureHostIntensiveQuantities(1);
+                }
+                gpuNohystIntensiveQuantities_->advanceTimeLevel(defer);
+                if (defer) {
+                    // The accepted device generation now owns the previous state. Keep
+                    // primary-variable and storage shifts in the usual parent implementation.
+                    this->invalidateIntensiveQuantitiesCache(1);
+                    nohystSparseReads_[1] = 0;
+                    nohystHostIqPending_[1].store(true, std::memory_order_release);
+                    return;
+                }
+                if (copyHistory) {
+                    ensureHostIntensiveQuantities(0);
+                    nohystHostIqPending_[1].store(false, std::memory_order_release);
+                }
+            }
+        }
+#endif
+        ParentType::shiftIntensiveQuantityCache(numSlots);
+    }
 
     void advanceTimeLevel()
     {
@@ -708,6 +972,7 @@ protected:
     std::optional<ElementChunks<GridView, Dune::Partitions::Interior>> interior_element_chunks_;
 
 #if HAVE_CUDA
+    bool useGpuReservoirAssembly_ = false;
     bool useGpuIntensiveQuantitiesDispatcher_{false};
     using GpuDispatcherStorage = std::conditional_t<
         Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value,
@@ -743,6 +1008,14 @@ protected:
             }
         }
     }
+    using GpuNohystStorage = std::conditional_t<
+        gpuistl::GpuBlackoilNohystIntensiveQuantitiesSupport<TypeTag>::value,
+        std::unique_ptr<gpuistl::GpuBlackoilNohystIntensiveQuantities<TypeTag>>,
+        std::monostate>;
+    [[no_unique_address]] mutable GpuNohystStorage gpuNohystIntensiveQuantities_{};
+    mutable std::array<std::atomic<bool>, 2> nohystHostIqPending_{};
+    mutable std::array<std::size_t, 2> nohystSparseReads_{};
+    mutable std::mutex gpuHostIntensiveQuantitiesMutex_;
     mutable std::mutex gpuHostPrimaryVariablesMutex_;
     mutable std::optional<unsigned> hostOutputTimeIdx_;
 

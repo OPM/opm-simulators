@@ -894,12 +894,9 @@ private:
                                      this->outputModule_->hasBlockExtractors();
                                      this->outputModule_->hasLgrBlockExtractors();
                                      this->outputModule_->canUseCompactFipOutput(); }) {
-                if (!deferBlockData && isSubStep && !writeAllSolutions
-                    && !this->outputModule_->needInterfaceFluxes(isSubStep)
-                    && this->outputModule_->canUseCompactFipOutput()
+                if (!deferBlockData && !this->outputModule_->needInterfaceFluxes(isSubStep)
                     && !this->outputModule_->hasLgrBlockExtractors()) {
-                    usedCompactFip = simulator_.model().withCompactFipForOutput(
-                        [&](const auto& records) {
+                    auto processRecords = [&](const auto& records) {
                             // The bridge record uses global-space indexing; the
                             // number of interior cells need not be a prefix of it.
                             simulator_.model().withInteriorElementChunks([&](const auto& chunks) {
@@ -927,7 +924,18 @@ private:
                                     if (error) { std::rethrow_exception(error); }
                                 }
                             });
-                        });
+                        };
+                    if constexpr (requires { this->outputModule_->canUseBlackoilReportCells();
+                                             simulator_.model().withBlackoilReportCells(false, processRecords); }) {
+                        if (this->outputModule_->canUseBlackoilReportCells()) {
+                            usedCompactFip = simulator_.model().withBlackoilReportCells(
+                                this->outputModule_->canUseDryReportCells(), processRecords);
+                        }
+                    }
+                    if (!usedCompactFip && isSubStep && !Parameters::Get<Parameters::EnableWriteAllSolutions>()
+                        && this->outputModule_->canUseCompactFipOutput()) {
+                        usedCompactFip = simulator_.model().withCompactFipForOutput(processRecords);
+                    }
                     if (usedCompactFip && this->outputModule_->hasBlockExtractors()) {
                         std::vector<unsigned> blockCells;
                         simulator_.model().withInteriorElementChunks([&](const auto& chunks) {

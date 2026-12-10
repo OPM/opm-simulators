@@ -116,6 +116,7 @@ struct Extractor
     {
         std::variant<AssignFunc, ScalarEntry, PhaseEntry> data; //!< Extractor
         bool condition = true; //!< Additional condition for enabling extractor
+        bool supportedByBlackoilReportCell = false;
     };
 
     //! \brief Obtain vector of active extractors from an array of extractors.

@@ -66,6 +66,43 @@ struct GpuFipCellRecord {
     Scalar relativePermeability(unsigned) const { return gasRelativePermeability; }
 };
 
+// Scalar-only view for three-phase no-hysteresis report output. Phase arrays
+// use the canonical phase indices of the dispatcher.
+template <class Scalar>
+struct GpuBlackoilReportCell {
+    Scalar poreFraction, referencePoreFraction;
+    Scalar phaseSat[3], phaseInvB[3], phasePressure[3], phaseDensity[3];
+    Scalar rs, rv, rsw, rvw, salt, gasRelperm;
+    unsigned region;
+
+    struct Value {
+        Scalar scalar;
+        Scalar value() const { return scalar; }
+    };
+
+    const auto& fluidState() const { return *this; }
+    Value porosity() const { return {poreFraction}; }
+    Scalar referencePorosity() const { return referencePoreFraction; }
+    Scalar saturation(unsigned phase) const { return phaseSat[phase]; }
+    Scalar invB(unsigned phase) const { return phaseInvB[phase]; }
+    Scalar pressure(unsigned phase) const { return phasePressure[phase]; }
+    Scalar density(unsigned phase) const { return phaseDensity[phase]; }
+    Scalar Rs() const { return rs; }
+    Scalar Rv() const { return rv; }
+    Scalar Rsw() const { return rsw; }
+    Scalar Rvw() const { return rvw; }
+    Value saltConcentration() const { return {salt}; }
+    unsigned pvtRegionIndex() const { return region; }
+    Scalar relativePermeability(unsigned) const { return gasRelperm; }
+};
+
+// Dry-gas three-phase reports use the host grid's PVT region and reference
+// porosity. Oil/gas density is retained for the standard in-place inventory.
+template <class Scalar>
+struct GpuBlackoilDryReportCell {
+    Scalar poreFraction, phaseSat[3], phaseInvB[3], oilPressure, rs, oilDensity, gasDensity;
+};
+
 } // namespace Opm::gpuistl
 
 #endif

@@ -36,10 +36,12 @@
 
 #include <opm/simulators/flow/CnvRelaxation.hpp>
 #include <opm/simulators/flow/countGlobalCells.hpp>
+#include <opm/simulators/linalg/exportSystem.hpp>
 #include <opm/simulators/linalg/LinearSolverAcceleratorType.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <iomanip>
@@ -51,6 +53,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -89,8 +92,15 @@ NonlinearSystemBlackOilReservoir(Simulator& simulator,
     this->convergence_reports_.reserve(300); // Often insufficient, but avoids frequent moves.
     // TODO: remember to fix!
     if (this->param_.nonlinear_solver_ == "nldd") {
-        OPM_ERROR_IF((getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()),
-                     "GPU assembly does not support NLDD.");
+        if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
+            bool gpuAssembly = true;
+            if constexpr (requires { simulator.model().useGpuReservoirAssembly(); }) {
+                gpuAssembly = simulator.model().useGpuReservoirAssembly();
+            }
+            if (gpuAssembly) {
+                OPM_THROW(std::invalid_argument, "GPU assembly does not support NLDD.");
+            }
+        }
         if constexpr (requires { simulator.model().gpuIntensiveQuantitiesEnabled(); }) {
             OPM_ERROR_IF(simulator.model().gpuIntensiveQuantitiesEnabled(),
                          "GPU intensive quantities do not support NLDD.");
@@ -334,10 +344,26 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
 #endif
         BVector x(residentUpdate && !shouldStoreSolutionUpdate() ? 0 : nc);
 
+        const char* initialSystemOutputDir = nullptr;
+        if (timer.reportStepNum() == 0 && timer.currentStepNum() == 0
+            && this->simulator_.problem().iterationContext().isFirstGlobalIteration()
+            && this->grid_.comm().size() == 1 && !this->wellModel().empty())
+        {
+            initialSystemOutputDir = std::getenv("OPM_EXPORT_INITIAL_WELL_SYSTEM");
+        }
+
         linear_solve_setup_time_ = 0.0;
         try {
-            this->wellModel().linearize(this->simulator().model().linearizer().jacobian(),
-                                        this->simulator().model().linearizer().residual());
+            auto& linearizer = this->simulator().model().linearizer();
+            bool gpuSystemActive = false;
+#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
+            if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
+                gpuSystemActive = linearizer.gpuSystemActive();
+            }
+#endif
+            if (!gpuSystemActive) {
+                this->wellModel().linearize(linearizer.jacobian(), linearizer.residual());
+            }
 
 #if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
             if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()
@@ -352,12 +378,12 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
                     solver.solveGpu(bridge.correction());
                     bridge.orderUpdateAfterSolver();
                 } else {
-                    solveJacobianSystem(x);
+                    solveJacobianSystem(x, initialSystemOutputDir);
                 }
             } else
 #endif
             {
-                solveJacobianSystem(x);
+                solveJacobianSystem(x, initialSystemOutputDir);
             }
 
             report.linear_solve_setup_time += linear_solve_setup_time_;
@@ -573,37 +599,65 @@ relativeChange() const
 template <class TypeTag>
 void
 NonlinearSystemBlackOilReservoir<TypeTag>::
-solveJacobianSystem(BVector& x)
+solveJacobianSystem(BVector& x, const char* initialSystemOutputDir)
 {
-    auto& jacobian = this->simulator_.model().linearizer().jacobian().istlMatrix();
-    auto& residual = this->simulator_.model().linearizer().residual();
-    auto& linSolver = this->simulator_.model().newtonMethod().linearSolver();
+    auto& model = this->simulator_.model();
+    auto& linearizer = model.linearizer();
+    auto& jacobian = linearizer.jacobian().istlMatrix();
+    auto& residual = linearizer.residual();
+    auto& linSolver = model.newtonMethod().linearSolver();
+
+    std::string exportTag;
+    const auto exportCoupledSystem = [&] {
+        if constexpr (std::is_same_v<Scalar, double> && requires {
+            linearizer.exportSystem(0, exportTag, initialSystemOutputDir);
+        }) {
+            if (initialSystemOutputDir && *initialSystemOutputDir) {
+                std::filesystem::create_directories(initialSystemOutputDir);
+                linearizer.exportSystem(0, exportTag, initialSystemOutputDir);
+            }
+        }
+    };
+    const auto exportCorrection = [&] {
+        if constexpr (std::is_same_v<Scalar, double>) {
+            if (!exportTag.empty()) {
+                const auto path = (std::filesystem::path(initialSystemOutputDir) / "x").string();
+                Opm::exportVector(x, exportTag.c_str(), path.c_str());
+            }
+        }
+    };
 
 #if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
     if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
-        if (this->simulator_.model().linearizer().gpuSystemActive()) {
-            auto& linearizer = this->simulator_.model().linearizer();
+        if (linearizer.gpuSystemActive()) {
             Dune::Timer perfTimer;
             perfTimer.start();
+            const auto wellContributions = linearizer.linearizeGpuWellContributions();
+            exportCoupledSystem();
             if (linSolver.prepareGpu(linearizer.gpuJacobian(),
                                      linearizer.flattenedGpuResidual()))
             {
                 this->linear_solve_setup_time_ = perfTimer.stop();
-                x = 0.0;
-                linSolver.solveGpu(x);
+                if (linSolver.solveGpu(x) && wellContributions.residualRows != 0) {
+                    OpmLog::debug(fmt::format(
+                        "[GPU wells] resident solve: {} sparse matrix blocks, {} residual rows",
+                        wellContributions.matrixBlocks, wellContributions.residualRows));
+                }
                 if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
-                    auto& model = this->simulator_.model();
                     if (model.hasGpuPropertyAssemblyBridge()) {
                         model.gpuNewtonDispatcher().bridge().recordCompatibilityCorrectionDownload(
                             x.dim() * sizeof(Scalar));
                     }
                 }
+                exportCorrection();
                 return;
             }
+            OPM_THROW(std::logic_error, "GPU solver selection changed after TPFA assembly");
         }
     }
 #endif
 
+    exportCoupledSystem();
     const int numSolvers = linSolver.numAvailableSolvers();
     if (numSolvers > 1 && (linSolver.getSolveCount() % 100 == 0)) {
         if (this->terminal_output_) {
@@ -653,6 +707,7 @@ solveJacobianSystem(BVector& x)
         // consistent, this is not relevant for OPM-flow...
         linSolver.solve(x);
     }
+    exportCorrection();
 }
 
 template <class TypeTag>
@@ -793,41 +848,65 @@ localConvergenceData(std::vector<Scalar>& R_sum,
 
     const auto& residual = this->simulator_.model().linearizer().residual();
 
-#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
-    if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()
-                  && gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
-        if (model.hasGpuPropertyAssemblyBridge()) {
-            const auto factors = this->simulator_.model().gpuNewtonDispatcher()
-                                     .compactConvergenceFactors();
-            constexpr unsigned compactNumEq = getPropValue<TypeTag, Properties::NumEq>();
-            const auto& gridView = this->simulator().gridView();
-            const auto& elemMapper = model.elementMapper();
-            IsNumericalAquiferCell isNumericalAquiferCell(gridView.grid());
-            for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
-                const unsigned cell_idx = elemMapper.index(elem);
-                const Scalar pvValue = problem.referencePorosity(cell_idx, /*timeIdx=*/0)
-                                     * model.dofTotalVolume(cell_idx);
-                pvSumLocal += pvValue;
-                if (isNumericalAquiferCell(elem)) {
-                    numAquiferPvSumLocal += pvValue;
-                }
-                for (unsigned compIdx = 0; compIdx < compactNumEq; ++compIdx) {
-                    B_avg[compIdx] += factors[cell_idx * compactNumEq + compIdx];
-                    const Scalar r = residual[cell_idx][compIdx];
-                    R_sum[compIdx] += r;
-                    const Scalar coeff = std::abs(r) / pvValue;
-                    if (coeff > maxCoeff[compIdx]) {
-                        maxCoeff[compIdx] = coeff;
-                        maxCoeffCell[compIdx] = cell_idx;
-                    }
-                }
+#if HAVE_CUDA
+    const auto accumulateCompactFactors = [&](const auto& accumulateB) {
+        constexpr unsigned compactNumEq = getPropValue<TypeTag, Properties::NumEq>();
+        const auto& gridView = this->simulator().gridView();
+        const auto& elemMapper = model.elementMapper();
+        IsNumericalAquiferCell isNumericalAquiferCell(gridView.grid());
+        for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
+            const unsigned cell_idx = elemMapper.index(elem);
+            const Scalar pvValue = problem.referencePorosity(cell_idx, /*timeIdx=*/0)
+                                 * model.dofTotalVolume(cell_idx);
+            pvSumLocal += pvValue;
+            if (isNumericalAquiferCell(elem)) {
+                numAquiferPvSumLocal += pvValue;
             }
             for (unsigned compIdx = 0; compIdx < compactNumEq; ++compIdx) {
-                B_avg[compIdx] /= Scalar(this->global_nc_);
+                accumulateB(cell_idx, compIdx);
+                const Scalar r = residual[cell_idx][compIdx];
+                R_sum[compIdx] += r;
+                const Scalar coeff = std::abs(r) / pvValue;
+                if (coeff > maxCoeff[compIdx]) {
+                    maxCoeff[compIdx] = coeff;
+                    maxCoeffCell[compIdx] = cell_idx;
+                }
+            }
+        }
+        for (unsigned compIdx = 0; compIdx < compactNumEq; ++compIdx) {
+            B_avg[compIdx] /= Scalar(this->global_nc_);
+        }
+    };
+    const auto collectCellFactors = [&](const auto& factors) {
+        constexpr unsigned compactNumEq = getPropValue<TypeTag, Properties::NumEq>();
+        accumulateCompactFactors([&](unsigned cell, unsigned eq) {
+            B_avg[eq] += factors[cell * compactNumEq + eq];
+        });
+    };
+    if constexpr (requires { model.nohystGpuProperties().convergenceFactorSums(); }) {
+        if (model.useGpuReservoirAssembly()) {
+            const auto& properties = model.nohystGpuProperties();
+            const auto sums = properties.convergenceFactorSums();
+            if (sums.empty()) {
+                collectCellFactors(properties.compactConvergenceFactors());
+            } else {
+                for (unsigned eq = 0; eq < sums.size(); ++eq) {
+                    B_avg[eq] += sums[eq];
+                }
+                accumulateCompactFactors([](unsigned, unsigned) {});
             }
             return {pvSumLocal, numAquiferPvSumLocal};
         }
     }
+#if OPM_IS_COMPILING_WITH_GPU_COMPILER
+    if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()
+                  && gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
+        if (model.hasGpuPropertyAssemblyBridge()) {
+            collectCellFactors(this->simulator_.model().gpuNewtonDispatcher().compactConvergenceFactors());
+            return {pvSumLocal, numAquiferPvSumLocal};
+        }
+    }
+#endif
 #endif
 
 

@@ -410,6 +410,7 @@ public:
 
         // TODO: move to the end for later refactoring of the function finishInit()
         //
+        ++mixingRateRevision_;
         // deal with DRSDT
         this->mixControls_.init(this->model().numGridDof(),
                                 this->episodeIndex(),
@@ -896,6 +897,14 @@ public:
                                                            this->pvtRegionIndex(globalDofIdx));
     }
 
+    template<bool DissolvedGas>
+    auto uniformMixingLimit(unsigned timeIdx, const OilVaporizationProperties& control) const
+    { return mixControls_.template uniformMixingLimit<DissolvedGas>(timeIdx, control); }
+
+    // Generation of the CPU composition history and timestep rate increments.
+    // Deliberately excluded from checkpoints: restoration invalidates device mirrors.
+    std::size_t mixingRateRevision() const { return mixingRateRevision_; }
+
     /*!
      * \brief Return if the storage term of the first iteration is identical to the storage
      *        term for the solution of the previous time step.
@@ -1058,6 +1067,7 @@ public:
             this->bioeffects_.resize(numElems);
         }
 
+        ++mixingRateRevision_;
         // Initialize mixing controls before trying to set any lastRx valuesx
         this->mixControls_.init(numElems, restart_step, eclState.runspec().tabdims().getNumPVTTables());
 
@@ -1144,6 +1154,9 @@ public:
     void serializeOp(Serializer& serializer)
     {
         serializer(static_cast<FlowProblemType&>(*this));
+        if (!serializer.isSerializing()) {
+            ++mixingRateRevision_;
+        }
         serializer(mixControls_);
         serializer(*eclWriter_);
     }
@@ -1160,6 +1173,7 @@ protected:
     void restoreBeginTimeStepState_() override
     {
         FlowProblemType::restoreBeginTimeStepState_();
+        ++mixingRateRevision_;
         mixControls_ = prev_timestep_state_.mixControls;
     }
 
@@ -1170,6 +1184,7 @@ protected:
         if constexpr (getPropValue<TypeTag, Properties::EnablePolymer>())
             updateMaxPolymerAdsorption_();
 
+        ++mixingRateRevision_;
         mixControls_.updateExplicitQuantities(episodeIdx, timeStepSize);
     }
 
@@ -1242,6 +1257,25 @@ protected:
             return false;
         }
 
+        ++mixingRateRevision_;
+        const auto& model = this->model();
+        if constexpr (requires { model.nohystGpuProperties().compositionHistory(true, true); }) {
+            if (model.useGpuReservoirAssembly() && !active[0]) {
+                const auto fields = model.nohystGpuProperties().compositionHistory(active[1], active[2]);
+                const auto& control = this->simulator().vanguard().schedule()[episodeIdx].oilvap();
+                const auto cells = model.numGridDof();
+#ifdef _OPENMP
+#pragma omp parallel for if(cells >= 16384)
+#endif
+                for (std::size_t cell = 0; cell < cells; ++cell) {
+                    this->mixControls_.updateHistory(cell, this->pvtRegionIndex(cell), control,
+                                                     [&] { return fields.gasSaturation[cell]; },
+                                                     [&] { return fields.dissolvedGas[cell]; },
+                                                     [&] { return fields.vaporizedOil[cell]; });
+                }
+                return true;
+            }
+        }
         this->updateProperty_("FlowProblemBlackoil::updateCompositionChangeLimits_()) failed:",
                               [this,episodeIdx,active](unsigned compressedDofIdx,
                                                        const IntensiveQuantities& iq)
@@ -1888,6 +1922,7 @@ protected:
     std::unique_ptr<DamarisWriterType> damarisWriter_;
 #endif
     MixingRateControls<FluidSystem> mixControls_;
+    std::size_t mixingRateRevision_ = 0;
 
     // Whether to check numerical aquifers for initial flow between
     // equilibration regions once the initial solution has been applied.
@@ -1914,6 +1949,9 @@ private:
     void checkGpuAssemblySchedule_() const
     {
         if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
+            if (!this->model().useGpuReservoirAssembly()) {
+                return;
+            }
             // Persistent GPU assembly buffers do not refresh these coefficients.
             // This restriction also applies when the assembly/solver bridge is off.
             const auto& state = this->simulator().vanguard().schedule()[this->episodeIndex()];

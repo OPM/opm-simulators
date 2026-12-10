@@ -297,6 +297,23 @@ public:
         this->setupBlockExtractors_(isSubStep, reportStepNum);
     }
 
+    bool canUseDryReportCells() const
+    {
+        return FluidSystem::phaseIsActive(oilPhaseIdx) && FluidSystem::phaseIsActive(gasPhaseIdx)
+            && FluidSystem::phaseIsActive(waterPhaseIdx) && !FluidSystem::enableVaporizedOil()
+            && !FluidSystem::enableDissolvedGasInWater() && !FluidSystem::enableVaporizedWater()
+            && !getPropValue<TypeTag, Properties::EnableBrine>()
+            && !this->regionAvgDensity_ && !simulator_.problem().materialLawManager().enableHysteresis();
+    }
+
+    bool canUseBlackoilReportCells() const
+    {
+        return simulator_.episodeIndex() >= 0 && !extractors_.empty()
+            && std::ranges::all_of(extractors_, [](const auto& entry) {
+                return entry.supportedByBlackoilReportCell;
+            });
+    }
+
     bool canUseCompactFipOutput() const
     {
         // RFT and tracer entries are unconditional in setupElementExtractors_;
@@ -842,6 +859,58 @@ public:
                             const gpuistl::GpuFipCellRecord<Scalar>& record,
                             const double totVolume)
     {
+        updateCompactFipAndWellOutputs_(globalDofIdx, record, totVolume);
+    }
+
+    void updateFluidInPlace(const unsigned globalDofIdx,
+                            const gpuistl::GpuBlackoilDryReportCell<Scalar>& values,
+                            const double totVolume)
+    {
+        // The allowed extractor set reads only oil-phase pressure. Without
+        // hysteresis the in-place calculation never reads gas relative permeability.
+        // All aqueous mixing, salt and vaporized-oil quantities are zero here.
+        gpuistl::GpuBlackoilReportCell<Scalar> record{};
+        record.region = simulator_.model().solution(0)[globalDofIdx].pvtRegionIndex();
+        record.referencePoreFraction = simulator_.problem().porosity(globalDofIdx, 0);
+        record.poreFraction = values.poreFraction;
+        record.phasePressure[oilPhaseIdx] = values.oilPressure;
+        record.rs = values.rs;
+        for (unsigned phase = 0; phase < 3; ++phase) {
+            record.phaseSat[phase] = values.phaseSat[phase];
+            record.phaseInvB[phase] = values.phaseInvB[phase];
+        }
+        record.phaseDensity[oilPhaseIdx] = values.oilDensity;
+        record.phaseDensity[gasPhaseIdx] = values.gasDensity;
+        record.phaseDensity[waterPhaseIdx] = values.phaseInvB[waterPhaseIdx] *
+            FluidSystem::referenceDensity(waterPhaseIdx, record.region);
+        updateFluidInPlace(globalDofIdx, record, totVolume);
+    }
+
+    void updateFluidInPlace(const unsigned globalDofIdx,
+                            const gpuistl::GpuBlackoilReportCell<Scalar>& record,
+                            const double totVolume)
+    {
+        const auto& fs = record.fluidState();
+        for (unsigned phase = 0; phase < numPhases; ++phase) {
+            if (!this->saturation_[phase].empty()) {
+                this->saturation_[phase][globalDofIdx] = fs.saturation(phase);
+            }
+        }
+        if (!this->fluidPressure_.empty()) {
+            const unsigned refPhase = FluidSystem::phaseIsActive(oilPhaseIdx) ? oilPhaseIdx
+                : FluidSystem::phaseIsActive(gasPhaseIdx) ? gasPhaseIdx : waterPhaseIdx;
+            this->fluidPressure_[globalDofIdx] = fs.pressure(refPhase);
+        }
+        if (!rs_.empty()) { rs_[globalDofIdx] = fs.Rs(); }
+        if (!rv_.empty()) { rv_[globalDofIdx] = fs.Rv(); }
+        updateCompactFipAndWellOutputs_(globalDofIdx, record, totVolume);
+    }
+
+private:
+    template<class Record>
+    void updateCompactFipAndWellOutputs_(const unsigned globalDofIdx, const Record& record,
+                                         const double totVolume)
+    {
         this->updateFluidInPlace_(globalDofIdx, record, totVolume);
         if (this->regionAvgDensity_) {
             this->aggregateAverageDensityContributions_(
@@ -873,6 +942,7 @@ public:
                 { return tracerModel.solTracerConcentration(tracerIdx, globalDofIdx); });
     }
 
+public:
     //! \brief Restore the buffers this module owns from a restart file.
     void setRestart(const data::Solution& sol,
                     const unsigned elemIdx,
@@ -1494,7 +1564,7 @@ private:
             Entry{PhaseEntry{&this->saturation_,
                              [](const unsigned phase, const Context& ectx)
                              { return getValue(ectx.fs.saturation(phase)); }
-                  }
+                  }, true, true
             },
             Entry{PhaseEntry{&this->formationVolFactor_,
                             [](const unsigned phase, const Context& ectx)
@@ -1700,12 +1770,12 @@ private:
             Entry{ScalarEntry{&this->rs_,
                               [](const Context& ectx)
                               { return getValue(ectx.fs.Rs()); }
-                  }
+                  }, true, true
             },
             Entry{ScalarEntry{&this->rv_,
                               [](const Context& ectx)
                               { return getValue(ectx.fs.Rv()); }
-                  }
+                  }, true, true
             },
             Entry{ScalarEntry{&this->rsw_,
                               [](const Context& ectx)
@@ -1773,7 +1843,7 @@ private:
                                       return getValue(ectx.fs.pressure(waterPhaseIdx));
                                   }
                               }
-                  }
+                  }, true, true
             },
             Entry{ScalarEntry{&this->gasDissolutionFactor_,
                               [&problem = this->simulator_.problem()](const Context& ectx)
@@ -1932,7 +2002,7 @@ private:
 
                       this->aggregateAverageDensityContributions_(ectx.fs, ectx.globalDofIdx,
                                                                   static_cast<double>(porv));
-                  }, this->regionAvgDensity_.has_value()
+                  }, this->regionAvgDensity_.has_value(), true
             },
             Entry{[&extboC = this->extboC_](const Context& ectx)
                   {
@@ -2037,7 +2107,7 @@ private:
                                   },
                                   [&fs = ectx.fs]() { return getValue(fs.saturation(waterPhaseIdx)); },
                                   [&fs = ectx.fs]() { return getValue(fs.saturation(gasPhaseIdx)); });
-                   }
+                   }, true, true
             },
             Entry{[&tC = this->tracerC_,
                    &tM = this->simulator_.problem().tracerModel()](const Context& ectx)
@@ -2048,7 +2118,7 @@ private:
                       tC.assignSolConcentrations(ectx.globalDofIdx,
                                                  [gIdx = ectx.globalDofIdx, &tM](const unsigned tracerIdx)
                                                  { return tM.solTracerConcentration(tracerIdx, gIdx); });
-                    }
+                    }, true, true
             },
             Entry{[&flowsInf = this->simulator_.problem().model().linearizer().getFlowsInfo(),
                    &flowsC = this->flowsC_,

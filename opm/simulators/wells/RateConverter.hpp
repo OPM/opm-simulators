@@ -24,6 +24,8 @@
 
 #include <exception>
 #include <opm/grid/utility/RegionMapping.hpp>
+#include <opm/material/common/MathToolbox.hpp>
+#include <opm/material/fluidstates/BlackOilFluidState.hpp>
 #include <opm/models/parallel/threadmanager.hpp>
 
 #include <opm/simulators/wells/RegionAttributeHelpers.hpp>
@@ -36,6 +38,7 @@
 
 #include <array>
 #include <cassert>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -52,6 +55,14 @@
 
 namespace Opm {
     namespace RateConverter {
+
+        template <class Scalar>
+        struct CellState {
+            Scalar porosity;
+            Scalar sw, so, sg;
+            Scalar pressure, temperature;
+            Scalar rs, rv;
+        };
 
         /**
          * Convert component rates at surface conditions to phase
@@ -131,6 +142,13 @@ namespace Opm {
                     }
                 }
 
+                std::span<const CellState<Scalar>> deviceState;
+                if constexpr (requires { simulator.model().nohystGpuProperties().rateConversionState(); }) {
+                    if (simulator.model().useGpuReservoirAssembly()) {
+                        deviceState = simulator.model().nohystGpuProperties().rateConversionState();
+                    }
+                }
+
                 OPM_BEGIN_PARALLEL_TRY_CATCH();
                 simulator.model().withInteriorElementChunks([&](const auto& chunks) {
                     std::vector<std::exception_ptr> workerErrors(ThreadManager::maxThreads());
@@ -145,21 +163,16 @@ namespace Opm {
                             ElementContext elemCtx(simulator);
                             auto& localPv = threadPv[ThreadManager::threadId()];
                             auto& localHpv = threadHpv[ThreadManager::threadId()];
-                            for (const auto& elem : chunk) {
-                                elemCtx.updatePrimaryStencil(elem);
-                                elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
-                                const unsigned cellIdx = elemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
-                                const auto& intQuants = elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0);
-                                const auto& fs = intQuants.fluidState();
+                            const auto accumulateCell = [&](unsigned cellIdx, Scalar porosity, const auto& fs) {
                                 // use pore volume weighted averages.
                                 const Scalar pv_cell =
                                         simulator.model().dofTotalVolume(simulator.vanguard().gridEquilIdxToGridIdx(cellIdx))
-                                        * intQuants.porosity().value();
+                                        * porosity;
 
                                 // only count oil and gas filled parts of the domain
                                 Scalar hydrocarbon = 1.0;
                                 if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
-                                    hydrocarbon -= fs.saturation(FluidSystem::waterPhaseIdx).value();
+                                    hydrocarbon -= getValue(fs.saturation(FluidSystem::waterPhaseIdx));
                                 }
 
                                 const int reg = rmap_.region(cellIdx);
@@ -171,29 +184,29 @@ namespace Opm {
                                     auto& attr = localHpv[reg];
                                     attr.pv += hydrocarbonPV;
                                     if (FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx) && FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)) {
-                                        attr.rs += fs.Rs().value() * hydrocarbonPV;
-                                        attr.rv += fs.Rv().value() * hydrocarbonPV;
-                                        const Scalar oilPV = pv_cell * fs.saturation(FluidSystem::oilPhaseIdx).value();
-                                        const Scalar gasPV = pv_cell * fs.saturation(FluidSystem::gasPhaseIdx).value();
-                                        attr.rs_oil += fs.Rs().value() * oilPV;
+                                        attr.rs += getValue(fs.Rs()) * hydrocarbonPV;
+                                        attr.rv += getValue(fs.Rv()) * hydrocarbonPV;
+                                        const Scalar oilPV = pv_cell * getValue(fs.saturation(FluidSystem::oilPhaseIdx));
+                                        const Scalar gasPV = pv_cell * getValue(fs.saturation(FluidSystem::gasPhaseIdx));
+                                        attr.rs_oil += getValue(fs.Rs()) * oilPV;
                                         attr.oil_pv += oilPV;
-                                        attr.rv_gas += fs.Rv().value() * gasPV;
+                                        attr.rv_gas += getValue(fs.Rv()) * gasPV;
                                         attr.gas_pv += gasPV;
                                     }
                                     if (FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)) {
-                                        attr.pressure += fs.pressure(FluidSystem::oilPhaseIdx).value() * hydrocarbonPV;
-                                        attr.temperature += fs.temperature(FluidSystem::oilPhaseIdx).value() * hydrocarbonPV;
+                                        attr.pressure += getValue(fs.pressure(FluidSystem::oilPhaseIdx)) * hydrocarbonPV;
+                                        attr.temperature += getValue(fs.temperature(FluidSystem::oilPhaseIdx)) * hydrocarbonPV;
                                     } else {
                                         assert(FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx));
-                                        attr.pressure += fs.pressure(FluidSystem::gasPhaseIdx).value() * hydrocarbonPV;
-                                        attr.temperature += fs.temperature(FluidSystem::gasPhaseIdx).value() * hydrocarbonPV;
+                                        attr.pressure += getValue(fs.pressure(FluidSystem::gasPhaseIdx)) * hydrocarbonPV;
+                                        attr.temperature += getValue(fs.temperature(FluidSystem::gasPhaseIdx)) * hydrocarbonPV;
                                     }
-                                    attr.saltConcentration += fs.saltConcentration().value() * hydrocarbonPV;
+                                    attr.saltConcentration += getValue(fs.saltConcentration()) * hydrocarbonPV;
                                     if (FluidSystem::enableDissolvedGasInWater()) {
-                                        attr.rsw += fs.Rsw().value() * hydrocarbonPV; // scale with total volume?
+                                        attr.rsw += getValue(fs.Rsw()) * hydrocarbonPV; // scale with total volume?
                                     }
                                     if (FluidSystem::enableVaporizedWater()) {
-                                        attr.rvw += fs.Rvw().value() * hydrocarbonPV; // scale with total volume?
+                                        attr.rvw += getValue(fs.Rvw()) * hydrocarbonPV; // scale with total volume?
                                     }
                                 }
 
@@ -201,28 +214,53 @@ namespace Opm {
                                     auto& attr = localPv[reg];
                                     attr.pv += pv_cell;
                                     if (FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx) && FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)) {
-                                        attr.rs += fs.Rs().value() * pv_cell;
-                                        attr.rv += fs.Rv().value() * pv_cell;
+                                        attr.rs += getValue(fs.Rs()) * pv_cell;
+                                        attr.rv += getValue(fs.Rv()) * pv_cell;
                                     }
                                     if (FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)) {
-                                        attr.pressure += fs.pressure(FluidSystem::oilPhaseIdx).value() * pv_cell;
-                                        attr.temperature += fs.temperature(FluidSystem::oilPhaseIdx).value() * pv_cell;
+                                        attr.pressure += getValue(fs.pressure(FluidSystem::oilPhaseIdx)) * pv_cell;
+                                        attr.temperature += getValue(fs.temperature(FluidSystem::oilPhaseIdx)) * pv_cell;
                                     } else if (FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)) {
-                                         attr.pressure += fs.pressure(FluidSystem::gasPhaseIdx).value() * pv_cell;
-                                         attr.temperature += fs.temperature(FluidSystem::gasPhaseIdx).value() * pv_cell;
+                                         attr.pressure += getValue(fs.pressure(FluidSystem::gasPhaseIdx)) * pv_cell;
+                                         attr.temperature += getValue(fs.temperature(FluidSystem::gasPhaseIdx)) * pv_cell;
                                     } else {
                                         assert(FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx));
-                                        attr.pressure += fs.pressure(FluidSystem::waterPhaseIdx).value() * pv_cell;
-                                        attr.temperature += fs.temperature(FluidSystem::waterPhaseIdx).value() * pv_cell;
+                                        attr.pressure += getValue(fs.pressure(FluidSystem::waterPhaseIdx)) * pv_cell;
+                                        attr.temperature += getValue(fs.temperature(FluidSystem::waterPhaseIdx)) * pv_cell;
                                     }
-                                    attr.saltConcentration += fs.saltConcentration().value() * pv_cell;
+                                    attr.saltConcentration += getValue(fs.saltConcentration()) * pv_cell;
                                     if (FluidSystem::enableDissolvedGasInWater()) {
-                                        attr.rsw += fs.Rsw().value() * pv_cell;
+                                        attr.rsw += getValue(fs.Rsw()) * pv_cell;
                                     }
                                     if (FluidSystem::enableVaporizedWater()) {
-                                        attr.rvw += fs.Rvw().value() * pv_cell;
+                                        attr.rvw += getValue(fs.Rvw()) * pv_cell;
                                     }
                                 }
+                            };
+                            for (const auto& elem : chunk) {
+                                if constexpr (requires { simulator.model().nohystGpuProperties().rateConversionState(); }) {
+                                    if (!deviceState.empty()) {
+                                        const auto cell = simulator.model().elementMapper().index(elem);
+                                        const auto& record = deviceState[cell];
+                                        // The resident dispatcher validates that all three phases
+                                        // are active. Oil provides pressure and temperature here.
+                                        BlackOilFluidState<Scalar, FluidSystem, /*storeTemperature=*/true> fs;
+                                        fs.setSaturation(FluidSystem::waterPhaseIdx, record.sw);
+                                        fs.setSaturation(FluidSystem::oilPhaseIdx, record.so);
+                                        fs.setSaturation(FluidSystem::gasPhaseIdx, record.sg);
+                                        fs.setPressure(FluidSystem::oilPhaseIdx, record.pressure);
+                                        fs.setTemperature(record.temperature);
+                                        fs.setRs(record.rs);
+                                        fs.setRv(record.rv);
+                                        accumulateCell(cell, record.porosity, fs);
+                                        continue;
+                                    }
+                                }
+                                elemCtx.updatePrimaryStencil(elem);
+                                elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+                                const auto cell = elemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
+                                const auto& iq = elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0);
+                                accumulateCell(cell, iq.porosity().value(), iq.fluidState());
                             }
                         } catch (...) {
                             auto& error = workerErrors[ThreadManager::threadId()];

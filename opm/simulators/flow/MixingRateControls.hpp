@@ -34,6 +34,8 @@
 #include <opm/material/common/MathToolbox.hpp>
 
 #include <limits>
+#include <optional>
+#include <span>
 #include <vector>
 
 namespace Opm {
@@ -88,6 +90,30 @@ public:
                                     const unsigned globalDofIdx,
                                     const int episodeIdx,
                                     const int pvtRegionIdx) const;
+
+    // In a single PVT region the active control and the timestep increment
+    // are uniform. FREE/ALL behavior is already encoded in the history.
+    struct UniformMixingLimit {
+        std::span<const Scalar> history;
+        Scalar increment;
+        Scalar operator()(unsigned cell) const
+        { return history.empty() ? increment : history[cell] + increment; }
+    };
+
+    template<bool DissolvedGas>
+    std::optional<UniformMixingLimit> uniformMixingLimit(unsigned timeIdx,
+                                                        const OilVaporizationProperties& control) const
+    {
+        if (timeIdx != 0 || control.numPvtRegions() != 1 || control.drsdtConvective(0)) {
+            return std::nullopt;
+        }
+        if constexpr (DissolvedGas) {
+            if (control.drsdtActive(0)) { return UniformMixingLimit{lastRs_, maxDRs_[0]}; }
+        } else {
+            if (control.drvdtActive(0)) { return UniformMixingLimit{lastRv_, maxDRv_[0]}; }
+        }
+        return UniformMixingLimit{{}, std::numeric_limits<Scalar>::max() / 2.0};
+    }
 
     void updateExplicitQuantities(const int episodeIdx,
                                   const Scalar timeStepSize);
@@ -158,27 +184,28 @@ public:
                                          fs.pvtRegionIndex());
         }
 
-        if (oilVaporizationControl.drsdtActive(pvtRegionIdx)) {
-            const auto& fs = iq.fluidState();
+        const auto& fs = iq.fluidState();
+        using FluidState = std::decay_t<decltype(fs)>;
+        updateHistory(compressedDofIdx, pvtRegionIdx, oilVaporizationControl,
+                      [&] { return getValue(fs.saturation(FluidSystem::gasPhaseIdx)); },
+                      [&] { return FluidSystem::enableDissolvedGasInWater()
+                                ? BlackOil::template getRsw_<FluidSystem, FluidState, Scalar>(fs, iq.pvtRegionIndex())
+                                : BlackOil::template getRs_<FluidSystem, FluidState, Scalar>(fs, iq.pvtRegionIndex()); },
+                      [&] { return BlackOil::template getRv_<FluidSystem, FluidState, Scalar>(fs, iq.pvtRegionIndex()); });
+    }
 
-            using FluidState = typename std::decay<decltype(fs)>::type;
-            constexpr Scalar freeGasMinSaturation_ = 1e-7;
-            if (oilVaporizationControl.getOption(pvtRegionIdx) ||
-                fs.saturation(FluidSystem::gasPhaseIdx) > freeGasMinSaturation_) {
-                lastRs_[compressedDofIdx]
-                    = ((FluidSystem::enableDissolvedGasInWater())) ?
-                    BlackOil::template getRsw_<FluidSystem, FluidState, Scalar>(fs, iq.pvtRegionIndex()) :
-                    BlackOil::template getRs_<FluidSystem, FluidState, Scalar>(fs, iq.pvtRegionIndex());
-            }
-            else
-                lastRs_[compressedDofIdx] = std::numeric_limits<Scalar>::infinity();
+    /// Update history for the active rate controls in this region. Evaluate
+    /// only the fields required by the region's active options.
+    void updateHistory(unsigned cell, int region, const OilVaporizationProperties& control,
+                       auto gasSaturation, auto dissolvedGas, auto vaporizedOil)
+    {
+        if (control.drsdtActive(region)) {
+            constexpr Scalar freeGasMinSaturation = 1e-7;
+            lastRs_[cell] = control.getOption(region) || gasSaturation() > freeGasMinSaturation
+                ? dissolvedGas() : std::numeric_limits<Scalar>::infinity();
         }
-
-        if (oilVaporizationControl.drvdtActive(pvtRegionIdx)) {
-            const auto& fs = iq.fluidState();
-            using FluidState = typename std::decay<decltype(fs)>::type;
-            lastRv_[compressedDofIdx]
-                = BlackOil::template getRv_<FluidSystem, FluidState, Scalar>(fs, iq.pvtRegionIndex());
+        if (control.drvdtActive(region)) {
+            lastRv_[cell] = vaporizedOil();
         }
     }
 

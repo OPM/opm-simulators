@@ -367,11 +367,15 @@ macro(opm-simulators_sources_hook)
     # since the entire stl is constexpr ..., we enable relaxed flag
     set_source_files_properties(
       opm/simulators/linalg/gpuistl/GpuBlackoilIntensiveQuantitiesDispatcher.cu
+      opm/simulators/linalg/gpuistl/GpuBlackoilNohystIntensiveQuantitiesDryGas.cu
+      opm/simulators/linalg/gpuistl/GpuBlackoilNohystIntensiveQuantitiesWetGas.cu
       tests/gpuistl/test_blackoilfluidstategpu.cu
       tests/gpuistl/test_blackoilintensivequantities_gpu.cu
+      tests/gpuistl/test_blackoilintensivequantities_gpu_threephase.cu
       tests/gpuistl/test_gpu_ad.cu
       tests/gpuistl/test_gpu_ecl_material_law_manager.cu
       tests/gpuistl/test_gpu_ecl_thermal_law_manager.cu
+      tests/gpuistl/test_gpu_flow_problem_refresh.cu
       tests/gpuistl/test_gpu_linear_two_phase_material.cu
       tests/gpuistl/test_gpuPvt.cu
       tests/gpuistl/test_gpuConstantCompressibilityWaterPvt.cu
@@ -518,6 +522,7 @@ macro(opm-simulators_tests_hook)
                  AmgxInterface
                  AmgxPreconditioner
                  blackoilintensivequantities_gpu
+                 blackoilintensivequantities_gpu_threephase
                  blackoilfluidstategpu
                  conditional_storage
                  cublas_handle
@@ -532,6 +537,7 @@ macro(opm-simulators_tests_hook)
                  gpu_ad
                  gpu_ecl_material_law_manager
                  gpu_ecl_thermal_law_manager
+                 gpu_flow_problem_refresh
                  gpu_linear_two_phase_material
                  gpu_pointer_attributes
                  gpu_resources
@@ -854,6 +860,12 @@ macro(opm-simulators_targets_hook)
     solvent
     solvent_foam
   )
+
+  if(CONVERT_CUDA_TO_HIP)
+    set_source_files_properties(flow/flow_blackoil_nohyst.cpp PROPERTIES LANGUAGE HIP)
+  elseif(CUDA_FOUND)
+    set_source_files_properties(flow/flow_blackoil_nohyst.cpp PROPERTIES LANGUAGE CUDA)
+  endif()
 
   foreach(OBJ ${COMMON_MODELS} ${FLOW_MODELS} ${FLOW_VARIANT_MODELS})
     opm_add_library(

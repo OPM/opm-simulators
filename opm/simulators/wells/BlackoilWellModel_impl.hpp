@@ -30,6 +30,8 @@
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 #endif
 
+#include <span>
+
 #include <opm/grid/utility/cartesianToCompressed.hpp>
 #include <opm/models/parallel/threadmanager.hpp>
 
@@ -883,19 +885,37 @@ namespace Opm {
         auto cellPressures = std::vector<Scalar>(this->local_num_cells_, Scalar{0});
         auto cellTemperatures = std::vector<Scalar>(this->local_num_cells_, Scalar{0});
 
-        auto elemCtx = ElementContext { this->simulator_ };
-        const auto& gridView = this->simulator_.vanguard().gridView();
-
         OPM_BEGIN_PARALLEL_TRY_CATCH();
-        for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
-            elemCtx.updatePrimaryStencil(elem);
-            elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+        const auto& model = this->simulator_.model();
+        bool sparse = false;
+        if constexpr (requires { model.nohystGpuProperties(); }) {
+            sparse = model.useGpuReservoirAssembly();
+            if (sparse) {
+                // WellState reads these arrays only at the local perforations,
+                // including the first connection used to initialize BHP.
+                for (const auto& well : this->well_perf_data_) {
+                    for (const auto& perf : well) {
+                        const auto cell = perf.cell_index;
+                        const auto& fs = model.intensiveQuantities(cell, 0).fluidState();
+                        cellPressures[cell] = fs.pressure(pressIx).value();
+                        cellTemperatures[cell] = fs.temperature(0).value();
+                    }
+                }
+            }
+        }
+        if (!sparse) {
+            auto elemCtx = ElementContext { this->simulator_ };
+            const auto& gridView = this->simulator_.vanguard().gridView();
+            for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
+                elemCtx.updatePrimaryStencil(elem);
+                elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
 
-            const auto ix = elemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
-            const auto& fs = elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0).fluidState();
+                const auto ix = elemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
+                const auto& fs = elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0).fluidState();
 
-            cellPressures[ix] = fs.pressure(pressIx).value();
-            cellTemperatures[ix] = fs.temperature(0).value();
+                cellPressures[ix] = fs.pressure(pressIx).value();
+                cellTemperatures[ix] = fs.temperature(0).value();
+            }
         }
         OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::initializeWellState() failed: ",
                                    this->simulator_.vanguard().grid().comm());
@@ -1718,6 +1738,16 @@ namespace Opm {
     addReservoirSourceTerms(GlobalEqVector& residual,
                             const std::vector<typename SparseMatrixAdapter::MatrixBlock*>& diagMatAddress) const
     {
+        addReservoirSourceTerms([&](unsigned cell, const auto& res, const auto& bMat) {
+            residual[cell] += res;
+            *diagMatAddress[cell] += bMat;
+        });
+    }
+
+    template <typename TypeTag>
+    void BlackoilWellModel<TypeTag>::
+    addReservoirSourceTerms(const ReservoirSourceSink& addSource) const
+    {
         // NB this loop may write multiple times to the same element
         // if a cell is perforated by more than one well, so it should
         // not be OpenMP-parallelized.
@@ -1735,8 +1765,7 @@ namespace Opm {
                 using MatrixBlockType = typename SparseMatrixAdapter::MatrixBlock;
                 MatrixBlockType bMat(0.0);
                 simulator_.model().linearizer().setResAndJacobi(res, bMat, rate);
-                residual[cellIdx] += res;
-                *diagMatAddress[cellIdx] += bMat;
+                addSource(cellIdx, res, bMat);
             }
         }
     }
@@ -2263,8 +2292,24 @@ namespace Opm {
             ThreadManager::maxThreads(),
             std::vector<Scalar>(B_avg.size(), Scalar()));
 
+        std::span<const Scalar> factors;
+        std::span<const Scalar> sums;
+        if constexpr (requires { simulator_.model().nohystGpuProperties().compactConvergenceFactors(); }) {
+            if (simulator_.model().useGpuReservoirAssembly()) {
+                const auto& properties = simulator_.model().nohystGpuProperties();
+                sums = properties.convergenceFactorSums();
+                if (sums.empty()) {
+                    factors = properties.compactConvergenceFactors();
+                }
+            }
+        }
+
         OPM_BEGIN_PARALLEL_TRY_CATCH();
         simulator_.model().withInteriorElementChunks([&](const auto& chunks) {
+            if (!sums.empty()) {
+                std::copy(sums.begin(), sums.end(), B_avg.begin());
+                return;
+            }
             std::vector<std::exception_ptr> workerErrors(ThreadManager::maxThreads());
 #ifdef _OPENMP
 #pragma omp parallel for
@@ -2277,6 +2322,13 @@ namespace Opm {
                     ElementContext elemCtx(simulator_);
                     auto& localSum = threadSums[ThreadManager::threadId()];
                     for (const auto& elem : chunk) {
+                        if (!factors.empty()) {
+                            const auto cell = simulator_.model().elementMapper().index(elem);
+                            for (unsigned eq = 0; eq < 3; ++eq) {
+                                localSum[eq] += factors[3 * cell + eq];
+                            }
+                            continue;
+                        }
                         elemCtx.updatePrimaryStencil(elem);
                         elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
 

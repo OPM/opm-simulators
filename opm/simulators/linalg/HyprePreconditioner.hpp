@@ -93,6 +93,10 @@ public:
         , comm_(comm)
     {
         OPM_TIMEBLOCK(prec_construct);
+        setupInterval_ = prm.get<int>("setup_interval", 1);
+        if (setupInterval_ < 1) {
+            OPM_THROW(std::invalid_argument, "hypre setup_interval must be positive");
+        }
         int size;
         int rank;
         MPI_Comm mpi_comm;
@@ -221,6 +225,12 @@ public:
     void update() override
     {
         OPM_TIMEBLOCK(prec_update);
+        // Keep the matrix and its AMG hierarchy from the same update. The
+        // outer Krylov solver continues to apply the current system matrix.
+        if (updatesUntilSetup_ > 0) {
+            --updatesUntilSetup_;
+            return;
+        }
 
         // Update matrix values using pre-allocated helper arrays
         HypreInterface::updateMatrixValues(A_, A_hypre_, sparsity_pattern_,
@@ -237,6 +247,7 @@ public:
 
         // Setup the solver
         HYPRE_SAFE_CALL(HYPRE_BoomerAMGSetup(solver_, parcsr_A, par_b, par_x));
+        updatesUntilSetup_ = setupInterval_ - 1;
     }
 
     /**
@@ -319,13 +330,14 @@ public:
      */
     bool hasPerfectUpdate() const override
     {
-        // The Hypre preconditioner can depend on the values of the matrix so it does not have perfect update.
-        // However, copying the matrix to Hypre requires to setup the solver again, so this is handled internally.
-        // So for ISTLSolver, we can return true.
-        return true;
+        // A complete setup on each update matches the constructor. Lagged
+        // updates may benefit from the outer solver's recreation policy.
+        return setupInterval_ == 1;
     }
 
 private:
+    int setupInterval_ = 1;
+    int updatesUntilSetup_ = 0;
     // Reference to the input matrix
     const M& A_;
     const Comm& comm_; //!< The communication object for parallel operations.

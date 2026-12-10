@@ -45,6 +45,7 @@
 #include <cassert>
 #include <cstddef>
 #include <concepts>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -170,15 +171,27 @@ public:
     explicit OPM_HOST_DEVICE
     BlackOilPrimaryVariables(const BlackOilPrimaryVariables<OtherTypeTag, OtherVectorType>& other)
         : ParentType(other)
-        , primaryVarsMeaningWater_(other.primaryVarsMeaningWater_)
-        , primaryVarsMeaningPressure_(other.primaryVarsMeaningPressure_)
-        , primaryVarsMeaningGas_(other.primaryVarsMeaningGas_)
-        , primaryVarsMeaningBrine_(other.primaryVarsMeaningBrine_)
-        , primaryVarsMeaningSolvent_(other.primaryVarsMeaningSolvent_)
-        , pvtRegionIdx_(other.pvtRegionIdx_)
-        , pcFactor_(other.pcFactor_)
-        , devicePressureScale_(other.getPressureScale())
     {
+        copyAttributes_(other, other.getPressureScale());
+    }
+
+    // Decode a typed copy of a CPU primary variable in device memory.
+    // Dune::FieldVector::operator[] is host-only. The caller verifies that its
+    // contiguous scalar array occupies the entire base subobject.
+    template <class OtherTypeTag>
+    static OPM_HOST_DEVICE BlackOilPrimaryVariables
+    fromTransferredCpu(const BlackOilPrimaryVariables<OtherTypeTag, Dune::FieldVector>& other,
+                       Scalar hostPressureScale)
+    {
+        using Coordinates = Dune::FieldVector<Scalar, numEq>;
+        static_assert(getPropValue<OtherTypeTag, Properties::NumEq>() == numEq);
+        static_assert(std::is_trivially_copyable_v<Coordinates>);
+        static_assert(sizeof(Coordinates) == sizeof(Scalar) * numEq);
+        BlackOilPrimaryVariables result;
+        const auto& coordinates = static_cast<const Coordinates&>(other);
+        std::memcpy(&result[0], &coordinates, sizeof(Coordinates));
+        result.copyAttributes_(other, hostPressureScale);
+        return result;
     }
 
     OPM_HOST_DEVICE BlackOilPrimaryVariables()
@@ -1006,6 +1019,20 @@ public:
     }
 
 private:
+    template <class OtherTypeTag, template<class, int> class OtherVectorType>
+    OPM_HOST_DEVICE void copyAttributes_(
+        const BlackOilPrimaryVariables<OtherTypeTag, OtherVectorType>& other, Scalar scale)
+    {
+        primaryVarsMeaningWater_ = other.primaryVarsMeaningWater_;
+        primaryVarsMeaningPressure_ = other.primaryVarsMeaningPressure_;
+        primaryVarsMeaningGas_ = other.primaryVarsMeaningGas_;
+        primaryVarsMeaningBrine_ = other.primaryVarsMeaningBrine_;
+        primaryVarsMeaningSolvent_ = other.primaryVarsMeaningSolvent_;
+        pvtRegionIdx_ = other.pvtRegionIdx_;
+        pcFactor_ = other.pcFactor_;
+        devicePressureScale_ = scale;
+    }
+
     OPM_HOST_DEVICE Implementation& asImp_()
     { return *static_cast<Implementation*>(this); }
 

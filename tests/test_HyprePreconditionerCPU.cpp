@@ -54,6 +54,44 @@ BOOST_FIXTURE_TEST_CASE(TestHyprePreconditioner_CpuInputCpuBackend, HypreTestFix
     testHyprePreconditioner<Matrix, Vector>(matrix, false);
 }
 
+BOOST_FIXTURE_TEST_CASE(RefreshLaggedHierarchy, HypreTestFixture)
+{
+    using Matrix = Dune::BCRSMatrix<Dune::FieldMatrix<double, 1, 1>>;
+    using Vector = Dune::BlockVector<Dune::FieldVector<double, 1>>;
+    using Comm = Dune::Amg::SequentialInformation;
+    using Preconditioner = Opm::linalg::HyprePreconditioner<Matrix, Vector, Vector, Comm>;
+
+    Matrix matrix;
+    setupLaplace2d(8, matrix);
+    Comm comm;
+    Opm::PropertyTree prm;
+    prm.put("use_gpu", 0);
+    prm.put("setup_interval", 0);
+    BOOST_CHECK_THROW((Preconditioner{matrix, prm, comm}), std::invalid_argument);
+    prm.put("setup_interval", 2);
+    Preconditioner prec(matrix, prm, comm);
+    BOOST_CHECK(!prec.hasPerfectUpdate());
+
+    Vector rhs(matrix.N()), initial(matrix.N()), correction(matrix.N());
+    rhs = 1.0;
+    initial = 0.0;
+    prec.apply(initial, rhs);
+    BOOST_REQUIRE_GT(initial.two_norm(), 0.0);
+    matrix *= 2.0;
+    prec.update();
+    correction = 0.0;
+    prec.apply(correction, rhs);
+    correction -= initial;
+    BOOST_CHECK_SMALL(correction.two_norm(), 1e-10);
+
+    prec.update();
+    correction = 0.0;
+    prec.apply(correction, rhs);
+    correction *= 2.0;
+    correction -= initial;
+    BOOST_CHECK_SMALL(correction.two_norm(), 1e-10);
+}
+
 bool init_unit_test_func()
 {
     return true;
