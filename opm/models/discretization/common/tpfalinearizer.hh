@@ -685,11 +685,9 @@ private:
         const bool isTemp = simulator_().vanguard().eclState().getSimulationConfig().isTemp();
         const bool anyFlores = simulator_().problem().eclWriter().outputModule().getFlows().anyFlores() || isTemp;
         const bool allVelocities = velocityNeededInternally_();
-        if constexpr (runAssemblyOnGpu) {
-            if (simulator_().vanguard().eclState().tracer().size() > 0) {
-                // linearize_cell() does not store the velocities on the GPU
-                OPM_THROW(std::runtime_error, "Tracers are not supported with the assembly on the GPU");
-            }
+        if (useGpuReservoirAssembly_() && simulator_().vanguard().eclState().tracer().size() > 0) {
+            // linearize_cell() does not store the velocities on the GPU.
+            OPM_THROW(std::runtime_error, "Tracers are not supported with the assembly on the GPU");
         }
         if (!allVelocities && blockVelocity.empty()
             && !((anyFlows || !blockFlows.empty()) && flowsInfo_.empty())
