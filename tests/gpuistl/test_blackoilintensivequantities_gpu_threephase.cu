@@ -77,6 +77,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <vector>
 
@@ -186,7 +187,12 @@ struct TemporaryFile {
     std::filesystem::path path;
     explicit TemporaryFile(std::string_view filename)
         : path(std::filesystem::temp_directory_path() / filename) {}
-    ~TemporaryFile() { std::filesystem::remove(path); }
+    ~TemporaryFile()
+    {
+        // Failing to clean up must not terminate the test.
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
     TemporaryFile(const TemporaryFile&) = delete;
     TemporaryFile& operator=(const TemporaryFile&) = delete;
 };
