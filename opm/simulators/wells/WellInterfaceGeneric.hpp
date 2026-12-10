@@ -156,6 +156,10 @@ public:
     /// had \p failure in its own perforations. Collective over the well's ranks.
     void throwPerforationFailureOnAllRanks(const std::optional<std::string>& failure) const;
 
+    /// Whether \p b holds on any of the ranks sharing this well.
+    /// Collective over the well's ranks.
+    bool onAnyRank(const bool b) const;
+
     const std::vector<Scalar>& perfDepth() const { return perf_depth_; }
 
     std::vector<Scalar>& perfDepth() { return perf_depth_; }

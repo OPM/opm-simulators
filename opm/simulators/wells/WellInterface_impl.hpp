@@ -524,6 +524,14 @@ namespace Opm
 
         deferred_logger.info(fmt::format("Well {} is being tested {}.", this->name(), when));
 
+        // The processes of a distributed well take each decision of the test together;
+        // one that branches alone pairs its collectives with the wrong ones.
+        const auto& well_comm = this->parallel_well_info_.communication();
+        const auto onAll = [&well_comm](const bool b)
+        { return well_comm.size() < 2 ? b : well_comm.min(b ? 1 : 0) == 1; };
+        const auto onAny = [&well_comm](const bool b)
+        { return well_comm.size() < 2 ? b : well_comm.max(b ? 1 : 0) == 1; };
+
         GroupStateHelperType groupStateHelper_copy = groupStateHelper;
         WellStateType well_state_copy = well_state;
         // Ensure that groupStateHelper uses well_state_copy as WellState for the well testing
@@ -582,7 +590,7 @@ namespace Opm
         // untill the number of closed completions do not increase anymore.
         while (testWell) {
             const std::size_t original_number_closed_completions = welltest_state_temp.num_closed_completions();
-            bool converged = solveWellForTesting(simulator, groupStateHelper_copy, well_state_copy);
+            bool converged = onAll(solveWellForTesting(simulator, groupStateHelper_copy, well_state_copy));
             if (!converged) {
                 notReopened("the well equations could not be solved");
                 return;
@@ -590,15 +598,21 @@ namespace Opm
 
 
             updateWellOperability(simulator, well_state_copy, groupStateHelper_copy);
-            if ( !this->isOperableAndSolvable() ) {
+            if (!onAll(this->isOperableAndSolvable())) {
                 notReopened("the well is not operable");
                 return;
             }
             std::vector<Scalar> potentials;
+            std::string potentials_failure;
             try {
                 computeWellPotentials(simulator, well_state_copy, groupStateHelper_copy, potentials);
             } catch (const std::exception& e) {
-                notReopened(fmt::format("computing the well potentials failed: {}", e.what()));
+                potentials_failure = e.what();
+            }
+            if (!onAll(potentials_failure.empty())) {
+                notReopened(fmt::format("computing the well potentials failed: {}",
+                                        potentials_failure.empty() ? "on another of its processes"
+                                                                   : potentials_failure));
                 return;
             }
             const int np = well_state_copy.numPhases();
@@ -622,14 +636,14 @@ namespace Opm
             // Also check if number of completions has increased. If the number of closed completions do not increased
             // we stop the testing.
             // TODO: it can be tricky here, if the well is shut/closed due to other reasons
-            if ( welltest_state_temp.num_closed_wells() > 0 ||
-                (original_number_closed_completions == welltest_state_temp.num_closed_completions()) ) {
+            if (onAny(welltest_state_temp.num_closed_wells() > 0 ||
+                      (original_number_closed_completions == welltest_state_temp.num_closed_completions()))) {
                     testWell = false; // this terminates the while loop
             }
         }
 
         // update wellTestState if the well test succeeds
-        if (!welltest_state_temp.well_is_closed(this->name())) {
+        if (onAll(!welltest_state_temp.well_is_closed(this->name()))) {
             well_test_state.open_well(this->name());
 
             const std::string& sep = economicLimitMessageSeparator();
@@ -899,7 +913,8 @@ namespace Opm
         bool converged = true;
         auto& ws = well_state.well(this->index_of_well_);
         // if well is stopped, check if we can reopen with explicit fraction
-        if (this->wellIsStopped()) {
+        // (the ranks of a distributed well take the branches holding collectives together)
+        if (this->onAnyRank(this->wellIsStopped())) {
             this->openWell();
             const bool use_vfpexplicit = this->operability_status_.use_vfpexplicit;
             this->operability_status_.use_vfpexplicit = true;
@@ -933,7 +948,7 @@ namespace Opm
 
         const bool isThp = ws.production_cmode == Well::ProducerCMode::THP;
         // check stability of solution under thp-control
-        if (converged && !stoppedOrZeroRateTarget(groupStateHelper) && isThp) {
+        if (!this->onAnyRank(!(converged && !stoppedOrZeroRateTarget(groupStateHelper) && isThp))) {
             auto rates = well_state.well(this->index_of_well_).surface_rates;
             this->adaptRatesForVFP(rates);
             this->updateIPRImplicit(simulator, groupStateHelper, well_state);
@@ -1016,7 +1031,7 @@ namespace Opm
             const bool converged = solveWellWithBhp(
                 simulator, dt, bhp_limit, groupStateHelper, well_state
             );
-            if (!converged || this->wellIsStopped()) {
+            if (this->onAnyRank(!converged || this->wellIsStopped())) {
                 return std::nullopt;
             }
 
@@ -1030,7 +1045,7 @@ namespace Opm
         const bool converged = solveWellWithBhp(
             simulator, dt, bhp_min, groupStateHelper, well_state
         );
-        if (!converged || this->wellIsStopped()) {
+        if (this->onAnyRank(!converged || this->wellIsStopped())) {
             return std::nullopt;
         }
         this->updateIPRImplicit(simulator, groupStateHelper, well_state);

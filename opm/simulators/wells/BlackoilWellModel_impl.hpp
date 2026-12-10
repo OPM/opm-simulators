@@ -60,11 +60,13 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <exception>
 #include <iomanip>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include <fmt/format.h>
@@ -1141,6 +1143,8 @@ namespace Opm {
             }
         }
 
+        this->agreeDistributedWellStatus_(local_deferredLogger);
+
         this->well_container_generic_.clear();
         for (auto& w : well_container_) {
             this->well_container_generic_.push_back(w.get());
@@ -1149,6 +1153,59 @@ namespace Opm {
         this->network_.initialize(report_step);
 
         this->wbp_.registerOpenWellsForWBPCalculation();
+    }
+
+
+    template<typename TypeTag>
+    void
+    BlackoilWellModel<TypeTag>::
+    agreeDistributedWellStatus_(DeferredLogger& deferred_logger)
+    {
+        const auto& comm = simulator_.vanguard().grid().comm();
+        if (comm.size() < 2) {
+            return;
+        }
+        // 0 shut, 1 stopped, 2 open; by the well's index in the schedule, and
+        // 3 from the ranks that do not have it.
+        const int nw = this->numLocalWells();
+        std::vector<int> local(nw, 0);
+        for (const auto& well : well_container_) {
+            const int w = well->indexOfWell();
+            local[w] = (well->wellIsStopped() || this->wellState().well(w).status == WellStatus::STOP) ? 1 : 2;
+        }
+        const auto distributed = [this](const int w)
+        { return this->local_parallel_well_info_[w].get().communication().size() > 1; };
+        std::vector<int> agreed(this->schedule().numWells(), 3);
+        for (int w = 0; w < nw; ++w) {
+            const auto seq = this->wells_ecl_[w].seqIndex();
+            if (distributed(w) && seq < agreed.size()) {
+                agreed[seq] = local[w];
+            }
+        }
+        comm.min(agreed.data(), static_cast<int>(agreed.size()));
+
+        constexpr std::array<std::string_view, 3> names{"shut", "stopped", "open"};
+        for (int w = 0; w < nw; ++w) {
+            const auto seq = this->wells_ecl_[w].seqIndex();
+            if (!distributed(w) || seq >= agreed.size() || local[w] <= agreed[seq]) {
+                continue;
+            }
+            const auto& name = this->wells_ecl_[w].name();
+            deferred_logger.warning("DISTRIBUTED_WELL_STATUS",
+                                    fmt::format("Well {} is {} on rank {} but {} on another of its ranks; "
+                                                "it is {} on all of them.",
+                                                name, names[local[w]], comm.rank(),
+                                                names[agreed[seq]], names[agreed[seq]]));
+            const auto it = std::ranges::find_if(well_container_,
+                                                 [w](const auto& well) { return well->indexOfWell() == w; });
+            if (agreed[seq] == 1) {
+                (*it)->stopWell();
+                this->wellState().stopWell(w);
+            } else {
+                well_container_.erase(it);
+                this->wellState().shutWell(w);
+            }
+        }
     }
 
 

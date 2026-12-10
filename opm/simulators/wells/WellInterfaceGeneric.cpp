@@ -1155,6 +1155,14 @@ throwPerforationFailureOnAllRanks(const std::optional<std::string>& failure) con
     OPM_THROW_NOLOG(NumericalProblem, msg);
 }
 
+template<typename Scalar, typename IndexTraits>
+bool WellInterfaceGeneric<Scalar, IndexTraits>::
+onAnyRank(const bool b) const
+{
+    const auto& comm = parallel_well_info_.communication();
+    return comm.size() > 1 ? comm.max(b ? 1 : 0) == 1 : b;
+}
+
 template class WellInterfaceGeneric<double, BlackOilDefaultFluidSystemIndices>;
 
 #if FLOW_INSTANTIATE_FLOAT
