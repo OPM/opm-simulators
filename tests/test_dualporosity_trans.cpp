@@ -177,13 +177,15 @@ Deck singlePorosityDeck(double permMd, double permzMd, double poro, double topDe
     // analogue must sit at the SAME depth as the half it mirrors: the test
     // harness supplies placeholder centroids, which makes the computed
     // transmissibilities depth-sensitive, so only same-depth grids compare
-    // exactly.
+    // exactly. NEWTRAN, because the dual-continuum grid has no OLDTRAN and
+    // OLDTRAN does not use the centroids.
     const std::string deckData = std::string(R"(RUNSPEC
 OIL
 WATER
 DIMENS
  2 1 2 /
 GRID
+NEWTRAN
 DX
  4*100. /
 DY
