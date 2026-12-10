@@ -42,10 +42,10 @@
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
 #include <opm/models/common/energymodule.hh>
-#include <opm/models/common/diffusionmodule.hh>
 
 #include <opm/models/flash/flashproperties.hh>
 
+#include <opm/models/ptflash/flashdiffusionmodule.hh>
 #include <opm/models/ptflash/flashindices.hh>
 #include <opm/models/ptflash/flashparameters.hh>
 
@@ -66,7 +66,7 @@ namespace Opm {
 template <class TypeTag>
 class FlashIntensiveQuantities
     : public GetPropType<TypeTag, Properties::DiscIntensiveQuantities>
-    , public DiffusionIntensiveQuantities<TypeTag, getPropValue<TypeTag, Properties::EnableDiffusion>() >
+    , public FlashDiffusionIntensiveQuantities<TypeTag, getPropValue<TypeTag, Properties::EnableDiffusion>() >
     , public EnergyIntensiveQuantities<TypeTag, getPropValue<TypeTag, Properties::EnableEnergy>() >
     , public GetPropType<TypeTag, Properties::FluxModule>::FluxIntensiveQuantities
 {
@@ -103,7 +103,7 @@ class FlashIntensiveQuantities
     using ComponentVector = Dune::FieldVector<Evaluation, numComponents>;
     using DimMatrix = Dune::FieldMatrix<Scalar, dimWorld, dimWorld>;
 
-    using DiffusionIntensiveQuantities = ::Opm::DiffusionIntensiveQuantities<TypeTag, enableDiffusion>;
+    using DiffusionIntensiveQuantities = FlashDiffusionIntensiveQuantities<TypeTag, enableDiffusion>;
     using EnergyIntensiveQuantities = ::Opm::EnergyIntensiveQuantities<TypeTag, enableEnergy>;
     using FluxIntensiveQuantities = typename FluxModule::FluxIntensiveQuantities;
 
@@ -184,7 +184,7 @@ public:
         EnergyIntensiveQuantities::update_(fluidState_, paramCache, elemCtx, dofIdx, timeIdx);
 
         // update the diffusion specific quantities of the intensive quantities
-        DiffusionIntensiveQuantities::update_(fluidState_, paramCache, elemCtx, dofIdx, timeIdx);
+        DiffusionIntensiveQuantities::update_(fluidState_, paramCache);
     }
 
     /*!
@@ -202,9 +202,8 @@ public:
                 const FlashSettings& flashSettings,
                 bool warmStartFlash = false)
     {
-        // the energy and diffusion modules need an element context
+        // the energy module needs an element context
         static_assert(!enableEnergy);
-        static_assert(!enableDiffusion);
 
         this->extrusionFactor_ = problem.extrusionFactor();
         const Scalar T = problem.temperature(globalIdx, timeIdx);
@@ -237,6 +236,9 @@ public:
                         rockCompressibility > 0.0 ? problem.rockReferencePressure(globalIdx) : 0.0);
 
         intrinsicPerm_ = problem.intrinsicPermeability(globalIdx);
+
+        // update the diffusion specific quantities of the intensive quantities
+        DiffusionIntensiveQuantities::update_(fluidState_, paramCache);
     }
 
 private:
