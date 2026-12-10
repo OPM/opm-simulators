@@ -31,8 +31,9 @@
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
 
-#include <opm/models/common/diffusionmodule.hh>
 #include <opm/models/common/energymodule.hh>
+
+#include <opm/models/ptflash/flashdiffusionmodule.hh>
 
 namespace Opm {
 
@@ -62,7 +63,7 @@ class FlashLocalResidual: public GetPropType<TypeTag, Properties::DiscLocalResid
     enum { waterPhaseIdx = FluidSystem::waterPhaseIdx };
 
     static constexpr bool enableDiffusion = getPropValue<TypeTag, Properties::EnableDiffusion>();
-    using DiffusionModule = ::Opm::DiffusionModule<TypeTag, enableDiffusion>;
+    using DiffusionModule = FlashDiffusionModule<TypeTag, enableDiffusion>;
 
     static constexpr bool enableEnergy = getPropValue<TypeTag, Properties::EnableEnergy>();
     using EnergyModule = ::Opm::EnergyModule<TypeTag, enableEnergy>;
