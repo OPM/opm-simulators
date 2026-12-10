@@ -1675,9 +1675,7 @@ namespace Opm {
     addWellContributions(SparseMatrixAdapter& jacobian) const
     {
         for ( const auto& well: well_container_ ) {
-            if (!well->wellIsShut()) {
-                well->addWellContributions(jacobian);
-            }
+            well->addWellContributions(jacobian);
         }
     }
 

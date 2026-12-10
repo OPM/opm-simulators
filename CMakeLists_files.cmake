@@ -756,6 +756,7 @@ list (APPEND TEST_DATA_FILES
   tests/msw.data
   tests/TESTTIMER.DATA
   tests/TESTWELLMODEL.DATA
+  tests/SHUT_STOPPED_WELLS.DATA
   tests/liveoil.DATA
   tests/capillary.DATA
   tests/capillary_overlap.DATA

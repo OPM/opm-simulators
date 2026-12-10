@@ -1466,14 +1466,19 @@ namespace Opm
             return false;
         }
         auto& ws = well_state.well(this->indexOfWell());
-        Scalar connection_flow = 0.0;
+        // Crossflow is flow both into and out of the well. A net flow through the connections of a
+        // stopped well is only the residual of its zero rate solution.
+        Scalar inflow = 0.0;
+        Scalar outflow = 0.0;
         for (const auto rate : ws.perf_data.phase_rates) {
-            connection_flow += std::abs(rate);
+            (rate > 0.0 ? inflow : outflow) += std::abs(rate);
         }
-        connection_flow = this->parallelWellInfo().communication().sum(connection_flow);
+        const auto& comm = this->parallelWellInfo().communication();
+        inflow = comm.sum(inflow);
+        outflow = comm.sum(outflow);
         // in surface volume per second, i.e. about 1e-3 m3/day
         constexpr Scalar crossflow_tolerance = 1.0e-8;
-        if (connection_flow <= crossflow_tolerance) {
+        if (std::min(inflow, outflow) <= crossflow_tolerance) {
             return false;
         }
         // the same check that closes the well at the end of the time step
@@ -1486,6 +1491,7 @@ namespace Opm
         std::ranges::fill(ws.surface_rates, Scalar{0.0});
         std::ranges::fill(ws.reservoir_rates, Scalar{0.0});
         std::ranges::fill(ws.segments.rates, Scalar{0.0});
+        ws.energy_rate = 0.0;
         auto& perf_data = ws.perf_data;
         for (auto* rates : {&perf_data.rates, &perf_data.phase_rates, &perf_data.solvent_rates,
                             &perf_data.polymer_rates, &perf_data.brine_rates, &perf_data.microbial_rates,
