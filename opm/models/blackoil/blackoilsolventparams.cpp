@@ -24,8 +24,12 @@
 #include <config.h>
 #include <opm/models/blackoil/blackoilsolventparams.hpp>
 
+#include <opm/common/OpmLog/OpmLog.hpp>
+
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/EclipseState/SimulationConfig/SimulationConfig.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/SsfnTable.hpp>
+#include <opm/input/eclipse/EclipseState/Tables/Tabdims.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/Sof2Table.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/MsfnTable.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/PmiscTable.hpp>
@@ -33,6 +37,10 @@
 #include <opm/input/eclipse/EclipseState/Tables/SorwmisTable.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/SgcwmisTable.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/TlpmixpaTable.hpp>
+
+#include <fmt/format.h>
+
+#include <cstddef>
 
 namespace {
 
@@ -68,7 +76,14 @@ initFromState(const EclipseState& eclState, const Schedule& schedule)
         return; // solvent treatment is supposed to be disabled
     }
 
+    // None of the simulators with SOLVENT is compiled with vaporized water.
+    if (eclState.getSimulationConfig().hasVAPWAT()) {
+        OpmLog::warning("VAPWAT is not supported with SOLVENT and has no effect: "
+                        "no water vaporizes into the gas phase");
+    }
+
     setupPvts(eclState, schedule);
+    processDiffusion(eclState);
     processSsfn(eclState);
 
     const auto& tableManager = eclState.getTableManager();
@@ -133,6 +148,66 @@ setupPvts(const EclipseState& eclState,
     }
     else {
         solventPvt_.initFromState(eclState, schedule);
+    }
+}
+
+template<class Scalar>
+void BlackOilSolventParams<Scalar>::
+processDiffusion(const EclipseState& eclState)
+{
+    if (!eclState.getSimulationConfig().isDiffusive()) {
+        return;
+    }
+
+    const bool oilActive = eclState.runspec().phases().active(Phase::OIL);
+    if (!co2sol_ && !h2sol_) {
+        // Without an oil phase, there would be no diffusion at all.
+        if (!oilActive) {
+            throw std::runtime_error("DIFFUSE with SOLVENT requires CO2SOL or H2SOL "
+                                     "in gas-water runs");
+        }
+        return;
+    }
+
+    const auto& tableManager = eclState.getTableManager();
+    const auto& diffcgas = tableManager.getDiffusionCoefficientGasTable();
+    if (!diffcgas.empty() && !tableManager.diffMoleFraction()) {
+        throw std::runtime_error("DIFFAGAS is not supported with CO2SOL or H2SOL, "
+                                 "use DIFFCGAS");
+    }
+    if (diffcgas.empty()) {
+        if (oilActive) {
+            // DIFFC may still give diffusion between the oil and gas components
+            OpmLog::warning("DIFFUSE with CO2SOL or H2SOL: no DIFFCGAS, "
+                            "so no diffusion between gas and solvent");
+            return;
+        }
+        throw std::runtime_error("DIFFUSE with CO2SOL or H2SOL requires DIFFCGAS: "
+                                 "the diffusion coefficient between gas and solvent");
+    }
+    if (!oilActive && !tableManager.getDiffusionCoefficientTable().empty()) {
+        OpmLog::warning("DIFFC has no effect in gas-water runs, "
+                        "DIFFCGAS gives the diffusion between gas and solvent");
+    }
+    const std::size_t numPvtRegions = tableManager.getTabdims().getNumPVTTables();
+    if (diffcgas.size() != numPvtRegions) {
+        throw std::runtime_error(fmt::format("Table sizes mismatch. DIFFCGAS: {}, NumRegions: {}",
+                                             diffcgas.size(), numPvtRegions));
+    }
+
+    // The table is named for CO2STORE. The first item is the binary diffusion
+    // coefficient of the gas component and CO2 or H2, here the hydrocarbon gas and
+    // the solvent. The second item, water vapour in gas, is not used: the solvent
+    // model has no vaporized water.
+    diffusionCoefficient_.resize(numPvtRegions);
+    bool waterInGasGiven = false;
+    for (std::size_t regionIdx = 0; regionIdx < numPvtRegions; ++regionIdx) {
+        diffusionCoefficient_[regionIdx] = diffcgas[regionIdx].co2_in_gas;
+        waterInGasGiven = waterInGasGiven || diffcgas[regionIdx].h2o_in_gas != 0.0;
+    }
+    if (waterInGasGiven) {
+        OpmLog::warning("DIFFCGAS item 2 (water in gas) has no effect with SOLVENT, "
+                        "item 1 is the diffusion coefficient between gas and solvent");
     }
 }
 

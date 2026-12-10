@@ -258,6 +258,64 @@ public:
     }
 
     /*!
+     * \brief Molecular diffusion between gas and solvent in the gaseous phase.
+     *
+     * The flux of the solvent is \f$ T_D D \overline{S b} (y^{in} - y^{ex}) \f$, with
+     * the binary diffusion coefficient D, the solvent mole fraction y and, as in the
+     * black-oil diffusion module, the
+     * arithmetic average of the saturation times the inverse formation volume factor
+     * of the gaseous phase (gas plus solvent). The gas flux is the opposite.
+     * Surface volumes serve as amounts of substance, i.e. both gases are taken to have
+     * the same molar volume at surface conditions.
+     *
+     * \param diffusivity Geometric diffusivity T_D per unit face area
+     */
+    static void addDiffusiveFlux(RateVector& flux,
+                                 const IntensiveQuantities& in,
+                                 const IntensiveQuantities& ex,
+                                 const Scalar diffusivity)
+    {
+        constexpr unsigned gasPhaseIdx = FluidSystem::gasPhaseIdx;
+        static_assert(blackoilConserveSurfaceVolume,
+                      "Gas-solvent diffusion assumes conservation of surface volumes");
+
+        if ((!isCO2Sol() && !isH2Sol()) || params_.diffusionCoefficient_.empty()) {
+            return;
+        }
+
+        // the mole fractions are undefined in a cell without a gaseous phase
+        const Scalar sIn = scalarValue(in.fluidState().saturation(gasPhaseIdx))
+                         + scalarValue(in.solventSaturation());
+        const Scalar sEx = scalarValue(ex.fluidState().saturation(gasPhaseIdx))
+                         + scalarValue(ex.solventSaturation());
+        if (sIn < 1.0e-6 || sEx < 1.0e-6) {
+            return;
+        }
+
+        // surface volumes per pore volume
+        const Evaluation solventIn = in.solventSaturation() * in.solventInverseFormationVolumeFactor();
+        const Evaluation totalIn = in.fluidState().saturation(gasPhaseIdx)
+                                 * in.fluidState().invB(gasPhaseIdx) + solventIn;
+        const Scalar solventEx = scalarValue(ex.solventSaturation())
+                               * scalarValue(ex.solventInverseFormationVolumeFactor());
+        const Scalar totalEx = scalarValue(ex.fluidState().saturation(gasPhaseIdx))
+                             * scalarValue(ex.fluidState().invB(gasPhaseIdx)) + solventEx;
+
+        const Evaluation bSAvg = (totalIn + totalEx) / 2;
+        const Evaluation deltaY = solventIn / totalIn - solventEx / totalEx;
+        const Evaluation factor = bSAvg * deltaY * diffusivity;
+
+        // arithmetic average of the coefficients of the two cells' PVT regions
+        const Scalar coefficient = (params_.diffusionCoefficient_[in.pvtRegionIndex()]
+                                    + params_.diffusionCoefficient_[ex.pvtRegionIndex()]) / 2;
+
+        const unsigned gasEqIdx = Indices::conti0EqIdx
+            + FluidSystem::canonicalToActiveCompIdx(FluidSystem::gasCompIdx);
+        flux[contiSolventEqIdx] += factor * coefficient;
+        flux[gasEqIdx] -= factor * coefficient;
+    }
+
+    /*!
      * \brief Assign the solvent specific primary variables to a PrimaryVariables object
      */
     static void assignPrimaryVars(PrimaryVariables& priVars,
