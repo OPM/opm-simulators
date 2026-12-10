@@ -2933,6 +2933,44 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    spe1_gaswater_h2sol_diffuse
+  FILENAME
+    SPE1CASE2_GASWATER_H2SOL_DIFFUSE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater_solvent
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    spe1_solvent
+  TEST_ARGS
+    --enable-opm-rst-file=1
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    spe1_gaswater_co2sol_diffuse
+  FILENAME
+    SPE1CASE2_GASWATER_CO2SOL_DIFFUSE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater_solvent
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    spe1_solvent
+  TEST_ARGS
+    --enable-opm-rst-file=1
+)
+
+add_test_compareECLFiles(
+  CASENAME
     spe1_solvent_vapoil
   FILENAME
     SPE1CASE2_SOLVENT_VAPOIL

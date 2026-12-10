@@ -80,6 +80,9 @@ struct BlackOilSolventParams
     bool co2sol_ = false;
     bool h2sol_ = false;
 
+    // binary diffusion coefficient of gas and solvent per PVT region (DIFFCGAS)
+    std::vector<Scalar> diffusionCoefficient_{};
+
 private:
     /*!
      * \brief Specify the number of saturation regions.
@@ -102,6 +105,11 @@ private:
      */
     void setupPvts(const EclipseState& eclState,
                    const Schedule& schedule);
+
+    /*!
+     * \brief Process the diffusion data (DIFFUSE, DIFFCGAS).
+     */
+    void processDiffusion(const EclipseState& eclState);
 
     /*!
      * \brief Process the SSFN data.
