@@ -384,7 +384,10 @@ checkDoGasLiftOptimization_(const std::string& well_name)
         return false;
     }
 
-    if (this->well_state_.well(well_name).alq_state.oscillation()) {
+    // A stopped well needs more lift gas to flow, also after an oscillation
+    if (this->well_state_.well(well_name).alq_state.oscillation() &&
+        !this->stopped_wells_.contains(well_name))
+    {
         displayDebugMessage_(
              "further optimization skipped due to oscillation in ALQ", well_name);
         return false;
@@ -439,7 +442,9 @@ checkNewtonIterationIdxOk_(const std::string& well_name)
 {
     if (this->glo_.all_newton()) {
         const int nupcol = this->schedule_[this->report_step_idx_].nupcol();
-        const bool optimize = this->iterCtx_.withinNupcol(nupcol);
+        // A well stopped after the last optimization would otherwise be closed without lift gas
+        const bool optimize = this->iterCtx_.withinNupcol(nupcol)
+            || this->stopped_wells_.contains(well_name);
         if (this->debug) {
             const std::string msg = fmt::format(
                 "LIFTOPT item4 == YES, it = {}, nupcol = {} -->  GLIFT optimize = {}",

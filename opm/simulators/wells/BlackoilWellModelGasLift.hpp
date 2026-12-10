@@ -28,6 +28,7 @@
 
 #include <memory>
 #include <map>
+#include <set>
 #include <string>
 
 namespace Opm {
@@ -115,6 +116,11 @@ public:
 
     static void initGliftEclWellMap(const std::vector<WellInterfacePtr>& well_container,
                                     GLiftEclWells& ecl_well_map);
+
+    //! Wells that are stopped at a lift gas rate at which they could not operate.
+    static std::set<std::string>
+    stoppedWellsNeedingLiftGas(const std::vector<WellInterfacePtr>& well_container,
+                               const WellStateType& well_state);
 
     bool maybeDoGasLiftOptimize(const Simulator& simulator,
                                 const std::vector<WellInterfacePtr>& well_container,

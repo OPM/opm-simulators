@@ -40,8 +40,11 @@
 #include <opm/simulators/wells/BlackoilWellModelGasLift.hpp>
 #include <opm/simulators/wells/WellState.hpp>
 
+#include <algorithm>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Opm::Properties::TTag {
@@ -396,6 +399,15 @@ public:
     void setOrigAlq(const double alq) { this->orig_alq_ = alq; }
     void limitAlq() { this->limitAlqToMax_(); }
     double initialOilRate() { return this->getInitialRatesWithLimit_().first->oil; }
+    double oilRate(const double alq) const { return this->computeWellRatesWithALQ_(alq, 0.0)->oil; }
+
+    // The oil rate the optimization starts from, and the ALQ to which the lift gas is reduced
+    // towards the group targets before it.
+    std::pair<double, double> reduceAlqToGroupTarget()
+    {
+        const auto rates = this->getInitialRatesWithLimit_().first;
+        return {rates->oil, this->reduceALQtoGroupTarget(this->orig_alq_, *rates).second};
+    }
 
     const Opm::WellInterfaceGeneric<double, IndexTraits>& getWell() const override
     {
@@ -425,6 +437,49 @@ private:
     double min_flow_alq_;
     double max_flow_alq_;
 };
+
+// The gas lift optimization of a well of the simulator, with access to the oil rate it
+// computes with a given ALQ.
+template<class TypeTag>
+class GasLiftSingleWellProbe : public Opm::GasLiftSingleWell<TypeTag>
+{
+public:
+    using Opm::GasLiftSingleWell<TypeTag>::GasLiftSingleWell;
+
+    std::optional<double> oilRate(const double alq, const double bhp) const
+    {
+        const auto rates = this->computeWellRatesWithALQ_(alq, bhp);
+        return rates ? std::optional<double>{rates->oil} : std::nullopt;
+    }
+};
+
+// A well of the well model, which the test may modify.
+template<class Wells>
+auto& wellByName(const Wells& wells, const std::string& name)
+{
+    const auto it = std::ranges::find_if(wells, [&name](const auto& well)
+                                         { return well->name() == name; });
+    BOOST_REQUIRE(it != wells.end());
+    return **it;
+}
+
+// A simulator at the start of the first time step of a report step.
+template<class TypeTag>
+auto initSimulatorAtReportStep(const char* filename, const char* test_name, const int report_step)
+{
+    auto simulator = Opm::initSimulator<TypeTag>(filename, test_name, /*threads=*/2);
+    simulator->model().applyInitialSolution();
+    simulator->setEpisodeIndex(-1);
+    simulator->setEpisodeLength(0.0);
+    simulator->startNextEpisode(/*episodeStartTime=*/0.0, /*episodeLength=*/1e30);
+    simulator->setTimeStepSize(43200);
+    simulator->problem().resetIterationForNewTimestep();
+    simulator->setEpisodeIndex(report_step);
+    auto& well_model = simulator->problem().wellModel();
+    well_model.beginReportStep(report_step);
+    well_model.beginTimeStep();
+    return simulator;
+}
 
 } // anonymous namespace
 
@@ -834,4 +889,295 @@ BOOST_AUTO_TEST_CASE(AlqLimitedToMaxWithGroupTarget)
     const double second = glift.initialOilRate();
     BOOST_CHECK_SMALL(second - first, rate_tol);
     BOOST_CHECK_SMALL(group_info.oilRate("PLAT-A") - group_oil, rate_tol);
+}
+
+// Before the optimization the lift gas of a well is reduced towards the group targets, but not
+// below what the well needs to keep the rate it starts from: a lower rate does not help the group
+// meet its targets. GLIFT4.DATA, report step 5, has an ORAT target on PLAT-A, which the oil rate
+// of the group is above, so the group limits the rate of B-1H to its potential.
+BOOST_AUTO_TEST_CASE(ReduceAlqToGroupTargetKeepsRate)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    using IndexTraits = typename FluidSystem::IndexTraitsType;
+    using WellModel = Opm::BlackoilWellModel<TypeTag>;
+    using GasLiftGroupInfo = Opm::GasLiftGroupInfo<double, IndexTraits>;
+    using GLiftEclWells = typename GasLiftGroupInfo::GLiftEclWells;
+    using Synthetic = SyntheticGasLiftWell<IndexTraits>;
+
+    const int report_step = 5;
+    auto simulator = initSimulatorAtReportStep<TypeTag>("GLIFT4.DATA", "test_glift4_reduce", report_step);
+    WellModel& well_model = simulator->problem().wellModel();
+    auto logger_guard = well_model.groupStateHelper().pushLogger();
+    auto& deferred_logger = well_model.groupStateHelper().deferredLogger();
+    well_model.calculateExplicitQuantities();
+
+    const auto& well = well_model.getWell("B-1H");
+    const auto& schedule = simulator->vanguard().schedule();
+    const auto& summary_state = simulator->vanguard().summaryState();
+    auto& well_state = well_model.wellState();
+    const auto& group_state = well_model.groupState();
+    const auto& comm = simulator->vanguard().grid().comm();
+    const double increment = schedule.glo(report_step).gaslift_increment();
+    const auto oil_pos = well_state.phaseUsageInfo().canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx);
+    typename Synthetic::GLiftSyncGroups sync_groups;
+
+    // The ALQ to which the lift gas of B-1H is reduced from six increments, when its potential,
+    // and so the rate it starts from, is the given rate. The oil rate of the synthetic well is
+    // 0.01 m3/s without lift gas and grows by 0.001 m3/s per increment.
+    auto reduced_alq = [&](const double potential) {
+        const double start_alq = 6.0 * increment;
+        well_state.well("B-1H").alq_state.set(start_alq);
+        well_state.well("B-1H").well_potentials[oil_pos] = potential;
+        GLiftEclWells ecl_well_map;
+        Opm::BlackoilWellModelGasLift<TypeTag>::
+            initGliftEclWellMap(well_model.localNonshutWells(), ecl_well_map);
+        const auto& iterCtx = simulator->problem().iterationContext();
+        GasLiftGroupInfo group_info {ecl_well_map, schedule, summary_state, report_step, iterCtx,
+                                     deferred_logger, well_state, group_state, comm,
+                                     /*glift_debug=*/false,
+                                     well_model.groupStateHelper()};
+        group_info.initialize();
+        // The test needs the group to stay above its target when the well reduces its rate by
+        // one increment.
+        BOOST_REQUIRE_GT(group_info.oilRate("PLAT-A") - *group_info.oilTarget("PLAT-A"), 0.0015);
+        Synthetic glift {well, deferred_logger, well_state, group_state, summary_state,
+                         group_info, schedule, report_step, sync_groups, comm, /*min_flow_alq=*/0.0,
+                         /*max_flow_alq=*/unlimited_max_flow_alq};
+        glift.setOrigAlq(start_alq);
+        const auto [start_oil, alq] = glift.reduceAlqToGroupTarget();
+        BOOST_REQUIRE_SMALL(start_oil - potential, rate_tol);
+        BOOST_CHECK_GE(glift.oilRate(alq), start_oil);
+        return alq;
+    };
+
+    // The well needs three increments to keep its rate
+    BOOST_CHECK_CLOSE(reduced_alq(0.0125), 3.0 * increment, 1e-8);
+    // The well keeps its rate without lift gas
+    BOOST_CHECK_SMALL(reduced_alq(0.009), 1e-8);
+}
+
+// Lift gas rates up to the highest one with which the well could not operate earlier in the time
+// step give no rates in the optimization, higher ones do. The record starts anew in the next time
+// step. GLIFT1.DATA, report step 0: B-1H on THP control.
+BOOST_AUTO_TEST_CASE(InoperableAlqRejected)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    using IndexTraits = typename FluidSystem::IndexTraitsType;
+    using WellModel = Opm::BlackoilWellModel<TypeTag>;
+    using GasLiftGroupInfo = Opm::GasLiftGroupInfo<double, IndexTraits>;
+    using GLiftEclWells = typename GasLiftGroupInfo::GLiftEclWells;
+    using GLiftSyncGroups = typename Opm::GasLiftSingleWellGeneric<double, IndexTraits>::GLiftSyncGroups;
+
+    const int report_step = 0;
+    auto simulator = initSimulatorAtReportStep<TypeTag>("GLIFT1.DATA", "test_glift1_inoperable", report_step);
+    WellModel& well_model = simulator->problem().wellModel();
+    const auto& schedule = simulator->vanguard().schedule();
+    const double increment = schedule.glo(report_step).gaslift_increment();
+    {
+        auto logger_guard = well_model.groupStateHelper().pushLogger();
+        auto& deferred_logger = well_model.groupStateHelper().deferredLogger();
+        well_model.calculateExplicitQuantities();
+        well_model.prepareTimeStep(deferred_logger);
+        well_model.updateWellControls(deferred_logger);
+
+        auto& well = wellByName(well_model.localNonshutWells(), "B-1H");
+        const auto& summary_state = simulator->vanguard().summaryState();
+        auto& well_state = well_model.wellState();
+        const auto& group_state = well_model.groupState();
+        const auto& comm = simulator->vanguard().grid().comm();
+        GLiftEclWells ecl_well_map;
+        Opm::BlackoilWellModelGasLift<TypeTag>::
+            initGliftEclWellMap(well_model.localNonshutWells(), ecl_well_map);
+        const auto& iterCtx = simulator->problem().iterationContext();
+        GasLiftGroupInfo group_info {ecl_well_map, schedule, summary_state, report_step, iterCtx,
+                                     deferred_logger, well_state, group_state, comm,
+                                     /*glift_debug=*/false,
+                                     well_model.groupStateHelper()};
+        GLiftSyncGroups sync_groups;
+        GasLiftSingleWellProbe<TypeTag> glift {well, *simulator, summary_state, deferred_logger,
+                                               well_state, group_state, group_info, sync_groups,
+                                               comm, /*glift_debug=*/false};
+        group_info.initialize();
+        const double bhp = well_state.well("B-1H").bhp;
+
+        // the test needs the well to operate with these rates without a record
+        BOOST_CHECK(!well.maxInoperableAlq());
+        BOOST_REQUIRE(glift.oilRate(2.0 * increment, bhp).has_value());
+        BOOST_REQUIRE(glift.oilRate(3.0 * increment, bhp).has_value());
+
+        well.recordInoperableAlq(increment);
+        well.recordInoperableAlq(2.0 * increment);
+        well.recordInoperableAlq(increment); // a lower rate does not lower the record
+        BOOST_CHECK(!glift.oilRate(0.0, bhp).has_value());
+        BOOST_CHECK(!glift.oilRate(increment, bhp).has_value());
+        BOOST_CHECK(!glift.oilRate(2.0 * increment, bhp).has_value());
+        BOOST_CHECK(glift.oilRate(3.0 * increment, bhp).has_value());
+        BOOST_REQUIRE(well.maxInoperableAlq().has_value());
+        BOOST_CHECK_CLOSE(*well.maxInoperableAlq(), 2.0 * increment, 1e-8);
+    }
+    well_model.beginTimeStep();
+    BOOST_CHECK(!well_model.getWell("B-1H").maxInoperableAlq().has_value());
+}
+
+// A well that is stopped with a lift gas rate at which it could not operate is optimized also
+// after the first NUPCOL iterations, and after an oscillation of its lift gas, as it would
+// otherwise be closed without trying more lift gas. GLIFT1.DATA, report step 5: five wells on
+// THP control, gas lift optimization in all NUPCOL iterations (LIFTOPT item 4).
+BOOST_AUTO_TEST_CASE(StoppedWellOptimizedAfterNupcol)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    using IndexTraits = typename FluidSystem::IndexTraitsType;
+    using WellModel = Opm::BlackoilWellModel<TypeTag>;
+    using GasLiftGroupInfo = Opm::GasLiftGroupInfo<double, IndexTraits>;
+    using GLiftEclWells = typename GasLiftGroupInfo::GLiftEclWells;
+    using GasLift = Opm::BlackoilWellModelGasLift<TypeTag>;
+
+    const int report_step = 5;
+    auto simulator = initSimulatorAtReportStep<TypeTag>("GLIFT1.DATA", "test_glift1_stopped", report_step);
+    WellModel& well_model = simulator->problem().wellModel();
+    auto logger_guard = well_model.groupStateHelper().pushLogger();
+    auto& deferred_logger = well_model.groupStateHelper().deferredLogger();
+    well_model.calculateExplicitQuantities();
+
+    const auto& schedule = simulator->vanguard().schedule();
+    const auto& summary_state = simulator->vanguard().summaryState();
+    auto& well_state = well_model.wellState();
+    const auto& group_state = well_model.groupState();
+    const auto& comm = simulator->vanguard().grid().comm();
+    const auto& wells = well_model.localNonshutWells();
+    const double increment = schedule.glo(report_step).gaslift_increment();
+    BOOST_REQUIRE(schedule.glo(report_step).all_newton());
+
+    for (const auto* name : {"B-1H", "B-2H", "B-3H", "C-1H"}) {
+        well_state.well(name).alq_state.set(2.0 * increment);
+    }
+    // stopped with the lift gas rate at which it could not operate
+    wellByName(wells, "B-1H").recordInoperableAlq(2.0 * increment);
+    wellByName(wells, "B-1H").stopWell();
+    // stopped, but has more lift gas than when it could not operate
+    wellByName(wells, "B-2H").recordInoperableAlq(increment);
+    wellByName(wells, "B-2H").stopWell();
+    // could not operate, but is open again
+    wellByName(wells, "B-3H").recordInoperableAlq(2.0 * increment);
+    // stopped, but not for want of lift gas
+    wellByName(wells, "C-1H").stopWell();
+    const auto stopped = GasLift::stoppedWellsNeedingLiftGas(wells, well_state);
+    BOOST_CHECK(stopped == std::set<std::string>{"B-1H"});
+
+    auto optimized = [&](const std::string& well_name, const std::set<std::string>& stopped_wells) {
+        GLiftEclWells ecl_well_map;
+        GasLift::initGliftEclWellMap(wells, ecl_well_map);
+        const auto& iterCtx = simulator->problem().iterationContext();
+        GasLiftGroupInfo group_info {ecl_well_map, schedule, summary_state, report_step, iterCtx,
+                                     deferred_logger, well_state, group_state, comm,
+                                     /*glift_debug=*/false,
+                                     well_model.groupStateHelper()};
+        group_info.setStoppedWells(stopped_wells);
+        group_info.initialize();
+        return group_info.hasWell(well_name);
+    };
+
+    // within the first NUPCOL iterations
+    BOOST_CHECK(optimized("B-1H", {}));
+    BOOST_CHECK(optimized("B-3H", stopped));
+    // after them
+    const int nupcol = schedule[report_step].nupcol();
+    for (int i = 0; i < nupcol; ++i) {
+        simulator->problem().advanceIteration();
+    }
+    BOOST_CHECK(!optimized("B-1H", {}));
+    BOOST_CHECK(optimized("B-1H", stopped));
+    BOOST_CHECK(!optimized("B-3H", stopped));
+
+    // after an oscillation of the lift gas
+    simulator->problem().resetIterationForNewTimestep();
+    for (const auto* name : {"B-1H", "B-3H"}) {
+        auto& alq_state = well_state.well(name).alq_state;
+        alq_state.update_count(/*increase=*/true);
+        alq_state.update_count(/*increase=*/false);
+        BOOST_REQUIRE(alq_state.oscillation());
+    }
+    BOOST_CHECK(!optimized("B-1H", {}));
+    BOOST_CHECK(optimized("B-1H", stopped));
+    BOOST_CHECK(!optimized("B-3H", stopped));
+}
+
+// The bhp at the THP limit for a lift gas rate of a well that does not flow at the given bhp, as a
+// stopped well, is that at the stable intersection of its inflow with the VFP curve, as when the
+// well is revived. GLIFT1.DATA, report step 0: B-1H on THP control, which it can flow against.
+BOOST_AUTO_TEST_CASE(BhpAtThpLimitOfStoppedWell)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using WellModel = Opm::BlackoilWellModel<TypeTag>;
+
+    const int report_step = 0;
+    auto simulator = initSimulatorAtReportStep<TypeTag>("GLIFT1.DATA", "test_glift1_stopped_bhp", report_step);
+    WellModel& well_model = simulator->problem().wellModel();
+    auto logger_guard = well_model.groupStateHelper().pushLogger();
+    auto& deferred_logger = well_model.groupStateHelper().deferredLogger();
+    well_model.calculateExplicitQuantities();
+    well_model.prepareTimeStep(deferred_logger);
+    well_model.updateWellControls(deferred_logger);
+
+    const auto& summary_state = simulator->vanguard().summaryState();
+    const auto& well_state = well_model.wellState();
+    auto& well = wellByName(well_model.localNonshutWells(), "B-1H");
+    const double alq = 2.0 * simulator->vanguard().schedule().glo(report_step).gaslift_increment();
+    const double bhp = well_state.well("B-1H").bhp;
+    const double no_flow_bhp = 300.0e5; // above the reservoir pressure
+
+    const auto open_bhp = well.computeBhpAtThpLimitProdWithAlqUsingIPR(*simulator, well_state, bhp,
+                                                                       summary_state, alq);
+    BOOST_REQUIRE(open_bhp.has_value());
+    BOOST_REQUIRE_LT(*open_bhp, no_flow_bhp);
+    BOOST_REQUIRE(!well.wellIsStopped());
+    well.stopWell();
+    const auto stopped_bhp = well.computeBhpAtThpLimitProdWithAlqUsingIPR(*simulator, well_state, no_flow_bhp,
+                                                                          summary_state, alq);
+    BOOST_CHECK(well.wellIsStopped());
+    BOOST_REQUIRE(stopped_bhp.has_value());
+    BOOST_CHECK_CLOSE(*stopped_bhp, *open_bhp, 0.5);
+}
+
+// A well that cannot flow against its THP limit is stopped with the lift gas rate it has, and has
+// no bhp at the THP limit with any lift gas rate up to its maximum. GLIFT5.DATA, report step 1:
+// B-1H with a THP limit of 200 bar. With the maximum lift gas rate the bhp(thp) solver finds an
+// approximate solution below the THP limit, far outside the VFP table.
+BOOST_AUTO_TEST_CASE(StoppedWellWithoutBhpAtThpLimit)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using WellModel = Opm::BlackoilWellModel<TypeTag>;
+
+    const int report_step = 1;
+    auto simulator = initSimulatorAtReportStep<TypeTag>("GLIFT5.DATA", "test_glift5_stopped_bhp", report_step);
+    WellModel& well_model = simulator->problem().wellModel();
+    auto logger_guard = well_model.groupStateHelper().pushLogger();
+    auto& deferred_logger = well_model.groupStateHelper().deferredLogger();
+    well_model.calculateExplicitQuantities();
+    well_model.prepareTimeStep(deferred_logger);
+    well_model.updateWellControls(deferred_logger);
+
+    const auto& summary_state = simulator->vanguard().summaryState();
+    const auto& glo = simulator->vanguard().schedule().glo(report_step);
+    auto& well_state = well_model.wellState();
+    auto& well = wellByName(well_model.localNonshutWells(), "B-1H");
+    const double alq = 2.0 * glo.gaslift_increment();
+    well_state.well("B-1H").alq_state.set(alq);
+
+    well.prepareWellBeforeAssembling(*simulator, simulator->timeStepSize(),
+                                     well_model.groupStateHelper(), well_state);
+    BOOST_REQUIRE(well.wellIsStopped());
+    BOOST_REQUIRE(well.maxInoperableAlq().has_value());
+    BOOST_CHECK_CLOSE(*well.maxInoperableAlq(), alq, 1e-8);
+
+    const double no_flow_bhp = 300.0e5; // above the reservoir pressure
+    for (const double test_alq : {0.0, alq, *glo.well("B-1H").max_rate()}) {
+        BOOST_CHECK_MESSAGE(!well.computeBhpAtThpLimitProdWithAlqUsingIPR(*simulator, well_state, no_flow_bhp,
+                                                                          summary_state, test_alq).has_value(),
+                            "bhp at the THP limit with ALQ " << test_alq);
+        BOOST_CHECK(well.wellIsStopped());
+    }
 }

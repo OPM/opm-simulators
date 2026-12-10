@@ -422,6 +422,20 @@ public:
         return connectionRates_;
     }
 
+    //! Highest lift gas rate at which the well was stopped as it could not operate in this time step.
+    std::optional<Scalar> maxInoperableAlq() const
+    {
+        return max_inoperable_alq_;
+    }
+
+    //! Record that the well could not operate with lift gas rate alq.
+    void recordInoperableAlq(const Scalar alq)
+    {
+        if (!max_inoperable_alq_ || alq > *max_inoperable_alq_) {
+            max_inoperable_alq_ = alq;
+        }
+    }
+
     void updateConnectionDFactor(const Simulator& simulator,
                                  SingleWellStateType& ws) const;
 
@@ -463,6 +477,8 @@ protected:
     bool changed_to_stopped_this_step_ = false;
     bool thp_update_iterations = false;
     int number_of_well_reopenings_{0};
+    // highest lift gas rate at which the well was stopped as it could not operate in this time step
+    std::optional<Scalar> max_inoperable_alq_{};
 
     Scalar wpolymer() const;
     Scalar wfoam() const;

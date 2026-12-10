@@ -1107,6 +1107,9 @@ reduceALQtoGroupTarget(const Scalar orig_alq,
         auto new_rates = computeWellRatesWithALQ_(temp_alq, rates.bhp);
         if (!new_rates)
             break;
+        // Do not reduce the lift gas below what the well needs to keep its current rate.
+        if (new_rates->oil < orig_rates.oil)
+            break;
         if (!checkGroupTargetsViolated(rates, *new_rates)) {
             break;
         }
