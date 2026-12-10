@@ -1116,6 +1116,11 @@ updateGroupTargetFallbackFlag(WellState<Scalar, IndexTraits>& well_state,
         }
         return;
     }
+    // A zero target is met by not producing, whatever the well fractions
+    if (ws.group_target->target_value == 0.0) {
+        ws.use_group_target_fallback = false;
+        return;
+    }
     // check well fraction corresponding to cmode
     Scalar cmode_frac = 0.0;
     const auto& pu = this->phaseUsage();
