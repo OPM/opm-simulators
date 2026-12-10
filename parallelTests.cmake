@@ -563,6 +563,39 @@ add_test_compare_parallel_simulation(
     --allow-distributed-wells=true
 )
 
+# Gas lift optimization of distributed wells. The external partition puts
+# each layer and each half of the model in the I direction on its own
+# process, so every well is split over two processes, and stage 1 and
+# stage 2 of the optimization (group limits) both handle distributed wells.
+# The tight solver tolerances keep the oil in place of nearly water-filled
+# cells close in the serial and parallel runs.
+add_test_compare_parallel_simulation(
+  CASENAME
+    gaslift-03-distributed-wells
+  FILENAME
+    GASLIFT-03
+  POSTFIX
+    distributed_wells
+  DIR
+    gaslift
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${coarse_rel_tol_parallel}
+  MPI_PROCS
+    4
+  TEST_ARGS
+    --allow-distributed-wells=true
+    --external-partition=${OPM_TESTS_ROOT}/gaslift/GASLIFT-03_SPLIT_WELLS.partition
+    --linear-solver-reduction=1e-7
+    --tolerance-cnv=5e-6
+    --tolerance-mb=1e-8
+)
+
 add_test_compare_parallel_simulation(
   CASENAME
     spe9group
