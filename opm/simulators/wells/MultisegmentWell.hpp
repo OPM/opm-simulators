@@ -448,11 +448,15 @@ namespace Opm {
 
         // Compute the energy flux carried by fluid flowing from segment
         // @p seg toward its outlet, using @p upwind_fs as the upwind
-        // fluid state. @p context is used in diagnostic messages.
-        // @return the energy flux as sum_phases(reservoir_rate * enthalpy * density).
+        // fluid state, for the energy equation of the outlet segment if
+        // @p for_outlet_eq, else of @p seg. @p context is used in diagnostic messages.
+        // @return the energy flux as sum_phases(reservoir_rate * density *
+        // (enthalpy + g * (depth(eq_seg) - depth(upwind_seg)))), where eq_seg
+        // is the segment of that equation.
         EvalWell computeSegmentEnergyRate(int seg,
                                           int upwind_seg,
                                           const SegmentFluidState<EvalWell>& upwind_fs,
+                                          bool for_outlet_eq,
                                           std::string_view context,
                                           DeferredLogger& deferred_logger) const;
     };

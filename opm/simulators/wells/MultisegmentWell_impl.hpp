@@ -2053,7 +2053,7 @@ namespace Opm
                     assert((top_injecting_segment && seg_upwind == 0) || !top_injecting_segment);
 
                     const EvalWell energy_rate =
-                        this->computeSegmentEnergyRate(seg, seg_upwind, upwind_fs,
+                        this->computeSegmentEnergyRate(seg, seg_upwind, upwind_fs, false,
                                                        "energy outflow assembly", deferred_logger);
                     MultisegmentWellAssemble(*this).
                         assembleOutflowTerm(seg, seg_upwind, MSWEval::PrimaryVariables::Temperature, energy_rate, this->linSys_);
@@ -2080,7 +2080,7 @@ namespace Opm
                         // Energy in from the inlet, using the upwind segment fluid state.
                         const auto& upwind_fs = this->segment_fluid_state_[inlet_upwind];
                         const EvalWell energy_rate =
-                            this->computeSegmentEnergyRate(inlet, inlet_upwind, upwind_fs,
+                            this->computeSegmentEnergyRate(inlet, inlet_upwind, upwind_fs, true,
                                                            "energy inflow assembly", deferred_logger);
                         MultisegmentWellAssemble(*this).
                             assembleInflowTerm(seg, inlet, inlet_upwind, MSWEval::PrimaryVariables::Temperature, energy_rate, this->linSys_);
@@ -2705,6 +2705,7 @@ namespace Opm
     computeSegmentEnergyRate(const int seg,
                              const int upwind_seg,
                              const SegmentFluidState<EvalWell>& upwind_fs,
+                             const bool for_outlet_eq,
                              const std::string_view context,
                              DeferredLogger& deferred_logger) const
     {
@@ -2722,6 +2723,16 @@ namespace Opm
                 this->well_efficiency_factor_;
         }
 
+        // Work done by gravity on the fluid between the upwind segment and the
+        // segment of this equation, over the depth difference of the hydrostatic
+        // pressure drop. It is zero in the upwind segment's own equation.
+        const auto& segment_set = this->wellEcl().getSegments();
+        const int eq_seg = for_outlet_eq
+            ? segment_set.segmentNumberToIndex(segment_set[seg].outletSegment())
+            : seg;
+        const Scalar gravity_work = this->gravity() *
+            (segment_set[eq_seg].depth() - segment_set[upwind_seg].depth());
+
         EvalWell energy_rate(0.0);
         for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
             if (!FluidSystem::phaseIsActive(phaseIdx)) {
@@ -2730,7 +2741,8 @@ namespace Opm
             const EvalWell reservoir_rate =
                 this->surfaceToReservoirRate(phaseIdx, upwind_fs, surface_rates,
                                              seg, context, deferred_logger);
-            energy_rate += reservoir_rate * upwind_fs.enthalpy(phaseIdx) * upwind_fs.density(phaseIdx);
+            energy_rate += reservoir_rate * (upwind_fs.enthalpy(phaseIdx) + gravity_work) *
+                           upwind_fs.density(phaseIdx);
         }
         // scaled to the same magnitude as the mass-balance equations, see energy_scaling_factor_
         return energy_scaling_factor_ * energy_rate;
@@ -2749,8 +2761,16 @@ namespace Opm
         // segment fluid state for wellbore properties (used for injecting connections)
         const auto& seg_fs = this->segment_fluid_state_[seg];
 
+        // Work done by gravity on produced fluid between the cell and the segment, over
+        // the depths of the connection pressure difference. It enters the well side only:
+        // the reservoir energy equation has no gravity work, so injected fluid takes none.
+        const Scalar gravity_work = -this->gravity() *
+            (this->cell_perforation_depth_diffs_[local_perf_index] +
+             this->segments_.local_perforation_depth_diff(local_perf_index));
+
         // TODO: should we only use the reservoir-cell properties for production cases?
         EvalWell energy_flux(0.0);
+        EvalWell well_energy_flux(0.0);
         for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
             if (!FluidSystem::phaseIsActive(phaseIdx)) {
                 continue;
@@ -2769,16 +2789,22 @@ namespace Opm
                 // \Note: cq_s calculation uses rs, rv and b from the connection cells, while
                 // the enthalpy and density is based on the wellbore condition in the wellbore,
                 // some inconsistency can exist here and remain to be investigated and refined.
-                energy_flux += cq_r_thermal * seg_fs.enthalpy(phaseIdx) * seg_fs.density(phaseIdx);
+                const EvalWell flux = cq_r_thermal * seg_fs.enthalpy(phaseIdx) * seg_fs.density(phaseIdx);
+                energy_flux += flux;
+                well_energy_flux += flux;
             } else {
                 // producing connection: use reservoir cell fluid properties
                 cq_r_thermal = this->surfaceToReservoirRate(phaseIdx, fs, cq_s,
                                                             seg, "energy assembly (producing)",
                                                             deferred_logger);
-                energy_flux += cq_r_thermal * this->extendEval(fs.enthalpy(phaseIdx)) * this->extendEval(fs.density(phaseIdx));
+                const EvalWell enthalpy = this->extendEval(fs.enthalpy(phaseIdx));
+                const EvalWell density = this->extendEval(fs.density(phaseIdx));
+                energy_flux += cq_r_thermal * enthalpy * density;
+                well_energy_flux += cq_r_thermal * (enthalpy + gravity_work) * density;
             }
         }
         energy_flux *= this->well_efficiency_factor_;
+        well_energy_flux *= this->well_efficiency_factor_;
         // Reservoir energy source term: kept raw (the reservoir scales it
         // centrally in computeSource(), as for standard wells) — do not pre-scale.
         this->connectionRates_[local_perf_index][Indices::contiEnergyEqIdx] = Base::restrictEval(energy_flux);
@@ -2789,6 +2815,7 @@ namespace Opm
             assemblePerforationEq(seg, local_perf_index,
                                   MSWEval::PrimaryVariables::Temperature,
                                   Indices::contiEnergyEqIdx,
+                                  energy_scaling_factor_ * well_energy_flux,
                                   energy_scaling_factor_ * energy_flux,
                                   this->linSys_);
     }
