@@ -88,7 +88,7 @@ struct EnableWriteAllSolutions { static constexpr bool value = false; };
 // Write ESMRY file for fast loading of summary data
 struct EnableEsmry { static constexpr bool value = true; };
 
-struct LazyRestartSummaryVectors { static constexpr bool value = false; };
+struct LazyRestartSummaryVectors { static constexpr bool value = true; };
 
 } // namespace Opm::Parameters
 
