@@ -447,7 +447,7 @@ namespace Opm
         } catch (const NumericalProblem& e) {
             perf_failure = e.what();
         }
-        this->throwPerforationFailureOnAllRanks(perf_failure);
+        this->throwNumericalProblemOnAllRanks(perf_failure);
         // Update the connection
         this->connectionRates_ = connectionRates;
 
@@ -1910,19 +1910,29 @@ namespace Opm
     StandardWell<TypeTag>::
     updatePrimaryVariables(const GroupStateHelperType& groupStateHelper)
     {
-        if (!this->isOperableAndSolvable() && !this->wellIsStopped()) return;
+        // A failure of the validation below on one process of a distributed well throws on all
+        // of them, so that they reach the collective operations that follow (e.g. the assembly,
+        // or the restoration of the well state after a failed solve) together. All processes of
+        // the well take part, also those that skip the update.
+        std::optional<std::string> failure;
+        if (this->isOperableAndSolvable() || this->wellIsStopped()) {
+            auto& deferred_logger = groupStateHelper.deferredLogger();
+            const auto& well_state = groupStateHelper.wellState();
+            const bool stop_or_zero_rate_target = this->stoppedOrZeroRateTarget(groupStateHelper);
+            this->primary_variables_.update(well_state, stop_or_zero_rate_target, deferred_logger);
 
-        auto& deferred_logger = groupStateHelper.deferredLogger();
-        const auto& well_state = groupStateHelper.wellState();
-        const bool stop_or_zero_rate_target = this->stoppedOrZeroRateTarget(groupStateHelper);
-        this->primary_variables_.update(well_state, stop_or_zero_rate_target, deferred_logger);
+            // other primary variables related to polymer injection
+            if constexpr (Base::has_polymermw) {
+                this->primary_variables_.updatePolyMW(well_state);
+            }
 
-        // other primary variables related to polymer injection
-        if constexpr (Base::has_polymermw) {
-            this->primary_variables_.updatePolyMW(well_state);
+            try {
+                this->primary_variables_.checkFinite(deferred_logger, "updating from well state");
+            } catch (const NumericalProblem& e) {
+                failure = e.what();
+            }
         }
-
-        this->primary_variables_.checkFinite(deferred_logger, "updating from well state");
+        this->throwNumericalProblemOnAllRanks(failure);
     }
 
 

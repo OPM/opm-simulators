@@ -2024,7 +2024,7 @@ namespace Opm
         } catch (const NumericalProblem& e) {
             perf_failure = e.what();
         }
-        this->throwPerforationFailureOnAllRanks(perf_failure);
+        this->throwNumericalProblemOnAllRanks(perf_failure);
         if (this->parallel_well_info_.communication().size() > 1) {
             // accumulate resWell_ and duneD_ in parallel to get effects of all perforations (might be distributed),
             // together with the energy rate in thermal runs

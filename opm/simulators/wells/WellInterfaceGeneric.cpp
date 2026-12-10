@@ -1142,7 +1142,7 @@ updateGroupTargetFallbackFlag(WellState<Scalar, IndexTraits>& well_state,
 
 template<typename Scalar, typename IndexTraits>
 void WellInterfaceGeneric<Scalar, IndexTraits>::
-throwPerforationFailureOnAllRanks(const std::optional<std::string>& failure) const
+throwNumericalProblemOnAllRanks(const std::optional<std::string>& failure) const
 {
     const auto& comm = parallel_well_info_.communication();
     const bool any = comm.size() > 1 ? comm.max(failure.has_value() ? 1 : 0) > 0 : failure.has_value();
@@ -1151,7 +1151,7 @@ throwPerforationFailureOnAllRanks(const std::optional<std::string>& failure) con
     }
     const std::string msg = failure.has_value()
         ? *failure
-        : fmt::format("A perforation of well {} failed on another rank sharing it", name());
+        : fmt::format("Well {} failed on another rank sharing it", name());
     OPM_THROW_NOLOG(NumericalProblem, msg);
 }
 
