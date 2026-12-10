@@ -1158,7 +1158,7 @@ evalSummary(const int                                            reportStepNum,
 
 #if HAVE_MPI
     if (collectOnIORank_.isParallel()) {
-        Parallel::MpiSerializer ser(grid_.comm());
+        Parallel::MemBcastSerializer ser(grid_.comm());
         ser.append(summaryState);
     }
 #endif

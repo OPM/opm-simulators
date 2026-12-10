@@ -21,6 +21,7 @@
 #ifndef MPI_SERIALIZER_HPP
 #define MPI_SERIALIZER_HPP
 
+#include <opm/common/utility/MemPacker.hpp>
 #include <opm/common/utility/Serializer.hpp>
 #include <opm/simulators/utils/MPIPacker.hpp>
 #include <opm/simulators/utils/ParallelCommunication.hpp>
@@ -106,6 +107,63 @@ private:
     }
 
     const Mpi::Packer m_packer; //!< Packer instance
+    Parallel::Communication m_comm; //!< Communicator to use
+};
+
+//! \brief As MpiSerializer, but packs with memcpy (Serialization::MemPacker)
+//! into one byte buffer instead of one MPI_Pack call per element. For
+//! processes of the same architecture, e.g. to broadcast large maps of
+//! strings such as the summary state every time step.
+class MemBcastSerializer : public Serializer<Serialization::MemPacker> {
+public:
+    explicit MemBcastSerializer(Parallel::Communication comm)
+        : Serializer<Serialization::MemPacker>(m_packer)
+        , m_comm(comm)
+    {}
+
+    template<class T>
+    void append(T& data, int root = 0)
+    {
+        if (m_comm.size() == 1)
+            return;
+
+        T tmp;
+        if (m_comm.rank() == root) {
+            try {
+                this->pack(data);
+                m_comm.broadcast(&m_packSize, 1, root);
+                broadcast_chunked(root);
+            } catch (...) {
+                m_packSize = std::numeric_limits<size_t>::max();
+                m_comm.broadcast(&m_packSize, 1, root);
+                throw;
+            }
+        } else {
+            m_comm.broadcast(&m_packSize, 1, root);
+            if (m_packSize == std::numeric_limits<size_t>::max()) {
+                throw std::runtime_error("Error detected in parallel serialization");
+            }
+            m_buffer.resize(m_packSize);
+            broadcast_chunked(root);
+            this->unpack(tmp);
+            data.append(tmp);
+        }
+    }
+
+private:
+    void broadcast_chunked(int root) {
+        const int maxChunkSize = std::numeric_limits<int>::max();
+        std::size_t remainingSize = m_packSize;
+        std::size_t pos = 0;
+        while (remainingSize > maxChunkSize) {
+            m_comm.broadcast(m_buffer.data()+pos, maxChunkSize, root);
+            pos += maxChunkSize;
+            remainingSize -= maxChunkSize;
+        }
+        m_comm.broadcast(m_buffer.data()+pos, static_cast<int>(remainingSize), root);
+    }
+
+    const Serialization::MemPacker m_packer{}; //!< Packer instance
     Parallel::Communication m_comm; //!< Communicator to use
 };
 
