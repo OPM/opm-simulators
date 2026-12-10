@@ -40,6 +40,7 @@
 #include <opm/common/utility/Visitor.hpp>
 
 #include <opm/input/eclipse/EclipseState/SummaryConfig/SummaryConfig.hpp>
+#include <opm/input/eclipse/EclipseState/Tables/Ppcwmax.hpp>
 
 #include <opm/material/common/Valgrind.hpp>
 #include <opm/material/fluidmatrixinteractions/EclEpsScalingPoints.hpp>
@@ -332,6 +333,9 @@ public:
         this->assignBuffer(sol, "PDEW", M::pressure, this->dewPointPressure_);
         this->assignBuffer(sol, "RS",   M::gas_oil_ratio, this->rs_);
         this->assignBuffer(sol, "RV",   M::oil_gas_ratio, this->rv_);
+        this->assignBuffer(sol, "SGU",  M::identity, this->sgu_);
+        this->assignBuffer(sol, "SWCR", M::identity, this->swcr_);
+        this->assignBuffer(sol, "SWL",  M::identity, this->swl_);
 
         // avoid output with generic fluid system and disabled water phase
         if constexpr (numPhases > 2) {
@@ -730,6 +734,17 @@ public:
         if (!this->soMax_.empty())
             simulator.problem().setMaxOilSaturation(elemIdx, this->soMax_[elemIdx]);
 
+        // End points moved by PPCWMAX item 2 = YES, before the hysteresis
+        // state that depends on the connate water saturation.  Undefined,
+        // i.e., negative, in other cells.
+        if (!this->swl_.empty() && (this->swl_[elemIdx] >= 0) &&
+            (this->swcr_[elemIdx] >= 0) && (this->sgu_[elemIdx] >= 0))
+        {
+            simulator.problem().materialLawManager()
+                .applyRestartMovedEndPoints(elemIdx, this->swl_[elemIdx],
+                                            this->swcr_[elemIdx], this->sgu_[elemIdx]);
+        }
+
         if (simulator.problem().materialLawManager().enableHysteresis()) {
             auto& matLawManager = simulator.problem().materialLawManager();
 
@@ -820,6 +835,9 @@ public:
 
         assign("RS", rs_);
         assign("RV", rv_);
+        assign("SGU", sgu_);
+        assign("SWCR", swcr_);
+        assign("SWL", swl_);
     }
 
 protected:
@@ -839,6 +857,20 @@ protected:
         if (BaseType::allocBufferIfRequested(rstKeywords, bufferSize,
                                              bubblePointPressure_, "PBPD", true)) {
             dewPointPressure_.resize(bufferSize, 0.0);
+        }
+
+        // End points moved by PPCWMAX item 2 = YES, undefined until assigned.
+        const bool movedEndPoints = this->eclState_.fieldProps().has_double("SWATINIT") &&
+            std::ranges::any_of(this->eclState_.getTableManager().getPpcwmax(),
+                                &PpcwmaxRecord::option);
+        for (const auto& [buffer, name] : {std::pair{&sgu_, "SGU"},
+                                           std::pair{&swcr_, "SWCR"},
+                                           std::pair{&swl_, "SWL"}})
+        {
+            if (BaseType::allocBufferIfRequested(rstKeywords, bufferSize, *buffer, name,
+                                                 movedEndPoints, true)) {
+                std::ranges::fill(*buffer, undefinedEndPoint_);
+            }
         }
 
         // "WOG" ordering, as used by the shared module's keyword naming.
@@ -870,6 +902,12 @@ private:
     ScalarBuffer rv_;
     ScalarBuffer bubblePointPressure_;
     ScalarBuffer dewPointPressure_;
+    // End points moved by PPCWMAX item 2 = YES, and their value in other
+    // cells.
+    ScalarBuffer sgu_;
+    ScalarBuffer swcr_;
+    ScalarBuffer swl_;
+    static constexpr Scalar undefinedEndPoint_ = -1.0e20;
     std::array<ScalarBuffer, numPhases> formationVolFactor_;
     std::array<ScalarBuffer, numPhases> invB_;
     std::array<ScalarBuffer, numPhases> relativePermeability_;
@@ -1353,6 +1391,19 @@ private:
         const bool hasResidual = simulator_.model().linearizer().residual().size() > 0;
         const auto& hysteresisConfig = simulator_.problem().materialLawManager().hysteresisConfig();
 
+        // End points moved by PPCWMAX item 2 = YES, undefined elsewhere.
+        const auto movedEndPoint =
+            [&matLawManager = simulator_.problem().materialLawManager()]
+            (Scalar EclEpsScalingPointsInfo<Scalar>::* point)
+        {
+            return [&matLawManager, point](const Context& ectx)
+            {
+                return matLawManager.swatinitMovedEndPoints(ectx.globalDofIdx)
+                    ? matLawManager.oilWaterScaledEpsInfoDrainage(ectx.globalDofIdx).*point
+                    : undefinedEndPoint_;
+            };
+        };
+
         auto extractors = std::array{
             Entry{PhaseEntry{&this->saturation_,
                              [](const unsigned phase, const Context& ectx)
@@ -1581,6 +1632,15 @@ private:
                                   return matLawManager.swatinitMaxPc(ectx.globalDofIdx);
                               }
                   }
+            },
+            Entry{ScalarEntry{&this->sgu_,
+                              movedEndPoint(&EclEpsScalingPointsInfo<Scalar>::Sgu)}
+            },
+            Entry{ScalarEntry{&this->swcr_,
+                              movedEndPoint(&EclEpsScalingPointsInfo<Scalar>::Swcr)}
+            },
+            Entry{ScalarEntry{&this->swl_,
+                              movedEndPoint(&EclEpsScalingPointsInfo<Scalar>::Swl)}
             },
             Entry{ScalarEntry{&this->drsdtcon_,
                               [&problem = this->simulator_.problem()](const Context& ectx)
