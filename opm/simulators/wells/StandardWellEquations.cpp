@@ -407,14 +407,19 @@ extractCPRPressureMatrix(PressureMatrix& jacobian,
     const bool distributed_fragment = comm.size() > 1 && !use_well_weights &&
                                       !well.isPressureControlled(well_state);
     Scalar local_fraction = 1.0;
+    // Whether this fragment is coupled to its local perforations at all: with all of them
+    // closed (zero well index), their B and C entries are kept but all zero.
+    bool local_coupling = true;
     if (distributed_fragment) {
         const std::size_t n = cell_weights.size();
         const std::size_t nb = std::min<std::size_t>(n, duneD_[0][0].N() - 1);
         // Local sums of the pressure column of B for the conservation equations
         std::vector<Scalar> b_sum(n, 0.0);
+        local_coupling = false;
         for (auto colB = duneB_[0].begin(), endB = duneB_[0].end(); colB != endB; ++colB) {
             for (std::size_t i = 0; i < nb; ++i) {
                 b_sum[i] += (*colB)[i][pressureVarIndex];
+                local_coupling = local_coupling || (*colB)[i][pressureVarIndex] != Scalar{0};
             }
         }
         std::vector<Scalar> buffer(2 * n + 1, 0.0);
@@ -491,7 +496,11 @@ extractCPRPressureMatrix(PressureMatrix& jacobian,
             for (std::size_t i = 0; i < blockSz - 1; ++i) {
                 diagElem += locmat[i][bhp_var_index] * cell_weights[i];
             }
-            if (nperf > 0) {
+            if (nperf > 0 && !local_coupling) {
+                // A decoupled unknown, as if there were no perforations on this process. The
+                // scaling below would give a zero diagonal in a row without other entries.
+                diagElem = 1.0;
+            } else if (nperf > 0) {
                 diagElem *= local_fraction;
             }
 

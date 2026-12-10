@@ -452,6 +452,9 @@ extractCPRPressureMatrix(PressureMatrix& jacobian,
         auto b_sum = weights[0];
         b_sum = 0.0;
         int num_perfs = 0;
+        // Whether the local perforations couple to the well at all: with all of them closed
+        // (zero well index), their B and C entries are kept but all zero.
+        bool local_coupling = false;
         for (std::size_t rowB = 0; rowB < duneB_.N(); ++rowB) {
             for (auto colB = duneB_[rowB].begin(),
                       endB = duneB_[rowB].end(); colB != endB; ++colB) {
@@ -462,6 +465,7 @@ extractCPRPressureMatrix(PressureMatrix& jacobian,
                 num_perfs += 1;
                 for (std::size_t i = 0; i < std::min<std::size_t>(b_sum.size(), numWellEq); ++i) {
                     b_sum[i] += (*colB)[i][pressureVarIndex];
+                    local_coupling = local_coupling || (*colB)[i][pressureVarIndex] != Scalar{0};
                 }
             }
         }
@@ -522,8 +526,9 @@ extractCPRPressureMatrix(PressureMatrix& jacobian,
                                                        well_weight,
                                                        seg_pressure_var_ind);
         }
-        if (num_perfs == 0) {
-            // No perforations of the (distributed) well on this process: decoupled unknown.
+        if (num_perfs == 0 || (comm.size() > 1 && !local_coupling)) {
+            // No perforations of the (distributed) well on this process, or none that couple
+            // to the well (all closed): a decoupled unknown, in a row without other entries.
             diag_ell = 1.0;
         }
 
