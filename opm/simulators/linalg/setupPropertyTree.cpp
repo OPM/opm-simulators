@@ -26,6 +26,9 @@
 
 #include <opm/simulators/linalg/FlowLinearSolverParameters.hpp>
 
+#include <cctype>
+#include <cmath>
+#include <exception>
 #include <filesystem>
 #include <fmt/format.h>
 
@@ -233,6 +236,25 @@ namespace
     }
 } // anonymous namespace
 
+std::optional<double>
+getTransmissibilityDropFraction(const PropertyTree& preconditioner)
+{
+    const std::string key = "transmissibility_drop_fraction";
+    if (!preconditioner.get_child_optional(key)) {
+        return std::nullopt;
+    }
+    double fraction;
+    try {
+        fraction = preconditioner.get<double>(key);
+    } catch (const std::exception&) {
+        OPM_THROW(std::invalid_argument, key + " must be a number in [0,1]");
+    }
+    if (!std::isfinite(fraction) || fraction < 0.0 || fraction > 1.0) {
+        OPM_THROW(std::invalid_argument, key + " must be a finite number in [0,1]");
+    }
+    return fraction;
+}
+
 /// Set up a property tree intended for FlexibleSolver by either reading
 /// the tree from a JSON file or creating a tree giving the default solver
 /// and preconditioner. If the latter, the parameters --linear-solver-reduction,
@@ -259,6 +281,19 @@ setupPropertyTree(FlowLinearSolverParameters p, // Note: copying the parameters 
             OPM_THROW(std::invalid_argument, "Failed reading linear solver configuration from JSON file " + conf);
         }
         validateSystemCPRTree(tree);
+        for (const auto* path : {"preconditioner", "preconditioner.finesmoother"}) {
+            const auto prec = tree.get_child_optional(path);
+            if (!prec || !getTransmissibilityDropFraction(*prec)) {
+                continue;
+            }
+            auto type = prec->get<std::string>("type", "");
+            std::ranges::transform(type, type.begin(), [](unsigned char c) { return std::tolower(c); });
+            if (p.linear_solver_accelerator_ != Parameters::LinearSolverAcceleratorType::GPU
+                || (type != "opmilu0" && type != "dilu")) {
+                OPM_THROW(std::invalid_argument,
+                          "transmissibility_drop_fraction is supported by GPU opmilu0 and dilu");
+            }
+        }
         return tree;
     }
 

@@ -34,6 +34,7 @@
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 
 namespace Opm::gpuistl
 {
@@ -154,6 +155,7 @@ public:
             throw std::runtime_error("Internal error, other.m_matrix is a nullptr.");
         }
         m_matrix = std::make_unique<matrix_type>(*other.m_matrix);
+        m_connectionTransmissibilities = other.m_connectionTransmissibilities;
     }
 
     // We want to have this as non-mutable as possible, that is we do not want
@@ -422,7 +424,23 @@ public:
         return m_matrix->dispatchOnBlocksize(function);
     }
 
+    // Optional physical connection weights in BCSR order, used only at setup.
+    // Infinity marks non-reservoir couplings that must be retained.
+    void setConnectionTransmissibilities(std::vector<double> weights)
+    {
+        if (weights.size() != nonzeroes()) {
+            OPM_THROW(std::invalid_argument, "Transmissibility count must match matrix blocks");
+        }
+        m_connectionTransmissibilities = std::move(weights);
+    }
+
+    const std::vector<double>& connectionTransmissibilities() const
+    {
+        return m_connectionTransmissibilities;
+    }
+
 private:
+    std::vector<double> m_connectionTransmissibilities;
     std::unique_ptr<matrix_type> m_matrix{};
 };
 
