@@ -21,6 +21,8 @@
 #if HAVE_MPI
 #include <mpi.h>
 
+#include <dune/common/binaryfunctions.hh>
+
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -111,26 +113,22 @@ bool enabledFor(const MPI_Comm comm)
     std::abort(); // not reached
 }
 
-// Wait for a nonblocking request. With \c bounded set, give up after the time
-// limit and abort the run.
-void waitOrAbort(MPI_Request& request,
+// Wait for a nonblocking collective call. With \c bounded set, give up after
+// the time limit and abort the run.
+template <class Future>
+void waitOrAbort(Future& future,
                  const bool bounded,
                  const int rank,
                  const std::string& message,
                  const std::string& where)
 {
     if (!bounded) {
-        MPI_Wait(&request, MPI_STATUS_IGNORE);
+        future.wait();
         return;
     }
     const auto start = std::chrono::steady_clock::now();
     const std::chrono::duration<double> limit{state().timeout_seconds};
-    while (true) {
-        int done = 0;
-        MPI_Test(&request, &done, MPI_STATUS_IGNORE);
-        if (done) {
-            return;
-        }
+    while (!future.ready()) {
         if (std::chrono::steady_clock::now() - start > limit) {
             abortOnDivergentException(rank, message, where);
         }
@@ -149,9 +147,8 @@ void abortIfNotAllRanksFailed([[maybe_unused]] const Parallel::Communication& co
 {
 #if HAVE_MPI
     if (comm.size() > 1 && enabledFor(comm)) {
-        MPI_Request request = MPI_REQUEST_NULL;
-        MPI_Ibarrier(state().barrier_comm, &request);
-        waitOrAbort(request, /*bounded=*/true, comm.rank(), message, where);
+        auto future = Parallel::Communication{state().barrier_comm}.ibarrier();
+        waitOrAbort(future, /*bounded=*/true, comm.rank(), message, where);
     }
 #endif
 }
@@ -161,9 +158,8 @@ void abortIfNotAllRanksEndedRun([[maybe_unused]] const Parallel::Communication& 
 {
 #if HAVE_MPI
     if (comm.size() > 1 && enabledFor(comm)) {
-        MPI_Request request = MPI_REQUEST_NULL;
-        MPI_Ibarrier(state().run_end_comm, &request);
-        waitOrAbort(request, /*bounded=*/true, comm.rank(), message,
+        auto future = Parallel::Communication{state().run_end_comm}.ibarrier();
+        waitOrAbort(future, /*bounded=*/true, comm.rank(), message,
                     "when the run ended with an exception");
     }
 #endif
@@ -210,12 +206,10 @@ int maxOverRanksOrAbort(const Parallel::Communication& comm,
 {
 #if HAVE_MPI
     if (comm.size() > 1 && enabledFor(comm)) {
-        int local = value;
-        int global = value;
-        MPI_Request request = MPI_REQUEST_NULL;
-        MPI_Iallreduce(&local, &global, 1, MPI_INT, MPI_MAX, state().max_comm, &request);
-        waitOrAbort(request, has_exception, comm.rank(), message, where);
-        return global;
+        auto future = Parallel::Communication{state().max_comm}
+                          .iallreduce<Dune::Max<int>>(int{value});
+        waitOrAbort(future, has_exception, comm.rank(), message, where);
+        return future.get();
     }
 #endif
     return comm.max(value);
