@@ -27,25 +27,78 @@
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
+#include <opm/input/eclipse/Units/Units.hpp>
 
 #include <opm/material/densead/Evaluation.hpp>
+#include <opm/material/fluidsystems/BlackOilFluidSystem.hpp>
 
 #include <dune/grid/common/mcmgmapper.hh>
 
 #include <opm/grid/CpGrid.hpp>
 
 #include <opm/models/blackoil/blackoildualporositygravitydrainage.hh>
+#include <opm/models/blackoil/blackoiltwophaseindices.hh>
+#include <opm/models/utils/parametersystem.hpp>
+#include <opm/models/utils/start.hh>
 
+#include <opm/simulators/flow/BlackoilModelParameters.hpp>
+#include <opm/simulators/flow/DisabledTracerModel.hpp>
+#include <opm/simulators/flow/FlowGenericVanguard.hpp>
+#include <opm/simulators/flow/FlowProblemBlackoil.hpp>
+#include <opm/simulators/flow/FlowProblemBlackoilProperties.hpp>
 #include <opm/simulators/flow/Transmissibility.hpp>
+#include <opm/simulators/linalg/parallelbicgstabbackend.hh>
+#include <opm/simulators/timestepping/AdaptiveTimeStepping.hpp>
+#include <opm/simulators/wells/BlackoilWellModel.hpp>
 
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <vector>
 
 #include <boost/mpl/list.hpp>
+
+namespace Opm::Properties {
+
+namespace TTag {
+struct TestGravityDrainage
+{ using InheritsFrom = std::tuple<FlowBaseProblemBlackoil, BlackOilModel>; };
+struct TestGravityDrainageOilWater
+{ using InheritsFrom = std::tuple<TestGravityDrainage>; };
+struct TestGravityDrainageGasOil
+{ using InheritsFrom = std::tuple<TestGravityDrainage>; };
+} // namespace TTag
+
+template<class TypeTag>
+struct WellModel<TypeTag, TTag::TestGravityDrainage>
+{ using type = BlackoilWellModel<TypeTag>; };
+
+template<class TypeTag>
+struct EnableConvectiveMixing<TypeTag, TTag::TestGravityDrainage>
+{ static constexpr bool value = false; };
+
+template<class TypeTag>
+struct EnableDiffusion<TypeTag, TTag::TestGravityDrainage>
+{ static constexpr bool value = false; };
+
+// The tracer model needs the TpfaLinearizer
+template<class TypeTag>
+struct TracerModel<TypeTag, TTag::TestGravityDrainage>
+{ using type = DisabledTracerModel<TypeTag>; };
+
+// The two-phase indices of flow_oilwater and flow_gasoil.
+template<class TypeTag>
+struct Indices<TypeTag, TTag::TestGravityDrainageOilWater>
+{ using type = BlackOilTwoPhaseIndices<0, 0, 0, 0, false, false, 0, BlackOilFluidSystem<double>::gasCompIdx, 0>; };
+
+template<class TypeTag>
+struct Indices<TypeTag, TTag::TestGravityDrainageGasOil>
+{ using type = BlackOilTwoPhaseIndices<0, 0, 0, 0, false, false, 0, BlackOilFluidSystem<double>::waterCompIdx, 0>; };
+
+} // namespace Opm::Properties
 
 using namespace Opm;
 
@@ -361,6 +414,140 @@ BOOST_AUTO_TEST_CASE(NoTwinsWithoutGravityDrainage)
     {
         BOOST_CHECK(trans.dualPorosityTwins().empty());
     });
+}
+
+BOOST_AUTO_TEST_CASE(TwinRemovedByMinpvLeavesNoTwinForItsFractureCell)
+{
+    // Matrix cart 0 has a pore volume of 100 m3 < MINPV 500 and is removed; its
+    // twin, fracture cart 4 (1000 m3), stays.  Compressed: matrix cart 1-3 ->
+    // elements 0-2, fracture cart 4-7 -> elements 3-6.
+    withTransmissibility(gravityDrainageDeck("DUALPORO\nGRAVDR\n",
+                                             "MINPV\n 500 /\nEQUALS\n 'PORO' 0.001 1 1 1 1 1 1 /\n/\n"),
+                         [](const auto& trans)
+    {
+        const std::vector<int> expected{4, 5, 6, -1, 0, 1, 2};
+        const auto& twins = trans.dualPorosityTwins();
+        BOOST_CHECK_EQUAL_COLLECTIONS(twins.begin(), twins.end(), expected.begin(), expected.end());
+    });
+}
+
+namespace {
+
+// Registered once for both test type tags: the parameters do not depend on them.
+void registerSimulatorParameters()
+{
+    static const bool registered = [] {
+        using TypeTag = Properties::TTag::TestGravityDrainageOilWater;
+        FlowGenericVanguard::setCommunication(std::make_unique<Parallel::Communication>());
+        ThreadManager::registerParameters();
+        // Registered in opm/models/nonlinear/newtonmethodparams.cpp, not reached from here.
+        Parameters::Register<Parameters::NewtonMaxIterations>("The maximum number of Newton iterations per time step");
+        BlackoilModelParameters<double>::registerParameters();
+        AdaptiveTimeStepping<TypeTag>::registerParameters();
+        Parameters::Register<Parameters::EnableTerminalOutput>("Dummy added for the well model to compile.");
+        registerAllParameters_<TypeTag>(true);
+        return true;
+    }();
+    static_cast<void>(registered);
+}
+
+template <class TypeTag>
+std::unique_ptr<GetPropType<TypeTag, Properties::Simulator>> initSimulator(const std::string& deck)
+{
+    registerSimulatorParameters();
+    const auto filenameArg = "--ecl-deck-file-name=" + deck;
+    const char* argv[] = {
+        "test_dualporosity_gravitydrainage",
+        filenameArg.c_str(),
+        "--check-satfunc-consistency=false",
+        "--enable-ecl-output=false",
+        "--enable-vtk-output=false",
+    };
+    setupParameters_<TypeTag>(/*argc=*/sizeof(argv) / sizeof(argv[0]), argv,
+                              /*registerParams=*/false, /*allowUnused=*/false,
+                              /*handleHelp=*/true, /*myRank=*/0);
+    FlowGenericVanguard::readDeck(deck, /*ignoredKeywords=*/"");
+    return std::make_unique<GetPropType<TypeTag, Properties::Simulator>>();
+}
+
+//! Volume flux [m3/s] of a phase across the connection from the matrix cell
+//! (Cartesian index 0) to its fracture twin (Cartesian index 1) at the
+//! initial state: positive from the matrix to the fracture.
+template <class TypeTag>
+double matrixToFractureFlux(const GetPropType<TypeTag, Properties::Simulator>& simulator,
+                            const unsigned phaseIdx)
+{
+    using ElementContext = GetPropType<TypeTag, Properties::ElementContext>;
+    ElementContext context(simulator);
+    for (const auto& elem : elements(simulator.gridView())) {
+        context.updatePrimaryStencil(elem);
+        if (simulator.vanguard().cartesianIndex(context.globalSpaceIndex(0, 0)) != 0) {
+            continue;
+        }
+        context.updateStencil(elem);
+        context.updateAllIntensiveQuantities();
+        context.updateAllExtensiveQuantities();
+        const auto& stencil = context.stencil(0);
+        for (std::size_t faceIdx = 0; faceIdx < context.numInteriorFaces(0); ++faceIdx) {
+            const auto& face = stencil.interiorFace(faceIdx);
+            if (simulator.vanguard().cartesianIndex(stencil.globalSpaceIndex(face.exteriorIndex())) == 1) {
+                return context.extensiveQuantities(faceIdx, 0).volumeFlux(phaseIdx).value() * face.area();
+            }
+        }
+    }
+    throw std::logic_error("No connection between the matrix cell and its fracture twin");
+}
+
+//! The deck starts with the matrix full of the heavy phase and the fracture
+//! full of the light one, at 100 bar in both: the gravity drainage moves the
+//! heavy phase from the matrix to the fracture, and the light phase back, at
+//! T (kr / mu) 0.5 g (rho_heavy - rho_light) h (x_matrix - x_fracture) with
+//! the upstream relative permeability 1, the viscosity 1 Pa s of both phases,
+//! the block height h = 10 m and a mobile fraction difference of 1.
+template <class TypeTag>
+void checkInitialGravityDrainageFlux(const std::string& deck,
+                                     const unsigned heavyPhaseIdx,
+                                     const unsigned lightPhaseIdx)
+{
+    const auto simulator = initSimulator<TypeTag>(deck);
+    simulator->model().applyInitialSolution();
+
+    // T = k_matrix V_bulk SIGMA: 10 mD, a 1 x 1 x 10 m block, 8 (1/1 + 1/1 + 1/100).
+    const double trans = 10.0 * prefix::milli * unit::darcy * 10.0 * 16.08;
+    BOOST_CHECK_CLOSE(simulator->problem().transmissibility(0, 1), trans, 1e-10);
+
+    const auto& fsMatrix = simulator->model().intensiveQuantities(0, 0).fluidState();
+    const auto& fsFracture = simulator->model().intensiveQuantities(1, 0).fluidState();
+    const auto rhoAvg = [&](const unsigned phaseIdx)
+    { return 0.5 * (fsMatrix.density(phaseIdx).value() + fsFracture.density(phaseIdx).value()); };
+    const double deltaRho = rhoAvg(heavyPhaseIdx) - rhoAvg(lightPhaseIdx);
+    BOOST_CHECK_CLOSE(deltaRho, 999.0, 1e-6);
+
+    const double viscosity = 1.0;
+    const double blockHeight = 10.0;
+    const double gravity = simulator->problem().gravity()[2];
+    const double expected = trans / viscosity * 0.5 * gravity * deltaRho * blockHeight * 1.0;
+
+    BOOST_CHECK_CLOSE(matrixToFractureFlux<TypeTag>(*simulator, heavyPhaseIdx), expected, 1e-8);
+    BOOST_CHECK_CLOSE(matrixToFractureFlux<TypeTag>(*simulator, lightPhaseIdx), -expected, 1e-8);
+}
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(WaterLeavesTheMatrixAndOilEntersAtTheWaterOilHead)
+{
+    using TypeTag = Properties::TTag::TestGravityDrainageOilWater;
+    using FluidSystem = GetPropType<TypeTag, Properties::FluidSystem>;
+    checkInitialGravityDrainageFlux<TypeTag>("DP_GRAVDR_OW.DATA",
+                                             FluidSystem::waterPhaseIdx, FluidSystem::oilPhaseIdx);
+}
+
+BOOST_AUTO_TEST_CASE(OilLeavesTheMatrixAndGasEntersAtTheGasOilHead)
+{
+    using TypeTag = Properties::TTag::TestGravityDrainageGasOil;
+    using FluidSystem = GetPropType<TypeTag, Properties::FluidSystem>;
+    checkInitialGravityDrainageFlux<TypeTag>("DP_GRAVDR_GO.DATA",
+                                             FluidSystem::oilPhaseIdx, FluidSystem::gasPhaseIdx);
 }
 
 int main(int argc, char** argv)

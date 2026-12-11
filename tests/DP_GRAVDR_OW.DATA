@@ -1,0 +1,89 @@
+-- ===========================================================================
+--  DP_GRAVDR_OW: dual porosity gravity drainage, oil-water, METRIC.
+--
+--  DIMENS 1 1 2 holds one matrix block (K = 1) and its fracture twin (K = 2)
+--  on the same 1 x 1 x 10 m geometry. There are no wells and no flow across
+--  the boundary: the only flow is the exchange between the two cells.
+--
+--  The matrix starts full of water and the fracture full of oil, here the
+--  light phase (1 kg/m3). GRAVDR with the block height DZMTRX = 10 m drives
+--  water out of the matrix and oil into it, until both cells hold the same
+--  mobile water fraction: Sw = 0.1 / 0.11 = 0.909 for these pore volumes.
+--  Without GRAVDR nothing moves.
+--
+--  The rock, the fluids (both 1000 cP, linear relative permeability, no
+--  capillary pressure) and SIGMA = 8 (1/1 + 1/1 + 1/100) = 16.08 follow
+--  MRST's dual-porosity example example_2ph_drainage.m, so MRST gives the
+--  same curves. For that comparison run with fixed 5-day steps
+--  (--enable-adaptive-time-stepping=false) and tight tolerances.
+-- ===========================================================================
+RUNSPEC
+TITLE
+  DP_GRAVDR_OW dual porosity gravity drainage (1 matrix + 1 fracture cell)
+OIL
+WATER
+METRIC
+UNIFOUT
+DIMENS
+ 1 1 2 /
+DUALPORO
+NODPPM
+GRAVDR
+TABDIMS
+ 1 1 20 20 /
+START
+ 1 'JAN' 2020 /
+GRID
+DX
+ 2*1.0 /
+DY
+ 2*1.0 /
+DZ
+ 2*10.0 /
+TOPS
+ 2*1000.0 /
+PORO
+ 0.1 0.01 /
+PERMX
+ 10.0 100.0 /
+COPY
+ PERMX PERMY /
+ PERMX PERMZ /
+/
+SIGMA
+ 16.08 /
+DZMTRX
+ 10.0 /
+PROPS
+PVTW
+ 100.0 1.0 1.0E-7 1000.0 0.0 /
+PVDO
+    1.0 1.000009900 1000.0
+  100.0 1.000000000 1000.0
+  200.0 0.999990000 1000.0
+  500.0 0.999960001 1000.0 /
+DENSITY
+ 1.0 1000.0 1.0 /
+ROCK
+ 100.0 0.0 /
+SWOF
+ 0.0 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+SOLUTION
+PRESSURE
+ 2*100.0 /
+SWAT
+ 1.0 0.0 /
+SUMMARY
+BSWAT
+ 1 1 1 /
+ 1 1 2 /
+/
+BPR
+ 1 1 1 /
+ 1 1 2 /
+/
+SCHEDULE
+TSTEP
+ 100*5 /
+END

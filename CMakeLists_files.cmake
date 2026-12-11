@@ -736,6 +736,8 @@ list (APPEND TEST_DATA_FILES
   tests/COMP_EXPLICIT_SATURATIONS_SCALED.DATA
   tests/COMP_EXPLICIT_SOIL_RTEMP.DATA
   tests/COMP_EXPLICIT_SOIL_SGAS.DATA
+  tests/DP_GRAVDR_GO.DATA
+  tests/DP_GRAVDR_OW.DATA
   tests/drsdt_initial_rs.DATA
   tests/equil_base.DATA
   tests/numaquifer_equil_immobile.DATA
