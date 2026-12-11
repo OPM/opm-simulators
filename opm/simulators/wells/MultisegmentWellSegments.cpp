@@ -91,6 +91,8 @@ MultisegmentWellSegments(const int numSegments,
     // local information. This is an exception and intentionally, since here, we only need the local entries.
     , inlets_(well.wellEcl().getSegments().size())
     , depth_diffs_(numSegments, 0.0)
+    , lengths_(numSegments, 0.0)
+    , node_contact_lengths_(numSegments, 0.0)
     , surface_densities_(surfaceDensities<FluidSystem>(well.pvtRegionIdx(), well.numConservationQuantities()))
     , densities_(numSegments, 0.0)
     , volume_ratios_(numSegments, 0.0)
@@ -157,6 +159,24 @@ MultisegmentWellSegments(const int numSegments,
         const Segment& outlet_segment = segment_set[segment_set.segmentNumberToIndex(outlet_segment_number)];
         const Scalar outlet_depth = outlet_segment.depth();
         depth_diffs_[seg] = segment_depth - outlet_depth;
+    }
+
+    // the top segment has no outlet and is given zero length
+    for (int seg = 1; seg < numSegments; ++seg) {
+        const int outlet_segment_index = segment_set.segmentNumberToIndex(segment_set[seg].outletSegment());
+        lengths_[seg] = segment_set[seg].totalLength() - segment_set[outlet_segment_index].totalLength();
+    }
+
+    // half of the segment ending at the node plus half of the segment continuing
+    // the branch beyond it
+    for (int seg = 0; seg < numSegments; ++seg) {
+        Scalar length = lengths_[seg];
+        for (const int inlet : inlets_[seg]) {
+            if (segment_set[inlet].branchNumber() == segment_set[seg].branchNumber()) {
+                length += lengths_[inlet];
+            }
+        }
+        node_contact_lengths_[seg] = 0.5 * length;
     }
 }
 
@@ -244,8 +264,7 @@ getFrictionPressureLoss(const int seg,
     }
 
     const auto& segment_set = well_.wellEcl().getSegments();
-    const int outlet_segment_index = segment_set.segmentNumberToIndex(segment_set[seg].outletSegment());
-    const Scalar length = segment_set[seg].totalLength() - segment_set[outlet_segment_index].totalLength();
+    const Scalar length = lengths_[seg];
     assert(length > 0.);
     const Scalar roughness = segment_set[seg].roughness();
     const Scalar area = segment_set[seg].crossArea();

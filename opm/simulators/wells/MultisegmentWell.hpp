@@ -229,6 +229,8 @@ namespace Opm {
         std::vector<std::vector<Scalar> > segment_fluid_initial_;
         // total energy inside the segments at the beginning of the time step
         std::vector<Scalar> segment_initial_energy_;
+        // segment temperatures at the beginning of the time step
+        std::vector<Scalar> segment_initial_temperature_;
 
         // segment fluid state
         std::vector<SegmentFluidState<EvalWell>> segment_fluid_state_;
@@ -420,6 +422,17 @@ namespace Opm {
                                          const int seg,
                                          const int local_perf_index,
                                          DeferredLogger& deferred_logger);
+
+        // assemble the heat conduction along the pipe wall to the outlet segment and the
+        // segment's heat transfer to other segments and to fixed temperatures (WSEGHEAT)
+        void assembleSegmentHeatTransfer(const int seg);
+
+        // assemble a heat flow between two segments, weighting the current temperatures by
+        // weight and the temperatures at the start of the time step by 1 - weight
+        void assembleSegmentConduction(const int seg,
+                                       const int other,
+                                       const Scalar conductance,
+                                       const Scalar weight);
 
         void updateWellHeadCondition(const Simulator& simulator,
                                      const Scalar first_perf_temperature,
