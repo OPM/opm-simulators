@@ -46,6 +46,7 @@
 #include <opm/models/utils/parametersystem.hpp>
 
 #include <opm/simulators/timestepping/EclTimeSteppingParams.hpp>
+#include <opm/simulators/utils/NonRetryableError.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -1508,6 +1509,9 @@ runSubStep_()
                           + std::to_string(substep_report.total_linear_iterations));
         }
     }
+    catch (const NonRetryableError&) {
+        throw;
+    }
     catch (const TooManyIterations& e) {
         handleFailure("Solver convergence failure - Iteration limit reached", e);
     }
@@ -1532,7 +1536,9 @@ runSubStep_()
     catch (const Dune::MatrixBlockError& e) {
         handleFailure("Matrix block error", e);
     }
-
+    catch (const std::exception& e) {
+        handleFailure("Unexpected error during solver step", e);
+    }
     return substep_report;
 }
 
