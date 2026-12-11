@@ -614,6 +614,11 @@ public:
             {"SWMAX", UnitSystem::measure::identity, enableWettingHysteresis && oilActive && waterActive},
 
             {"PPCW", UnitSystem::measure::pressure, enableSwatinit},
+
+            // End points moved by PPCWMAX item 2 = YES, where present.
+            {"SGU",  UnitSystem::measure::identity, false},
+            {"SWCR", UnitSystem::measure::identity, false},
+            {"SWL",  UnitSystem::measure::identity, false},
         };
 
         {
