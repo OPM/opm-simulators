@@ -327,6 +327,20 @@ void FlowGenericVanguard::checkDualContinuumSupport(const EclipseState& eclState
                   "matrix-fracture coupling is a transmissibility only, it has no heat conduction, "
                   "diffusion or dispersion.");
     }
+
+    if (eclState.runspec().porosityModel().gravityDrainage() != PorosityModel::GravityDrainage::None) {
+        if (!eclState.runspec().phases().active(Phase::OIL)) {
+            OPM_THROW(std::runtime_error,
+                      "GRAVDR needs an oil phase: the gravity drainage heads of the dual-porosity "
+                      "model are water-oil and gas-oil.");
+        }
+        if (eclState.getInitConfig().restartRequested()) {
+            OPM_THROW(std::runtime_error,
+                      "GRAVDR cannot be used in a restarted run (RESTART): the gravity drainage of "
+                      "the dual-porosity model needs the initial saturations of the original run, "
+                      "which the restart file does not hold.");
+        }
+    }
 }
 
 void FlowGenericVanguard::refuseDualContinuum(const EclipseState& eclState, const std::string& gridName)
