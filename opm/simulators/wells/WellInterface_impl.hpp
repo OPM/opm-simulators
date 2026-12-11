@@ -201,6 +201,9 @@ namespace Opm
         if (stoppedOrZeroRateTarget(groupStateHelper)) {
             return false;
         }
+        if (this->controlFrozen()) {
+            return false;
+        }
 
         const auto& summaryState = simulator.vanguard().summaryState();
         const auto& schedule = simulator.vanguard().schedule();
@@ -416,7 +419,7 @@ namespace Opm
                 return true;
             } else {
                 bool changed = false;
-                if (!fixed_control) {
+                if (!fixed_control && !this->controlFrozen()) {
                     // When solving_with_zero_rate=true, fixed_control=true, so this block should never
                     // be entered.
                     if (solving_with_zero_rate) {
