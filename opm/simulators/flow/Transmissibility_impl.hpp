@@ -747,6 +747,13 @@ update(bool global, const TransUpdateQuantities update_quantities,
         globalToLocal[cartElemIdx] = elemIdx;
     }
 
+    // The twin of each element for the dual-porosity gravity drainage, -1 if
+    // none: the matrix-fracture couplings among the NNCs below register them.
+    dualPorosityTwins_.clear();
+    if (porosityModel.gravityDrainage() != PorosityModel::GravityDrainage::None) {
+        dualPorosityTwins_.assign(elemMapper.size(), -1);
+    }
+
     if (!disableNNC) {
         // For EDITNNC and EDITNNCR we warn only once
         // If transmissibility is used for load balancing this will be done
@@ -1454,6 +1461,12 @@ applyNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianToCompr
                  << low << " -> " << high << ") with globalcell is (" << c1 << "->" << c2 <<")";
             OpmLog::warning(sstr.str());
             continue;
+        }
+
+        // The twins of the dual-porosity gravity drainage.
+        if (!dualPorosityTwins_.empty() && details::isTwinPair(cartDims, c1, c2)) {
+            dualPorosityTwins_[low] = high;
+            dualPorosityTwins_[high] = low;
         }
 
         if (auto candidate = trans_.find(details::isId(low, high)); candidate != trans_.end()) {

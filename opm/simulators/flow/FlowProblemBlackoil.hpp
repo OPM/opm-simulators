@@ -370,6 +370,8 @@ public:
 
         this->readBoundaryConditions_();
 
+        this->updateDualPorosityGravityDrainageParams_();
+
         // compute and set eq weights based on initial b values
         this->computeAndSetEqWeights_();
 
@@ -1179,6 +1181,81 @@ protected:
             return true;
         } else {
             return false;
+        }
+    }
+
+    //! Fill the per-cell data of the dual-porosity gravity drainage: the end
+    //! points of the mobile fractions from the scaled saturation end points,
+    //! the initial saturations and fractions, the matrix block height, and the
+    //! twin of each cell.  Nothing to do unless the run selects a gravity
+    //! drainage model.
+    void updateDualPorosityGravityDrainageParams_()
+    {
+        const auto& vanguard = this->simulator().vanguard();
+        const auto& eclState = vanguard.eclState();
+        if (eclState.runspec().porosityModel().gravityDrainage() == PorosityModel::GravityDrainage::None) {
+            return;
+        }
+
+        if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
+            // The device copies of the problem carry no per-cell gravity drainage data.
+            OPM_THROW(std::runtime_error, "GPU assembly does not support the dual-porosity "
+                      "gravity drainage (GRAVDR).");
+        }
+
+        const auto& fp = eclState.fieldProps();
+        std::vector<double> dzMatrix;
+        if (fp.has_double("DZMTRXV")) {
+            dzMatrix = this->lookUpData_.assignFieldPropsDoubleOnLeaf(fp, "DZMTRXV");
+        }
+
+        using namespace DualPorosityFractions;
+        auto& param = this->moduleParams_.dualPorosityGravityDrainageParam;
+        const auto& twins = this->transmissibilities_.dualPorosityTwins();
+        const auto& cartDims = vanguard.cartesianDimensions();
+        const std::size_t numDof = this->model().numGridDof();
+        param.gravity = this->gravity_[dim - 1];
+        param.cell.resize(numDof);
+        for (std::size_t dofIdx = 0; dofIdx < numDof; ++dofIdx) {
+            const auto& eps = this->materialLawManager().oilWaterScaledEpsInfoDrainage(dofIdx);
+            auto& cell = param.cell[dofIdx];
+            cell.water = waterFractionEndPoints<Scalar>(eps);
+            cell.gas = gasFractionEndPoints<Scalar>(eps);
+
+            const auto& initialFs = this->initialFluidState(dofIdx);
+            if (FluidSystem::phaseIsActive(waterPhaseIdx)) {
+                cell.swi = initialFs.saturation(waterPhaseIdx);
+            }
+            if (FluidSystem::phaseIsActive(gasPhaseIdx)) {
+                cell.sgi = initialFs.saturation(gasPhaseIdx);
+            }
+            cell.xwi = initialWaterFraction(cell.swi, cell.water);
+            cell.xgi = initialGasFraction(cell.sgi, cell.gas);
+            cell.dzMatrix = dzMatrix.empty() ? Scalar{0} : static_cast<Scalar>(dzMatrix[dofIdx]);
+            cell.twin = twins[dofIdx];
+            cell.isMatrix = !details::isFractureCell(cartDims, vanguard.cartesianIndex(dofIdx));
+        }
+
+        // A matrix cell without a block height has no gravity drainage.
+        std::size_t matrixCells = 0;
+        std::size_t matrixCellsWithoutHeight = 0;
+        for (const auto& elem : elements(this->gridView(), Dune::Partitions::interior)) {
+            const auto& cell = param.cell[this->elementMapper().index(elem)];
+            if (cell.isMatrix) {
+                ++matrixCells;
+                if (!(cell.dzMatrix > 0)) {
+                    ++matrixCellsWithoutHeight;
+                }
+            }
+        }
+        const auto& comm = vanguard.grid().comm();
+        matrixCells = comm.sum(matrixCells);
+        matrixCellsWithoutHeight = comm.sum(matrixCellsWithoutHeight);
+        if (matrixCellsWithoutHeight > 0 && comm.rank() == 0) {
+            OpmLog::warning("GRAVDR is active, but " + std::to_string(matrixCellsWithoutHeight)
+                            + " of the " + std::to_string(matrixCells) + " matrix cells have no "
+                            "positive matrix block height (DZMTRX or DZMTRXV): they have no "
+                            "gravity drainage.");
         }
     }
 

@@ -80,10 +80,12 @@ bool throwsInputError(const Opm::Deck& deck)
 
 BOOST_AUTO_TEST_CASE(SupportedDualPorosityKeywordsPassValidation)
 {
-    const std::string grid = "DPGRID\nSIGMA\n 0.1 /\nSIGMAV\n 4*0.1 /";
+    const std::string grid = "DPGRID\nSIGMA\n 0.1 /\nSIGMAV\n 4*0.1 /\nDZMTRX\n 1.0 /\nDZMTRXV\n 4*1.0 /";
     for (const auto* model : {"DUALPORO\nNODPPM", "DUALPERM\nNODPPM"}) {
         BOOST_CHECK_MESSAGE(!throwsInputError(dualContinuumDeck(model, Section::Grid, grid)),
-                            std::string{model} + " with DPGRID, SIGMA and SIGMAV must pass the validation");
+                            std::string{model} + " with DPGRID, SIGMA, SIGMAV, DZMTRX and DZMTRXV must pass the validation");
+        BOOST_CHECK_MESSAGE(!throwsInputError(dualContinuumDeck(model, Section::Runspec, "GRAVDR")),
+                            std::string{model} + " with GRAVDR must pass the validation");
     }
 }
 
@@ -95,9 +97,6 @@ BOOST_AUTO_TEST_CASE(DeferredDualPorosityKeywordsStopTheRun)
         {"DPKRMOD", Section::Props, "DPKRMOD\n /"},
         {"DPNUM", Section::Grid, "DPNUM\n 4*1 /"},
         {"DZMATRIX", Section::Grid, "DZMATRIX\n 4*1.0 /"},
-        {"DZMTRX", Section::Grid, "DZMTRX\n 1.0 /"},
-        {"DZMTRXV", Section::Grid, "DZMTRXV\n 4*1.0 /"},
-        {"GRAVDR", Section::Runspec, "GRAVDR"},
         {"GRAVDRB", Section::Runspec, "GRAVDRB"},
         {"GRAVDRM", Section::Runspec, "GRAVDRM\n /"},
         {"LTOSIGMA", Section::Grid, "LTOSIGMA\n /"},
@@ -118,9 +117,10 @@ BOOST_AUTO_TEST_CASE(DeferredDualPorosityKeywordsStopTheRun)
 
 namespace {
 
-Opm::EclipseState dualContinuumState(const std::string& runspec, const std::string& props = "")
+Opm::EclipseState dualContinuumState(const std::string& runspec, const std::string& props = "",
+                                     const std::string& phases = "OIL\nWATER\n")
 {
-    const std::string deck = "RUNSPEC\nOIL\nWATER\nDIMENS\n 2 1 4 /\nDUALPORO\n" + runspec + R"(GRID
+    const std::string deck = "RUNSPEC\n" + phases + "DIMENS\n 2 1 4 /\nDUALPORO\n" + runspec + R"(GRID
 DX
  8*100. /
 DY
@@ -154,6 +154,27 @@ BOOST_AUTO_TEST_CASE(DualContinuumWithThermalDiffusionOrDispersionIsRefused)
                       std::runtime_error);
     BOOST_CHECK_THROW(FlowGenericVanguard::checkDualContinuumSupport(dualContinuumState("", "DISPERC\n 8*0.5 /\n")),
                       std::runtime_error);
+}
+
+// The gravity drainage heads are water-oil and gas-oil, and they start from the initial saturations
+// of the run, which a restart file does not hold.
+BOOST_AUTO_TEST_CASE(GravityDrainageWithoutOilOrInARestartedRunIsRefused)
+{
+    using Opm::FlowGenericVanguard;
+    const auto refusedWith = [](const Opm::EclipseState& state, const std::string& text)
+    {
+        BOOST_CHECK_EXCEPTION(FlowGenericVanguard::checkDualContinuumSupport(state),
+                              std::runtime_error,
+                              [&text](const std::runtime_error& e)
+                              { return std::string{e.what()}.find(text) != std::string::npos; });
+    };
+
+    FlowGenericVanguard::checkDualContinuumSupport(dualContinuumState("GRAVDR\n"));
+
+    refusedWith(dualContinuumState("GRAVDR\n", "", "WATER\nGAS\n"), "GRAVDR needs an oil phase");
+    auto restarted = dualContinuumState("GRAVDR\n");
+    restarted.getInitConfig().setRestart("BASE", 1);
+    refusedWith(restarted, "GRAVDR cannot be used in a restarted run");
 }
 
 // Only the CpGrid vanguard builds the dual grid.

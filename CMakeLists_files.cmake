@@ -512,6 +512,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_group_higher_constraints.cpp
   tests/test_injection_rate_scaling.cpp
   tests/test_drsdt_initial_rs.cpp
+  tests/test_dualporosity_gravitydrainage.cpp
   tests/test_dualporosity_keywords.cpp
   tests/test_dualporosity_trans.cpp
   tests/test_numaquifer_equilibration.cpp
@@ -735,6 +736,8 @@ list (APPEND TEST_DATA_FILES
   tests/COMP_EXPLICIT_SATURATIONS_SCALED.DATA
   tests/COMP_EXPLICIT_SOIL_RTEMP.DATA
   tests/COMP_EXPLICIT_SOIL_SGAS.DATA
+  tests/DP_GRAVDR_GO.DATA
+  tests/DP_GRAVDR_OW.DATA
   tests/drsdt_initial_rs.DATA
   tests/equil_base.DATA
   tests/numaquifer_equil_immobile.DATA
@@ -887,6 +890,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/models/blackoil/blackoildarcyfluxmodule.hh
   opm/models/blackoil/blackoildiffusionmodule.hh
   opm/models/blackoil/blackoildispersionmodule.hh
+  opm/models/blackoil/blackoildualporositygravitydrainage.hh
   opm/models/blackoil/blackoilenergymodules.hh
   opm/models/blackoil/blackoilextbomodules.hh
   opm/models/blackoil/blackoilextboparams.hpp
