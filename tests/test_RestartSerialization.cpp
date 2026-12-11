@@ -23,11 +23,13 @@
 
 #include <opm/common/utility/Serializer.hpp>
 
+#include <opm/input/eclipse/Schedule/Action/SimulatorUpdate.hpp>
 #include <opm/input/eclipse/Schedule/Action/State.hpp>
 #include <opm/input/eclipse/EclipseState/SummaryConfig/SummaryConfig.hpp>
 #include <opm/input/eclipse/Schedule/Events.hpp>
 #include <opm/input/eclipse/Schedule/SummaryState.hpp>
 #include <opm/input/eclipse/Schedule/UDQ/UDQState.hpp>
+#include <opm/input/eclipse/Units/Units.hpp>
 
 #include <opm/output/eclipse/Inplace.hpp>
 
@@ -55,11 +57,13 @@
 #include <opm/simulators/wells/ALQState.hpp>
 #include <opm/simulators/wells/BlackoilWellModelGeneric.hpp>
 #include <opm/simulators/wells/GroupState.hpp>
+#include <opm/simulators/wells/ParallelWellInfo.hpp>
 #include <opm/simulators/wells/PerfData.hpp>
 #include <opm/simulators/wells/PerforationData.hpp>
 #include <opm/simulators/wells/SegmentState.hpp>
 #include <opm/simulators/wells/SingleWellState.hpp>
 #include <opm/simulators/wells/WellFilterCake.hpp>
+#include <opm/simulators/wells/WellState.hpp>
 
 #define BOOST_TEST_MODULE TestRestartSerialization
 #define BOOST_TEST_NO_MAIN
@@ -68,6 +72,10 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
 
 namespace Opm::Properties {
     namespace TTag {
@@ -371,6 +379,41 @@ public:
 
     void setRollbackEnabled(bool value) { enable_state_rollback_ = value; }
 
+    void setActionKeepWellState(bool value) { action_keep_well_state_ = value; }
+
+    // Well states for the wells of a report step, initialised as at the start
+    // of that step, with 100 bar in every cell.
+    void initWellState(const int reportStep)
+    {
+        wells_ecl_ = schedule_.getWells(reportStep);
+        const auto& grid = eclState_.getInputGrid();
+
+        test_pinfos_.clear();
+        test_pinfos_.reserve(wells_ecl_.size());
+        std::vector<std::reference_wrapper<ParallelWellInfo<double>>> pinfos;
+        std::vector<std::vector<PerforationData<double>>> perfs;
+        for (const auto& well : wells_ecl_) {
+            auto& pinfo = test_pinfos_.emplace_back(well.name());
+            pinfo.communicateFirstPerforation(true);
+            pinfos.push_back(std::ref(pinfo));
+            auto& wellPerfs = perfs.emplace_back();
+            for (const auto& conn : well.getConnections()) {
+                PerforationData<double> pd;
+                pd.cell_index = grid.activeIndex(conn.getI(), conn.getJ(), conn.getK());
+                pd.connection_transmissibility_factor = conn.CF();
+                wellPerfs.push_back(pd);
+            }
+        }
+
+        const auto numCells = grid.getNumActive();
+        auto& ws = active_wgstate_.well_state;
+        ws = WellState<double, IndexTraits>(phase_usage_info_);
+        ws.init(std::vector<double>(numCells, 100.0*unit::barsa),
+                std::vector<double>(numCells, 300.0),
+                schedule_, wells_ecl_, pinfos, reportStep, nullptr,
+                perfs, summaryState_, false);
+    }
+
     void setSerializationTestData()
     {
         initial_step_ =  true;
@@ -425,6 +468,7 @@ private:
     BlackoilWellModelNetworkGeneric<double, IndexTraits> network_;
     NewtonIterationContext iter_ctx_;
     ParallelWellInfo<double> dummy;
+    std::vector<ParallelWellInfo<double>> test_pinfos_;
 };
 
 class BlackoilWellModelGasLiftGenericTest : public BlackoilWellModelGasLiftGeneric<double, IndexTraits>
@@ -516,6 +560,150 @@ COMPDAT
     state.open_completions("W1");
     well.updateCrossFlow(false);
     BOOST_CHECK(model.closedWellStatus(well) == Opm::WellStatus::SHUT);
+}
+
+BOOST_AUTO_TEST_CASE(ActionKeepWellState)
+{
+    // Report step 1 holds what an action would change: P1 gets a new oil rate
+    // limit, P2 is shut, P3 becomes an injector and the shut P4 is opened.
+    const auto deck = Opm::Parser{}.parseString(R"(
+RUNSPEC
+DIMENS
+ 4 1 1 /
+OIL
+WATER
+START
+ 1 JAN 2020 /
+GRID
+DX
+ 4*100 /
+DY
+ 4*100 /
+DZ
+ 4*10 /
+TOPS
+ 4*1000 /
+PORO
+ 4*0.3 /
+PERMX
+ 4*100 /
+PERMY
+ 4*100 /
+PERMZ
+ 4*10 /
+SCHEDULE
+WELSPECS
+ 'P1' 'G1' 1 1 1* 'OIL' /
+ 'P2' 'G1' 2 1 1* 'OIL' /
+ 'P3' 'G1' 3 1 1* 'OIL' /
+ 'P4' 'G1' 4 1 1* 'OIL' /
+/
+COMPDAT
+ 'P1' 1 1 1 1 'OPEN' 1* 1.0 0.2 /
+ 'P2' 2 1 1 1 'OPEN' 1* 1.0 0.2 /
+ 'P3' 3 1 1 1 'OPEN' 1* 1.0 0.2 /
+ 'P4' 4 1 1 1 'OPEN' 1* 1.0 0.2 /
+/
+WCONPROD
+ 'P1' 'OPEN' 'ORAT' 1000 4* 50 /
+ 'P2' 'OPEN' 'ORAT' 1000 4* 50 /
+ 'P3' 'OPEN' 'ORAT' 1000 4* 50 /
+ 'P4' 'SHUT' 'ORAT' 1000 4* 50 /
+/
+TSTEP
+ 1 /
+WCONPROD
+ 'P1' 'OPEN' 'ORAT' 500 4* 50 /
+/
+WELOPEN
+ 'P2' 'SHUT' /
+ 'P4' 'OPEN' /
+/
+WCONINJE
+ 'P3' 'WATER' 'OPEN' 'RATE' 800 1* 400 /
+/
+TSTEP
+ 1 /
+)");
+    Opm::EclipseState es{deck};
+    Opm::Schedule schedule{deck, es, std::make_shared<Opm::Python>()};
+    Opm::SummaryState summary;
+    Opm::PhaseUsage phaseUsage;
+    phaseUsage.initFromState(es);
+    Opm::Parallel::Communication comm;
+    Opm::BlackoilWellModelGasLiftGenericTest gaslift;
+
+    const auto rates = std::vector<double>{-1.0e-3, -2.0e-3};
+    const double bhp = 150.0*Opm::unit::barsa;
+    const double thp = 30.0*Opm::unit::barsa;
+
+    struct Result
+    {
+        std::vector<double> rates;
+        double bhp;
+        double thp;
+        Opm::WellStatus status;
+        bool producer;
+    };
+
+    // The well states after the update of report step 1, starting from the
+    // same rates and pressures for every well.
+    auto update = [&](const bool keep)
+    {
+        Opm::BlackoilWellModelGenericTest model{schedule, gaslift, summary, es, phaseUsage, comm, false};
+        model.setActionKeepWellState(keep);
+        model.initWellState(0);
+        for (std::size_t w = 0; w < model.wellState().size(); ++w) {
+            auto& ws = model.wellState().well(w);
+            ws.surface_rates = rates;
+            ws.bhp = bhp;
+            ws.thp = thp;
+        }
+
+        Opm::SimulatorUpdate simUpdate;
+        simUpdate.affected_wells = {"P1", "P2", "P3", "P4"};
+        model.updateEclWells(1, simUpdate, summary);
+
+        const auto& p1 = model.eclWells().front();
+        BOOST_CHECK_EQUAL(p1.name(), "P1");
+        BOOST_CHECK_CLOSE(p1.productionControls(summary).oil_rate,
+                          500.0*Opm::unit::cubic(Opm::unit::meter)/Opm::unit::day, 1.0e-10);
+
+        auto result = std::map<std::string, Result>{};
+        for (const auto& name : {"P1", "P2", "P3", "P4"}) {
+            const auto& ws = model.wellState().well(name);
+            result.emplace(name, Result{ws.surface_rates, ws.bhp, ws.thp, ws.status, ws.producer});
+        }
+        return result;
+    };
+
+    const auto kept = update(true);
+    const auto reset = update(false);
+
+    // An open producer that stays open keeps its rates, bhp and thp with the
+    // option, and restarts from its new target without it.
+    BOOST_CHECK(kept.at("P1").rates == rates);
+    BOOST_CHECK_EQUAL(kept.at("P1").bhp, bhp);
+    BOOST_CHECK_EQUAL(kept.at("P1").thp, thp);
+    const auto oil = phaseUsage.canonicalToActivePhaseIdx(Opm::IndexTraits::oilPhaseIdx);
+    BOOST_CHECK_CLOSE(reset.at("P1").rates[oil],
+                      -500.0*Opm::unit::cubic(Opm::unit::meter)/Opm::unit::day, 1.0e-10);
+    BOOST_CHECK(reset.at("P1").bhp != bhp);
+
+    BOOST_CHECK(kept.at("P2").status == Opm::WellStatus::SHUT);
+    BOOST_CHECK(!kept.at("P3").producer);
+    BOOST_CHECK(kept.at("P4").status == Opm::WellStatus::OPEN);
+
+    // A change of status or of well type is applied as without the option.
+    for (const auto& name : {"P2", "P3", "P4"}) {
+        BOOST_TEST_CONTEXT("Well " << name) {
+            BOOST_CHECK(kept.at(name).rates == reset.at(name).rates);
+            BOOST_CHECK_EQUAL(kept.at(name).bhp, reset.at(name).bhp);
+            BOOST_CHECK_EQUAL(kept.at(name).thp, reset.at(name).thp);
+            BOOST_CHECK(kept.at(name).status == reset.at(name).status);
+            BOOST_CHECK_EQUAL(kept.at(name).producer, reset.at(name).producer);
+        }
+    }
 }
 
 template<class Grid, class GridView, class DofMapper, class Stencil, class FluidSystem, class Scalar>
