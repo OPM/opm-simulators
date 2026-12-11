@@ -276,6 +276,20 @@ public:
         // Initialize domain_needs_solving_ to true for all domains
         domain_needs_solving_.resize(num_domains, true);
 
+        // Owned cells with a face neighbour owned by another process, for the
+        // second-sweep trigger.
+        if (grid.comm().size() > 1) {
+            for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
+                for (const auto& intersection : intersections(gridView, elem)) {
+                    if (intersection.neighbor() &&
+                        intersection.outside().partitionType() != Dune::InteriorEntity) {
+                        rank_boundary_cells_.push_back(elementMapper.index(elem));
+                        break;
+                    }
+                }
+            }
+        }
+
         // Set up container for the local system matrices.
         domain_matrices_.resize(num_domains);
 
@@ -358,52 +372,83 @@ public:
         auto locally_solved = initial_solution;
 
         // -----------   Decide on an ordering for the domains   -----------
-        const auto domain_order = this->getSubdomainOrder();
+        auto domain_order = this->getSubdomainOrder();
+
+        // -----------   Decide on the number of sweeps   -----------
+        const int num_sweeps = this->numberOfSweeps(timer);
         local_reports_accumulated_.success.pre_post_time += detailTimer.stop();
 
         // -----------   Solve each domain separately   -----------
         DeferredLogger logger;
         std::vector<SimulatorReportSingle> domain_reports(domains_.size());
 
-        OPM_BEGIN_PARALLEL_TRY_CATCH()
-        for (const int domain_index : domain_order) {
-            const auto& domain = domains_[domain_index];
-            SimulatorReportSingle local_report;
-            detailTimer.reset();
-            detailTimer.start();
-
-            domain_needs_solving_[domain_index] = checkIfSubdomainNeedsSolving(domain);
-
-            updateMobilities(domain);
-
-            if (domain.skip || !domain_needs_solving_[domain_index]) {
-                local_report.skipped_domains = true;
-                local_report.converged = true;
-                domain_reports[domain.index] = local_report;
-                continue;
+        for (int sweep = 0; sweep < num_sweeps; ++sweep) {
+            if (sweep > 0) {
+                // The second sweep starts from the values of the first one, with
+                // the cells owned by other processes updated. Across processes a
+                // single sweep is a Jacobi step, in which strongly coupled cells on
+                // either side of a process boundary can oscillate; two sweeps with
+                // the ghost update in between remove the sign change.
+                detailTimer.reset();
+                detailTimer.start();
+                this->synchronizeGhostCells();
+                domain_order = this->getSubdomainOrder();
+                local_reports_accumulated_.success.pre_post_time += detailTimer.stop();
             }
-            switch (model_.param().local_solve_approach_) {
-            case DomainSolveApproach::Jacobi:
-                solveDomainJacobi(solution, locally_solved, local_report, logger,
-                                  timer, domain);
-                break;
-            default:
-            case DomainSolveApproach::GaussSeidel:
-                solveDomainGaussSeidel(solution, locally_solved, local_report, logger,
-                                       timer, domain);
-                break;
+            std::vector<SimulatorReportSingle> sweep_reports(domains_.size());
+
+            OPM_BEGIN_PARALLEL_TRY_CATCH()
+            for (const int domain_index : domain_order) {
+                const auto& domain = domains_[domain_index];
+                SimulatorReportSingle local_report;
+                detailTimer.reset();
+                detailTimer.start();
+
+                domain_needs_solving_[domain_index] = checkIfSubdomainNeedsSolving(domain);
+
+                updateMobilities(domain);
+
+                if (domain.skip || !domain_needs_solving_[domain_index]) {
+                    local_report.skipped_domains = true;
+                    local_report.converged = true;
+                    sweep_reports[domain.index] = local_report;
+                    continue;
+                }
+                switch (model_.param().local_solve_approach_) {
+                case DomainSolveApproach::Jacobi:
+                    solveDomainJacobi(solution, locally_solved, local_report, logger,
+                                      timer, domain);
+                    break;
+                default:
+                case DomainSolveApproach::GaussSeidel:
+                    solveDomainGaussSeidel(solution, locally_solved, local_report, logger,
+                                           timer, domain);
+                    break;
+                }
+                // This should have updated the global matrix to be
+                // dR_i/du_j evaluated at new local solutions for
+                // i == j, at old solution for i != j.
+                if (!local_report.converged) {
+                    // TODO: more proper treatment, including in parallel.
+                    logger.debug(fmt::format("Convergence failure in domain {} on rank {}." , domain.index, rank_));
+                }
+                local_report.solver_time += detailTimer.stop();
+                sweep_reports[domain.index] = local_report;
             }
-            // This should have updated the global matrix to be
-            // dR_i/du_j evaluated at new local solutions for
-            // i == j, at old solution for i != j.
-            if (!local_report.converged) {
-                // TODO: more proper treatment, including in parallel.
-                logger.debug(fmt::format("Convergence failure in domain {} on rank {}." , domain.index, rank_));
+            OPM_END_PARALLEL_TRY_CATCH("Unexpected exception in local domain solve: ", model_.simulator().vanguard().grid().comm());
+
+            // Iterations and times of both sweeps add up, convergence is that of
+            // the last one.
+            if (sweep == 0) {
+                domain_reports = std::move(sweep_reports);
+            } else {
+                for (std::size_t i = 0; i < domain_reports.size(); ++i) {
+                    const bool converged = sweep_reports[i].converged;
+                    domain_reports[i] += sweep_reports[i];
+                    domain_reports[i].converged = converged;
+                }
             }
-            local_report.solver_time += detailTimer.stop();
-            domain_reports[domain.index] = local_report;
         }
-        OPM_END_PARALLEL_TRY_CATCH("Unexpected exception in local domain solve: ", model_.simulator().vanguard().grid().comm());
 
         detailTimer.reset();
         detailTimer.start();
@@ -454,41 +499,13 @@ public:
             model_.simulator().model().invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
         }
 
+        // Communicate solutions: with multiple processes, the values of the
+        // cells owned by other processes have been modified by the local
+        // solves there and must be received here.
+        this->synchronizeGhostCells();
 #if HAVE_MPI
-        // Communicate solutions:
-        // With multiple processes, this process' overlap (i.e. not
-        // owned) cells' solution values have been modified by local
-        // solves in the owning processes, and remain unchanged
-        // here. We must therefore receive the updated solution on the
-        // overlap cells and update their intensive quantities before
-        // we move on.
         const auto& comm = model_.simulator().vanguard().grid().comm();
         if (comm.size() > 1) {
-            const auto* ccomm = model_.simulator().model().newtonMethod().linearSolver().comm();
-
-            // Copy numerical values from primary vars.
-            ccomm->copyOwnerToAll(solution, solution);
-
-            // Copy flags from primary vars, together with whether the cell switched
-            // primary variables in this time step. The local solves update that only
-            // on owned cells, and the global Newton update must treat a cell and its
-            // copies on other processes alike.
-            auto& newton = model_.simulator().model().newtonMethod();
-            const std::size_t num = solution.size();
-            Dune::BlockVector<Dune::FieldVector<std::size_t, 2>> flags(num);
-            for (std::size_t ii = 0; ii < num; ++ii) {
-                flags[ii][0] = PVUtil::pack(solution[ii]);
-                flags[ii][1] = newton.wasSwitched(ii);
-            }
-            ccomm->copyOwnerToAll(flags, flags);
-            for (std::size_t ii = 0; ii < num; ++ii) {
-                PVUtil::unPack(solution[ii], flags[ii][0]);
-                newton.setWasSwitched(ii, flags[ii][1] != 0);
-            }
-
-            // Update intensive quantities for our overlap values.
-            model_.simulator().model().invalidateAndUpdateIntensiveQuantitiesOverlap(/*timeIdx=*/0);
-
             // Make total counts of domains converged.
             comm.sum(counts.data(), counts.size());
         }
@@ -496,7 +513,8 @@ public:
 
         const bool is_iorank = this->rank_ == 0;
         if (is_iorank) {
-            OpmLog::debug(fmt::format(fmt::runtime("Local solves finished. Converged for {}/{} domains. {} domains were skipped. {} domains did no work. {} total local Newton iterations.\n"),
+            OpmLog::debug(fmt::format(fmt::runtime("Local solves finished{}. Converged for {}/{} domains. {} domains were skipped. {} domains did no work. {} total local Newton iterations.\n"),
+                                      num_sweeps > 1 ? " (two sweeps)" : "",
                                       num_converged, num_domains, num_skipped, num_converged_already, num_local_newtons));
         }
         auto total_local_solve_time = localSolveTimer.stop();
@@ -1168,6 +1186,114 @@ private:
         }
     }
 
+    //! \brief Receive the values of the cells owned by other processes and
+    //! update their intensive quantities.
+    void synchronizeGhostCells()
+    {
+#if HAVE_MPI
+        const auto& comm = model_.simulator().vanguard().grid().comm();
+        if (comm.size() == 1) {
+            return;
+        }
+        auto& solution = model_.simulator().model().solution(0);
+        const auto* ccomm = model_.simulator().model().newtonMethod().linearSolver().comm();
+
+        // Copy numerical values from primary vars.
+        ccomm->copyOwnerToAll(solution, solution);
+
+        // Copy flags from primary vars, together with whether the cell switched
+        // primary variables in this time step. The local solves update that only
+        // on owned cells, and the global Newton update must treat a cell and its
+        // copies on other processes alike.
+        auto& newton = model_.simulator().model().newtonMethod();
+        const std::size_t num = solution.size();
+        Dune::BlockVector<Dune::FieldVector<std::size_t, 2>> flags(num);
+        for (std::size_t ii = 0; ii < num; ++ii) {
+            flags[ii][0] = PVUtil::pack(solution[ii]);
+            flags[ii][1] = newton.wasSwitched(ii);
+        }
+        ccomm->copyOwnerToAll(flags, flags);
+        for (std::size_t ii = 0; ii < num; ++ii) {
+            PVUtil::unPack(solution[ii], flags[ii][0]);
+            newton.setWasSwitched(ii, flags[ii][1] != 0);
+        }
+
+        // Update intensive quantities for our overlap values.
+        model_.simulator().model().invalidateAndUpdateIntensiveQuantitiesOverlap(/*timeIdx=*/0);
+#endif // HAVE_MPI
+    }
+
+    //! \brief Number of local sweeps (1 or 2) in this outer iteration, see
+    //! --nldd-second-sweep. Collective.
+    int numberOfSweeps(const SimulatorTimerInterface& timer)
+    {
+        const auto& param = model_.param();
+        // The Jacobi local solve approach requires Never, see BlackoilModelParameters.
+        if (param.nldd_second_sweep_ == DomainSecondSweep::Never) {
+            return 1;
+        }
+        const int nldd_iter = model_.simulator().problem().iterationContext().iteration()
+                              - param.nldd_num_initial_newton_iter_;
+        if (nldd_iter <= 0) {
+            // The first local stage of a time step does most of the local work,
+            // and repeating it costs more than it saves: always one sweep.
+            second_sweep_active_ = false;
+            return 1;
+        }
+        if (param.nldd_second_sweep_ == DomainSecondSweep::Always) {
+            return 2;
+        }
+        if (!second_sweep_active_ && this->worstCellNextToProcessBoundary(timer)) {
+            second_sweep_active_ = true;
+            if (rank_ == 0) {
+                OpmLog::debug("NLDD: the cell with the largest CNV is next to a process boundary, "
+                              "two sweeps for the rest of the time step.");
+            }
+        }
+        return second_sweep_active_ ? 2 : 1;
+    }
+
+    //! \brief Whether the cell with the largest CNV over all processes, for the
+    //! residual of the current global linearization, is an owned cell next to a
+    //! process boundary and above the CNV tolerance. Collective.
+    bool worstCellNextToProcessBoundary(const SimulatorTimerInterface& timer) const
+    {
+        const auto& comm = model_.simulator().vanguard().grid().comm();
+        if (comm.size() == 1) {
+            return false;
+        }
+        const auto& B_avg = model_.convergenceBavg();
+        if (B_avg.size() < static_cast<std::size_t>(numEq)) {
+            return false;
+        }
+        const auto& residual = model_.simulator().model().linearizer().residual();
+        const auto& problem = model_.simulator().problem();
+        const auto& model = model_.simulator().model();
+        const double dt = timer.currentStepLength();
+        auto cnv = [&](const int cell) {
+            const double pv = problem.referencePorosity(cell, /*timeIdx=*/0) * model.dofTotalVolume(cell);
+            double value = 0.0;
+            if (pv > 0.0) {
+                for (int eq = 0; eq < numEq; ++eq) {
+                    value = std::max(value, std::abs(double(residual[cell][eq])) * B_avg[eq] * dt / pv);
+                }
+            }
+            return value;
+        };
+        // Largest CNV of all owned cells, and of the owned cells next to a process boundary.
+        std::array<double, 2> max_cnv{0.0, 0.0};
+        for (const auto& domain : domains_) {
+            for (const int cell : domain.interior_cells) {
+                max_cnv[0] = std::max(max_cnv[0], cnv(cell));
+            }
+        }
+        for (const int cell : rank_boundary_cells_) {
+            max_cnv[1] = std::max(max_cnv[1], cnv(cell));
+        }
+        comm.max(max_cnv.data(), 2);
+        return max_cnv[0] > model_.param().tolerance_cnv_ && max_cnv[1] >= max_cnv[0];
+    }
+
     Scalar computeCnvErrorPvLocal(const Domain& domain,
                                   const std::vector<Scalar>& B_avg, double dt) const
     {
@@ -1334,6 +1460,10 @@ private:
     std::vector<Scalar> previousMobilities_;
     // Flag indicating if this domain should be solved in the next iteration
     std::vector<bool> domain_needs_solving_;
+    //! Owned cells with a face neighbour owned by another process
+    std::vector<int> rank_boundary_cells_;
+    //! Whether the second sweep is switched on for the rest of the time step
+    bool second_sweep_active_ = false;
 };
 
 } // namespace Opm
