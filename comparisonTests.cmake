@@ -48,6 +48,8 @@ foreach(model dp dk)
     FILENAME2
       ${MODEL}_CP1
     SIMULATOR
+      flow
+    DEV_SIMULATOR
       flow_oilwater
     ABS_TOL
       ${abs_tol}
@@ -70,6 +72,8 @@ foreach(case M1_DP_SIG M1_DK_ALL_SIG)
     FILENAME
       ${case}
     SIMULATOR
+      flow
+    DEV_SIMULATOR
       flow_blackoil
   )
 endforeach()
