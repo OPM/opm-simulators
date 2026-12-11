@@ -52,7 +52,10 @@
 #include <opm/models/utils/start.hh>
 
 #include <opm/simulators/wells/StandardWell.hpp>
+#include <opm/simulators/wells/MultisegmentWell.hpp>
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
+
+#include "SimulatorFixture.hpp"
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
@@ -63,8 +66,11 @@
 #include <dune/common/parallel/mpihelper.hh>
 #endif
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -134,6 +140,7 @@ struct GlobalFixture {
 #else
         Dune::MPIHelper::instance(argcDummy, argvDummy);
 #endif
+        Opm::FlowGenericVanguard::setCommunication(std::make_unique<Opm::Parallel::Communication>());
 
         Opm::FlowMain<Opm::Properties::TTag::WellModelTestTypeTag>::setupParameters_(argcDummy, argvDummy, Dune::MPIHelper::getCommunication());
     }
@@ -291,4 +298,136 @@ BOOST_AUTO_TEST_CASE(TestBehavoir) {
         BOOST_CHECK(StandardWell::Indices::numEq == 3);
         BOOST_CHECK(well->numStaticWellEq== 4);
     }
+}
+
+// A well that can not operate is stopped in the iterations, and a stopped well can have crossflow.
+// When the iterations have converged, such a well is shut if WELSPECS says that it is to be shut,
+// and the iterations must continue without its crossflow.
+//
+// In SHUT_STOPPED_WELLS.DATA, all producers are on a BHP target above the pressure of all layers,
+// so they can not operate. The layers have no vertical communication and alternate between 200
+// and 250 bar, so a stopped well with connections in several layers has crossflow:
+//   STD    standard well, to be shut (WELSPECS item 9 SHUT)
+//   MSW    multisegment well, to be shut
+//   STOPXF to be stopped (item 9 STOP) with crossflow allowed (item 10 YES)
+//   NOXF   to be shut, but only connected to one layer, so it has no crossflow
+//   REV    to be shut, but revived in the iterations before the convergence check
+BOOST_AUTO_TEST_CASE(ShutStoppedWellsWithCrossflow)
+{
+    using TypeTag = Opm::Properties::TTag::TestTypeTag;
+    using RateVector = Opm::GetPropType<TypeTag, Opm::Properties::RateVector>;
+
+    auto simulator = Opm::initSimulator<TypeTag>("SHUT_STOPPED_WELLS.DATA", "test_wellmodel");
+    simulator->model().applyInitialSolution();
+    simulator->setEpisodeIndex(-1);
+    simulator->setEpisodeLength(0.0);
+    simulator->startNextEpisode(/*episodeStartTime=*/0.0, /*episodeLength=*/86400.0);
+    simulator->setTimeStepSize(86400.0);
+    simulator->problem().resetIterationForNewTimestep();
+
+    auto& well_model = simulator->problem().wellModel();
+    well_model.beginReportStep(0);
+    well_model.beginTimeStep();
+
+    const auto well = [&well_model](const std::string& name) -> Opm::WellInterface<TypeTag>& {
+        for (const auto& w : well_model) {
+            if (w->name() == name) {
+                return *w;
+            }
+        }
+        throw std::invalid_argument("No well " + name);
+    };
+    // total absolute connection rate, in surface volume per second
+    const auto connection_flow = [&well_model](const std::string& name) {
+        double flow = 0.0;
+        for (const auto rate : well_model.wellState().well(name).perf_data.phase_rates) {
+            flow += std::abs(rate);
+        }
+        return flow;
+    };
+    // flow both into and out of the well
+    const auto crossflow = [&well_model](const std::string& name) {
+        double inflow = 0.0;
+        double outflow = 0.0;
+        for (const auto rate : well_model.wellState().well(name).perf_data.phase_rates) {
+            (rate > 0.0 ? inflow : outflow) += std::abs(rate);
+        }
+        return std::min(inflow, outflow);
+    };
+    const auto check_isolated = [&](const std::string& name) {
+        BOOST_TEST_CONTEXT("well " << name) {
+            const auto& w = well(name);
+            BOOST_CHECK(w.wellIsShut());
+            const auto& ws = well_model.wellState().well(name);
+            for (const auto rate : ws.surface_rates) {
+                BOOST_CHECK_EQUAL(rate, 0.0);
+            }
+            for (const auto rate : ws.reservoir_rates) {
+                BOOST_CHECK_EQUAL(rate, 0.0);
+            }
+            for (const auto rate : ws.segments.rates) {
+                BOOST_CHECK_EQUAL(rate, 0.0);
+            }
+            BOOST_CHECK_EQUAL(ws.energy_rate, 0.0);
+            BOOST_CHECK_EQUAL(connection_flow(name), 0.0);
+            for (const auto& rates : w.connectionRates()) {
+                for (std::size_t eq = 0; eq < rates.size(); ++eq) {
+                    BOOST_CHECK_EQUAL(Opm::getValue(rates[eq]), 0.0);
+                }
+            }
+            // the source terms of the cells, which are only connected to this well
+            for (const int cell : w.cells()) {
+                RateVector rate(0.0);
+                well_model.computeTotalRatesForDof(rate, cell);
+                for (std::size_t eq = 0; eq < rate.size(); ++eq) {
+                    BOOST_CHECK_EQUAL(Opm::getValue(rate[eq]), 0.0);
+                }
+            }
+        }
+    };
+
+    BOOST_REQUIRE(dynamic_cast<Opm::MultisegmentWell<TypeTag>*>(&well("MSW")) != nullptr);
+
+    // first iteration: the wells are stopped, and all but NOXF have crossflow
+    well_model.beginIteration();
+    for (const auto* name : {"STD", "MSW", "STOPXF", "NOXF", "REV"}) {
+        BOOST_TEST_CONTEXT("well " << name) {
+            BOOST_CHECK(well(name).wellIsStopped());
+        }
+    }
+    for (const auto* name : {"STD", "MSW", "STOPXF", "REV"}) {
+        BOOST_TEST_CONTEXT("well " << name) {
+            BOOST_CHECK_GT(crossflow(name), 1.0e-4);
+        }
+    }
+    BOOST_CHECK_EQUAL(crossflow("NOXF"), 0.0);
+
+    // REV is revived before the iterations converge
+    well("REV").openWell();
+
+    // The iterations have converged: STD and MSW are shut, so the iterations must continue.
+    BOOST_CHECK(well_model.shutStoppedWellsWithCrossflow());
+    BOOST_CHECK(well("STD").wellIsShut());
+    BOOST_CHECK(well("MSW").wellIsShut());
+    BOOST_CHECK(well("STOPXF").wellIsStopped());
+    BOOST_CHECK(well("NOXF").wellIsStopped());
+    BOOST_CHECK(!well("REV").wellIsStopped() && !well("REV").wellIsShut());
+    // no more wells to shut, so the iterations can converge
+    BOOST_CHECK(!well_model.shutStoppedWellsWithCrossflow());
+
+    // next iteration: the shut wells stay out of the equations
+    simulator->problem().markTimestepInitialized();
+    simulator->problem().advanceIteration();
+    well_model.beginIteration();
+    check_isolated("STD");
+    check_isolated("MSW");
+    BOOST_CHECK(well("STOPXF").wellIsStopped());
+    BOOST_CHECK_GT(crossflow("STOPXF"), 1.0e-4);
+
+    // REV can not operate and is stopped again, so it is shut at the next convergence check
+    BOOST_CHECK(well("REV").wellIsStopped());
+    BOOST_CHECK(well_model.shutStoppedWellsWithCrossflow());
+    simulator->problem().advanceIteration();
+    well_model.beginIteration();
+    check_isolated("REV");
 }

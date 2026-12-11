@@ -128,9 +128,12 @@ public:
 
     void stopWell() { this->wellStatus_ = Well::Status::STOP; }
     void openWell() { this->wellStatus_ = Well::Status::OPEN; }
+    //! Closed and isolated from the reservoir for the rest of the time step.
+    void shutWell() { this->wellStatus_ = Well::Status::SHUT; }
     Well::Status wellStatus() { return this->wellStatus_;}
 
     bool wellIsStopped() const { return this->wellStatus_ == Well::Status::STOP; }
+    bool wellIsShut() const { return this->wellStatus_ == Well::Status::SHUT; }
 
     int currentStep() const { return this->current_step_; }
 

@@ -187,6 +187,17 @@ initialLinearization(SimulatorReportSingle& report,
         auto convrep = getConvergence(timer, maxIter, residual_norms);
         report.converged = convrep.converged() &&
                            this->simulator_.problem().iterationContext().iteration() >= minIter;
+        // The crossflow of the shut wells is still in the solution, and the residual without it
+        // may be within the tolerances, in particular for short time steps.
+        if (wells_shut_at_convergence_) {
+            report.converged = false;
+            wells_shut_at_convergence_ = false;
+        }
+        // the converged solution must not have crossflow in wells that can not operate and are to be shut
+        else if (report.converged && this->wellModel().shutStoppedWellsWithCrossflow()) {
+            report.converged = false;
+            wells_shut_at_convergence_ = true;
+        }
         if (report.converged &&
             convrep.cnvRelaxSource() != ConvergenceReport::CnvRelaxSource::None)
         {
@@ -230,6 +241,7 @@ nonlinearIteration(const SimulatorTimerInterface& timer,
         this->conv_monitor_.reset();
         this->current_relaxation_ = 1.0;
         this->dx_old_ = 0.0;
+        this->wells_shut_at_convergence_ = false;
         this->convergence_reports_.push_back({timer.reportStepNum(), timer.currentStepNum(), {}});
         this->convergence_reports_.back().report.reserve(11);
     }
