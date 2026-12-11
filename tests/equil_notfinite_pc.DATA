@@ -1,0 +1,93 @@
+-- Two equilibration regions, the upper ten cells and the lower ten. The water end
+-- points of the top cell collapse (SWL = SWU), so its capillary pressure is not a
+-- number there: equilibration must stop with that message on every rank.
+RUNSPEC
+
+WATER
+OIL
+GAS
+
+ENDSCALE
+/
+
+DIMENS
+1 1 20 /
+
+TABDIMS
+  1    1   40   20    1   20  /
+
+EQLDIMS
+     2 /
+
+GRID
+
+DXV
+1*1 /
+
+DYV
+1*1 /
+
+DZV
+20*5 /
+
+DEPTHZ
+4*0.0 /
+
+PORO
+   	20*0.3 /
+
+PERMX
+	20*500 /
+
+PROPS
+
+PVDO
+100 1.0 1.0
+200 0.9 1.0
+/
+
+PVDG
+100 0.010 0.1
+200 0.005 0.2
+/
+
+PVTW
+1.0 1.0 4.0E-5 0.96 0.0
+/
+
+SWOF
+0.2 0 1 0.4
+1   1 0 0.1
+/
+
+SGOF
+0   0 1 0.2
+0.8 1 0 0.5
+/
+
+DENSITY
+700 1000 1
+/
+
+EQUALS
+'SWL' 0.3 1 1 1 1 1 1 /
+'SWU' 0.3 1 1 1 1 1 1 /
+/
+
+REGIONS
+
+EQLNUM
+10*1 10*2 /
+
+SOLUTION
+
+EQUIL
+50 150 50 0.25 20 0.35 1* 1* 0
+/
+50 150 50 0.25 20 0.35 1* 1* 0
+/
+
+SCHEDULE
+
+TSTEP
+1 /
