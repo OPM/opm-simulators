@@ -195,3 +195,61 @@ BOOST_AUTO_TEST_CASE(RoundOffInTheGasSaturationDoesNotHideTheBubblePoint)
     BOOST_REQUIRE(psat.has_value());
     BOOST_CHECK_CLOSE(*psat / 1.0e5, 160.56010, 1.0e-3);
 }
+
+BOOST_AUTO_TEST_CASE(GasWatWritesTheLiquidPhaseAsAqueous)
+{
+    // A carbon dioxide and brine fluid with GASWAT, of its own component count
+    // so that the fixture's fluid system stays as it is.
+    using GasWatFluidSystem = Opm::GenericOilGasWaterFluidSystem<double, 2, false>;
+    using GasWatContainer = Opm::CompositionalContainer<GasWatFluidSystem>;
+    using CompParam = GasWatFluidSystem::ComponentParam;
+    GasWatFluidSystem::init();
+    GasWatFluidSystem::addComponent(CompParam{"CO2", 44.01, 304.2, 73.8e5, 0.094, 0.225});
+    GasWatFluidSystem::addComponent(CompParam{"H2O", 18.015, 647.3, 221.2e5, 0.056, 0.344});
+    GasWatFluidSystem::setInteractionCoefficients({0.1});
+    GasWatFluidSystem::setEosType(GasWatFluidSystem::EOSType::PRSW);
+    Opm::CompositionalConfig::GasWatProps props;
+    props.water_component = 1;
+    props.carbon_dioxide_component = 0;
+    GasWatFluidSystem::setGasWat(props);
+    BOOST_REQUIRE(GasWatFluidSystem::isGasWat());
+
+    // The liquid pressure is PWAT, and the liquid composition is both XMF and
+    // AMF. POIL and SOIL name no phase.
+    GasWatContainer container;
+    std::map<std::string, int> keywords{{"XMF", 1}, {"AMF", 1}, {"PWAT", 1}, {"POIL", 1}};
+    container.allocate(2, keywords, GasWatContainer::RestartOutput::Enabled);
+    BOOST_CHECK_EQUAL(keywords.at("XMF"), 0);
+    BOOST_CHECK_EQUAL(keywords.at("AMF"), 0);
+    BOOST_CHECK_EQUAL(keywords.at("PWAT"), 0);
+    BOOST_CHECK_EQUAL(keywords.at("POIL"), 1);
+
+    const std::array<std::array<double, 2>, 2> liquid{{{0.02, 0.98}, {0.01, 0.99}}};
+    for (unsigned cell = 0; cell < 2; ++cell) {
+        container.assignOilFractions(cell, [&liquid, cell](const unsigned comp)
+                                           { return liquid[cell][comp]; });
+        container.assignPhasePressures(cell, 100.0e5 + cell, 100.0e5 + cell);
+    }
+
+    std::vector<double> liquidSaturation{0.3, 1.0};
+    Opm::data::Solution sol;
+    container.outputRestart(sol, liquidSaturation);
+
+    BOOST_REQUIRE(sol.has("SWAT"));
+    BOOST_CHECK(sol.data<double>("SWAT") == std::vector<double>({0.3, 1.0}));
+    BOOST_CHECK(!sol.has("SOIL"));
+    BOOST_REQUIRE(sol.has("PWAT"));
+    BOOST_CHECK(sol.data<double>("PWAT") == std::vector<double>({100.0e5, 100.0e5 + 1}));
+    BOOST_CHECK(!sol.has("POIL"));
+    for (unsigned comp = 0; comp < 2; ++comp) {
+        const std::vector<double> expected{liquid[0][comp], liquid[1][comp]};
+        for (const auto* name : {"XMF", "AMF"}) {
+            const auto key = name + std::to_string(comp + 1);
+            BOOST_TEST_CONTEXT(key)
+            {
+                BOOST_REQUIRE(sol.has(key));
+                BOOST_CHECK(sol.data<double>(key) == expected);
+            }
+        }
+    }
+}

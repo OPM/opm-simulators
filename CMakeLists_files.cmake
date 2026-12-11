@@ -491,7 +491,9 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_blackoil_amg.cpp
   tests/test_blackoilprimaryvariables.cpp
   tests/test_compequil.cpp
+  tests/test_compequil_gaswat.cpp
   tests/test_compequil_solvd.cpp
+  tests/test_comp_gaswat_output.cpp
   tests/test_compositional_cpr_weights.cpp
   tests/test_compositionalcontainer.cpp
   tests/test_compositional_source.cpp
@@ -499,6 +501,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_compwell_connection_pressure.cpp
   tests/test_compwell_crossflow.cpp
   tests/test_compwell_equations.cpp
+  tests/test_compwell_gaswat.cpp
   tests/test_compwell_jacobian.cpp
   tests/test_compwell_pvt_region.cpp
   tests/test_compwell_schedule_stop.cpp

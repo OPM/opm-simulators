@@ -679,6 +679,18 @@ macro(opm-simulators_tests_hook)
           -i ${PROJECT_SOURCE_DIR}/tests
           -r ${PROJECT_BINARY_DIR}/tests/results/flow_comp+comp_explicit_saturation_inputs
     )
+
+    # A gas-brine deck with the GASWAT option runs on the simulator without a
+    # water phase, and aquifers and hysteresis are rejected.
+    add_test(
+      NAME
+        runSimulator/comp_gaswat_setup
+      COMMAND
+        ${PROJECT_SOURCE_DIR}/tests/run-comp-gaswat-setup-test.sh
+          -e $<TARGET_FILE:flow_comp>
+          -i ${PROJECT_SOURCE_DIR}/tests
+          -r ${PROJECT_BINARY_DIR}/tests/results/flow_comp+comp_gaswat_setup
+    )
   endif()
 
   if(BUILD_FLOW)
@@ -802,10 +814,12 @@ macro(opm-simulators_targets_hook)
   target_sources(test_glift1 PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_tpsa_localresidual PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_compequil_solvd PRIVATE $<TARGET_OBJECTS:moduleVersion>)
+  target_sources(test_comp_gaswat_output PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_compositional_source PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_compwell_bhp_limit PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_compwell_connection_pressure PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_compwell_crossflow PRIVATE $<TARGET_OBJECTS:moduleVersion>)
+  target_sources(test_compwell_gaswat PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_compwell_pvt_region PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_compwell_schedule_stop PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_compwell_zero_rate_targets PRIVATE $<TARGET_OBJECTS:moduleVersion>)

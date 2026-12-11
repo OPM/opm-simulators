@@ -102,7 +102,7 @@ main(int argc, char** argv)
     const auto runspec = Opm::Runspec(deck);
     const auto numComps = static_cast<int>(runspec.numComps());
     const auto& phases = runspec.phases();
-    const auto wat = phases.active(Opm::Phase::WATER);
+    const auto wat = phases.active(Opm::Phase::WATER) && !runspec.gasWat();
 
     auto [componentSupported, executionStatus]
         = runComponent<OPM_COMPILE_COMPONENTS_TEMPLATE_LIST>(numComps, wat, argc, argv);
