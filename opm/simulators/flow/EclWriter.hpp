@@ -88,6 +88,8 @@ struct EnableWriteAllSolutions { static constexpr bool value = false; };
 // Write ESMRY file for fast loading of summary data
 struct EnableEsmry { static constexpr bool value = true; };
 
+struct LazyRestartSummaryVectors { static constexpr bool value = true; };
+
 } // namespace Opm::Parameters
 
 namespace Opm::Action {
@@ -158,6 +160,13 @@ public:
              "(i.e., using a separate thread).");
         Parameters::Register<Parameters::EnableEsmry>
             ("Write ESMRY file for fast loading of summary data.");
+        Parameters::Register<Parameters::LazyRestartSummaryVectors>
+            ("Calculate the connection and segment rates, ratios and pressures "
+             "that only restart files and well reports use (those not in the "
+             "SUMMARY section and not used by a UDQ or an ACTIONX) only at the "
+             "time steps that write a restart file or a well report, and do not "
+             "send them to the other processes. A PYACTION should then only use "
+             "connection and segment values that are in the SUMMARY section.");
     }
 
     // The Simulator object should preferably have been const - the
@@ -199,6 +208,8 @@ public:
         }
 
         this->rank_ = this->simulator_.vanguard().grid().comm().rank();
+        this->lazyRestartSummaryVectors_ =
+            Parameters::Get<Parameters::LazyRestartSummaryVectors>();
 
         this->simulator_.vanguard().eclState().computeFipRegionStatistics();
     }
@@ -378,6 +389,15 @@ public:
                 ? this->collectOnIORank_.globalInterRegFlows()
                 : this->outputModule_->getInterRegFlows();
 
+            // As EclipseIO's decision to write a restart file for this step.
+            // The well reports (RPTSCHED WELLS) at the start of the next
+            // report step also print connection and segment values.
+            const auto& rpt = this->schedule_[reportStepNum - 1].rpt_config();
+            const bool wellReports = rpt.contains("WELLS") && (rpt.at("WELLS") > 0);
+            const bool restartOnlyVectors = !this->lazyRestartSummaryVectors_
+                || Parameters::Get<Parameters::EnableWriteAllSolutions>()
+                || (!isSubStep && (wellReports || this->schedule_.write_rst_file(reportStepNum)));
+
             this->evalSummary(reportStepNum,
                               curTime,
                               localWellData,
@@ -395,7 +415,8 @@ public:
                               interRegFlows,
                               this->summaryState(),
                               this->udqState(),
-                              rcGroupRates ? &(*rcGroupRates) : nullptr);
+                              rcGroupRates ? &(*rcGroupRates) : nullptr,
+                              restartOnlyVectors);
         }
     }
 

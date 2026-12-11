@@ -1095,7 +1095,8 @@ evalSummary(const int                                            reportStepNum,
             const InterRegFlowMap&                               interRegFlows,
             SummaryState&                                        summaryState,
             UDQState&                                            udqState,
-            const data::ReservoirCouplingGroupRates*             rcGroupRates)
+            const data::ReservoirCouplingGroupRates*             rcGroupRates,
+            const bool                                           restartOnlyVectors)
 {
     if (collectOnIORank_.isIORank()) {
         const auto& wellData = this->collectOnIORank_.isParallel()
@@ -1136,7 +1137,7 @@ evalSummary(const int                                            reportStepNum,
         };
 
         this->eclIO_->summary()
-            .eval(reportStepNum, curTime, values, summaryState);
+            .eval(reportStepNum, curTime, values, summaryState, restartOnlyVectors);
 
         // Off-by-one-fun: The reportStepNum argument corresponds to the
         // report step these results will be written to, whereas the
@@ -1158,8 +1159,16 @@ evalSummary(const int                                            reportStepNum,
 
 #if HAVE_MPI
     if (collectOnIORank_.isParallel()) {
-        Parallel::MpiSerializer ser(grid_.comm());
-        ser.append(summaryState);
+        Parallel::MemBcastSerializer ser(grid_.comm());
+        // Only the I/O rank writes restart files and reports, which are
+        // what needs the restart-only values.
+        if (this->lazyRestartSummaryVectors_ && collectOnIORank_.isIORank()) {
+            auto sent = this->eclIO_->summary().withoutRestartOnlyValues(summaryState);
+            ser.append(sent);
+        }
+        else {
+            ser.append(summaryState);
+        }
     }
 #endif
 }
