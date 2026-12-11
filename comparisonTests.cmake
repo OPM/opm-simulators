@@ -77,3 +77,30 @@ foreach(case M1_DP_SIG M1_DK_ALL_SIG)
       flow_blackoil
   )
 endforeach()
+
+# Gravity drainage (GRAVDR) between one matrix block and its fracture twin, closed: the
+# water-oil and the gas-oil exchange.
+add_test_runSimulator(
+  CASENAME
+    dualporo_gravdr_oilwater
+  DIR
+    dualporo
+  FILENAME
+    DP_GRAVDR_OW
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+)
+add_test_runSimulator(
+  CASENAME
+    dualporo_gravdr_gasoil
+  DIR
+    dualporo
+  FILENAME
+    DP_GRAVDR_GO
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gasoil
+)
