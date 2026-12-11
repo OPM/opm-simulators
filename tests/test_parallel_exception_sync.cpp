@@ -47,15 +47,19 @@ Opm::Parallel::Communication comm()
 // Turns the safety net on for the lifetime of the object.
 struct Enabled
 {
-    explicit Enabled(const double timeout_seconds)
+    explicit Enabled(const double timeout_seconds,
+                     const Opm::Parallel::Communication& cc = comm())
+        : cc_(cc)
     {
-        Opm::detail::enableParallelExceptionSync(comm(), timeout_seconds);
+        Opm::detail::enableParallelExceptionSync(cc_, timeout_seconds);
     }
 
     ~Enabled()
     {
-        Opm::detail::disableParallelExceptionSync();
+        Opm::detail::disableParallelExceptionSync(cc_);
     }
+
+    Opm::Parallel::Communication cc_;
 };
 
 bool init_unit_test_func()
@@ -109,6 +113,35 @@ BOOST_AUTO_TEST_CASE(MaxOverRanks)
                                                        /*message=*/"msg",
                                                        /*where=*/"test"),
                       3);
+}
+
+BOOST_AUTO_TEST_CASE(TwoCommunicators)
+{
+    const auto cc = comm();
+    MPI_Comm dup = MPI_COMM_NULL;
+    MPI_Comm_dup(cc, &dup);
+    const Opm::Parallel::Communication other{dup};
+    {
+        const Enabled enabled{/*timeout_seconds=*/5.0};
+        const Enabled other_enabled{/*timeout_seconds=*/5.0, other};
+        BOOST_CHECK_EQUAL(Opm::detail::parallelExceptionSyncEnabled(cc), cc.size() > 1);
+        BOOST_CHECK_EQUAL(Opm::detail::parallelExceptionSyncEnabled(other), cc.size() > 1);
+
+        const bool failed = cc.rank() == 0;
+        for (const auto& c : {cc, other}) {
+            BOOST_CHECK_EQUAL(Opm::detail::maxOverRanksOrAbort(c,
+                                                               /*value=*/failed ? 3 : 0,
+                                                               /*has_exception=*/failed,
+                                                               /*message=*/"msg",
+                                                               /*where=*/"test"),
+                              3);
+        }
+        Opm::detail::disableParallelExceptionSync(other);
+        BOOST_CHECK(!Opm::detail::parallelExceptionSyncEnabled(other));
+        BOOST_CHECK_EQUAL(Opm::detail::parallelExceptionSyncEnabled(cc), cc.size() > 1);
+    }
+    BOOST_CHECK(!Opm::detail::parallelExceptionSyncEnabled(cc));
+    MPI_Comm_free(&dup);
 }
 
 BOOST_AUTO_TEST_CASE(AllRanksFailed)

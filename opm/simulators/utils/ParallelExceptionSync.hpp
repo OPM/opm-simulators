@@ -51,7 +51,8 @@
 
 namespace Opm::detail {
 
-/// Turn the safety net on for \c comm.
+/// Turn the safety net on for \c comm. It can be on for several
+/// communicators at once.
 ///
 /// Collective: all ranks of \c comm must call it, at a point where they are
 /// in step. Until it is called, and after disableParallelExceptionSync(),
@@ -65,8 +66,8 @@ namespace Opm::detail {
 void enableParallelExceptionSync(const Parallel::Communication& comm,
                                  double timeout_seconds);
 
-/// Turn the safety net off and free its communicators.
-void disableParallelExceptionSync();
+/// Turn the safety net off for \c comm and free its communicators.
+void disableParallelExceptionSync(const Parallel::Communication& comm);
 
 /// Whether the safety net is on for \c comm.
 bool parallelExceptionSyncEnabled(const Parallel::Communication& comm);

@@ -229,7 +229,7 @@ namespace Opm {
         {
             SimulatorReport report = simulator_->finalize();
             runSimulatorAfterSim_(report);
-            detail::disableParallelExceptionSync();
+            detail::disableParallelExceptionSync(FlowGenericVanguard::comm());
             return report.success.exit_status;
         }
 
@@ -319,7 +319,7 @@ namespace Opm {
 
         void executeCleanup_() {
             // clean up
-            detail::disableParallelExceptionSync();
+            detail::disableParallelExceptionSync(FlowGenericVanguard::comm());
             mergeParallelLogFiles();
         }
 
