@@ -550,6 +550,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_parallelwellinfo.cpp
   tests/test_partitionCells.cpp
   tests/test_preconditionerfactory.cpp
+  tests/test_preposttimings.cpp
   tests/test_privarspacking.cpp
   tests/test_propertytree.cpp
   tests/test_setuppropertytree.cpp

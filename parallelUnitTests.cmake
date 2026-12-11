@@ -205,6 +205,15 @@ foreach(NPROC 2 3 4)
   )
 endforeach()
 
+opm_add_test(test_preposttimings_np3
+  EXE_TARGET
+    test_preposttimings
+  DRIVER_ARGS
+    -n 3
+  PROCESSORS
+    3
+)
+
 foreach(NPROC 2 3 4)
   opm_add_test(test_parallel_region_phase_pvaverage_np${NPROC}
     EXE_TARGET
