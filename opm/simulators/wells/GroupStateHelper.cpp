@@ -1815,13 +1815,17 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
     const Scalar scale,
     const Group& group,
     bool is_injector,
-    WellState<Scalar, IndexTraits>& well_state) const
+    WellState<Scalar, IndexTraits>& well_state,
+    std::optional<Phase> injection_phase) const
 {
     OPM_TIMEFUNCTION();
     for (const std::string& group_name : group.groups()) {
         bool individual_control = false;
         if (is_injector) {
             for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
+                if (injection_phase.has_value() && phase != *injection_phase) {
+                    continue;
+                }
                 const Group::InjectionCMode& current_group_control
                     = this->groupState().injection_control(group_name, phase);
                 individual_control = individual_control
@@ -1836,7 +1840,8 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
         }
         if (!individual_control) {
             const Group& group_tmp = this->schedule_.getGroup(group_name, this->report_step_);
-            this->updateWellRatesFromGroupTargetScale(scale, group_tmp, is_injector, well_state);
+            this->updateWellRatesFromGroupTargetScale(scale, group_tmp, is_injector,
+                                                      well_state, injection_phase);
         }
     }
 
@@ -1858,11 +1863,23 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
         if (ws.status == Well::Status::SHUT)
             continue;
 
-        // scale rates
+        if (is_injector && injection_phase.has_value()) {
+            const auto injector_type = well_tmp.injectorType();
+            const bool same_phase
+                = (*injection_phase == Phase::WATER && injector_type == InjectorType::WATER)
+                || (*injection_phase == Phase::OIL && injector_type == InjectorType::OIL)
+                || (*injection_phase == Phase::GAS && injector_type == InjectorType::GAS);
+            if (!same_phase)
+                continue;
+        }
+
+        // For injectors, scale the reservoir rates too: the RESV and VREP
+        // injection checks read them.
         if (is_injector) {
             if (ws.injection_cmode == Well::InjectorCMode::GRUP)
                 for (int phase = 0; phase < np; phase++) {
                     ws.surface_rates[phase] *= scale;
+                    ws.reservoir_rates[phase] *= scale;
                 }
         } else {
             if (ws.production_cmode == Well::ProducerCMode::GRUP) {

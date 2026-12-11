@@ -901,7 +901,7 @@ checkGroupHigherConstraints(const Group& group,
                                                   phase, this->groupState(),
                                                   deferred_logger);
                     this->groupStateHelper().updateWellRatesFromGroupTargetScale(
-                        scaling_factor, group, /*is_injector=*/true, this->wellState()
+                        scaling_factor, group, /*is_injector=*/true, this->wellState(), phase
                     );
                     changed = true;
                 }
