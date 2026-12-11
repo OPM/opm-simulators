@@ -1219,13 +1219,8 @@ protected:
         for (std::size_t dofIdx = 0; dofIdx < numDof; ++dofIdx) {
             const auto& eps = this->materialLawManager().oilWaterScaledEpsInfoDrainage(dofIdx);
             auto& cell = param.cell[dofIdx];
-            // The connate hydrocarbon and liquid saturations are 1 - Swu and
-            // 1 - Sgu; the critical ones add the critical saturations of both
-            // displaced phases, Sowcr + Sgcr and Sogcr + Swcr.
-            cell.water = { eps.Swl, eps.Swcr,
-                           clampFraction(Scalar{1} - eps.Swu), clampFraction(eps.Sowcr + eps.Sgcr) };
-            cell.gas = { eps.Sgl, eps.Sgcr,
-                         clampFraction(Scalar{1} - eps.Sgu), clampFraction(eps.Sogcr + eps.Swcr) };
+            cell.water = waterFractionEndPoints<Scalar>(eps);
+            cell.gas = gasFractionEndPoints<Scalar>(eps);
 
             const auto& initialFs = this->initialFluidState(dofIdx);
             if (FluidSystem::phaseIsActive(waterPhaseIdx)) {

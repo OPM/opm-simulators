@@ -30,6 +30,7 @@
 #include <opm/input/eclipse/Units/Units.hpp>
 
 #include <opm/material/densead/Evaluation.hpp>
+#include <opm/material/fluidmatrixinteractions/EclEpsScalingPoints.hpp>
 #include <opm/material/fluidsystems/BlackOilFluidSystem.hpp>
 
 #include <dune/grid/common/mcmgmapper.hh>
@@ -185,6 +186,39 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(DegenerateEndPointsKeepTheInitialFraction, Scalar,
     BOOST_CHECK_EQUAL(initialGasFraction(Scalar(0.5), gas), Scalar(0));
     BOOST_CHECK_EQUAL(gasFraction(Scalar(0.7), Scalar(0.5), Scalar(0.25), gas), Scalar(0.25));
     BOOST_CHECK_EQUAL(gasFraction(Scalar(0.3), Scalar(0.5), Scalar(0.25), gas), Scalar(0.25));
+}
+
+BOOST_AUTO_TEST_CASE(EndPointsLeaveTheThirdPhaseAtItsConnateSaturation)
+{
+    using namespace DualPorosityFractions;
+
+    // Critical saturations above the connate ones, so that a critical value in
+    // place of a connate one shows.
+    EclEpsScalingPointsInfo<double> eps{};
+    eps.Swl = 0.20;
+    eps.Swcr = 0.25;
+    eps.Swu = 0.90;
+    eps.Sgl = 0.02;
+    eps.Sgcr = 0.05;
+    eps.Sgu = 0.80;
+    eps.Sowcr = 0.30;
+    eps.Sogcr = 0.10;
+
+    // Rising water level: critical oil, gas at connate, Sowcr + Sgl = 0.32
+    // (not Sowcr + Sgcr = 0.35).
+    const auto water = waterFractionEndPoints<double>(eps);
+    BOOST_CHECK_EQUAL(water.swco, 0.20);
+    BOOST_CHECK_EQUAL(water.swcr, 0.25);
+    BOOST_CHECK_CLOSE(water.scohy, 0.10, 1e-10);
+    BOOST_CHECK_CLOSE(water.scrhy, 0.32, 1e-10);
+
+    // Rising gas level: critical oil, water at connate, Sogcr + Swl = 0.30
+    // (not Sogcr + Swcr = 0.35).
+    const auto gas = gasFractionEndPoints<double>(eps);
+    BOOST_CHECK_EQUAL(gas.sgco, 0.02);
+    BOOST_CHECK_EQUAL(gas.sgcr, 0.05);
+    BOOST_CHECK_CLOSE(gas.slco, 0.20, 1e-10);
+    BOOST_CHECK_CLOSE(gas.slcr, 0.30, 1e-10);
 }
 
 BOOST_AUTO_TEST_CASE_TEMPLATE(GasFractionMirrorsTheWaterFraction, Scalar, ScalarTypes)

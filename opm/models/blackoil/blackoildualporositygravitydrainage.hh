@@ -52,7 +52,7 @@ struct WaterFractionEndPoints
     Scalar swco;    //!< connate water saturation, Swl
     Scalar swcr;    //!< critical water saturation, Swcr
     Scalar scohy;   //!< connate hydrocarbon saturation, 1 - Swu
-    Scalar scrhy;   //!< critical hydrocarbon saturation, Sowcr + Sgcr
+    Scalar scrhy;   //!< critical hydrocarbon saturation, Sowcr + Sgl
 };
 
 //! Saturation end points that bound the mobile gas fraction, from the
@@ -63,7 +63,7 @@ struct GasFractionEndPoints
     Scalar sgco;    //!< connate gas saturation, Sgl
     Scalar sgcr;    //!< critical gas saturation, Sgcr
     Scalar slco;    //!< connate liquid saturation, 1 - Sgu
-    Scalar slcr;    //!< critical liquid saturation, Sogcr + Swcr
+    Scalar slcr;    //!< critical liquid saturation, Sogcr + Swl
 };
 
 //! Clamp to [0, 1].  The current-fraction functions are templated on the
@@ -78,6 +78,32 @@ constexpr Value clampFraction(const Value& x) noexcept
         return Value(1.0);
     }
     return x;
+}
+
+//! End points of the mobile water fraction from the scaled end points of a
+//! cell.  The rising water level leaves the critical oil saturation behind,
+//! with the gas at its connate saturation, so that its mobile range is
+//! 1 - Swl - Sowcr - Sgl: Coats (1989, SPE 18427), Eq. 49 and 51, for water
+//! and oil.  The falling level spans the critical water and the connate
+//! hydrocarbon saturations.
+template <class Scalar, class EpsInfo>
+constexpr WaterFractionEndPoints<Scalar> waterFractionEndPoints(const EpsInfo& eps) noexcept
+{
+    return { eps.Swl, eps.Swcr,
+             clampFraction(Scalar{1} - eps.Swu), clampFraction(eps.Sowcr + eps.Sgl) };
+}
+
+//! End points of the mobile gas fraction from the scaled end points of a
+//! cell.  The rising gas level leaves the critical oil saturation behind,
+//! with the water at its connate saturation, so that its mobile range is
+//! 1 - Sgl - Sogcr - Swl: Coats (1989, SPE 18427), Eq. 31, for zero capillary
+//! pressure.  The falling level spans the critical gas and the connate liquid
+//! saturations.
+template <class Scalar, class EpsInfo>
+constexpr GasFractionEndPoints<Scalar> gasFractionEndPoints(const EpsInfo& eps) noexcept
+{
+    return { eps.Sgl, eps.Sgcr,
+             clampFraction(Scalar{1} - eps.Sgu), clampFraction(eps.Sogcr + eps.Swl) };
 }
 
 //! Fraction of the cell initially below the water contact.
