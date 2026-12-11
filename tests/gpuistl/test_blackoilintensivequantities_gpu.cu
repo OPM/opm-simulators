@@ -703,7 +703,7 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     const auto sim = makeProductionSimulator(deckPath);
 
     const auto& problem = sim->problem();
-    const auto& solution = problem.model().solution(/*timeIdx=*/0);
+    const auto solution = problem.model().solution(/*timeIdx=*/0);
     const std::size_t numCells = problem.model().numGridDof();
     BOOST_REQUIRE_EQUAL(solution.size(), numCells);
 
@@ -783,6 +783,35 @@ static void runProductionDispatcherTest(const std::string& deckPath)
                               FluidSystem::waterPhaseIdx)),
                           1e-6);
     }
+    dispatcher.update(problem, solution, 0);
+    // Sparse reads publish only the requested entries, including reordered
+    // batches, while leaving other host entries untouched.
+    BOOST_REQUIRE_GE(numCells, 3u);
+    for (auto& iq : intensiveQuantities) {
+        iq.fluidState().setDensity(FluidSystem::waterPhaseIdx, -1.0);
+    }
+    dispatcher.materializeHostIntensiveQuantity(0, 1u, intensiveQuantities[1]);
+    BOOST_CHECK_CLOSE(waterDensityBefore[1],
+        asDouble(intensiveQuantities[1].fluidState().density(FluidSystem::waterPhaseIdx)), 1e-6);
+    BOOST_CHECK_EQUAL(asDouble(intensiveQuantities[0].fluidState().density(FluidSystem::waterPhaseIdx)), -1.0);
+    const unsigned selected[] = {2u, 0u};
+    IntensiveQuantities* selectedDestinations[] = {&intensiveQuantities[2], &intensiveQuantities[0]};
+    dispatcher.materializeHostSourceIntensiveQuantities(0, selected, selectedDestinations, 2u);
+    for (const auto cell : selected) {
+        BOOST_CHECK_CLOSE(waterDensityBefore[cell],
+            asDouble(intensiveQuantities[cell].fluidState().density(FluidSystem::waterPhaseIdx)), 1e-6);
+    }
+    for (std::size_t cell = 3; cell < numCells; ++cell) {
+        BOOST_CHECK_EQUAL(asDouble(intensiveQuantities[cell].fluidState().density(
+            FluidSystem::waterPhaseIdx)), -1.0);
+    }
+    const auto transfers = dispatcher.bridge().sourceTransferCounters();
+    BOOST_CHECK_EQUAL(transfers.sourceIntensiveQuantityDownloads, 2u);
+    dispatcher.materializeHostSourceIntensiveQuantities(0, nullptr, nullptr, 0u);
+    BOOST_CHECK_EQUAL(dispatcher.bridge().sourceTransferCounters().sourceIntensiveQuantityDownloads, 2u);
+    BOOST_CHECK_THROW(dispatcher.materializeHostIntensiveQuantity(0, numCells, intensiveQuantities[0]), std::out_of_range);
+    BOOST_CHECK_THROW(dispatcher.materializeHostSourceIntensiveQuantities(0, nullptr, selectedDestinations, 2u), std::invalid_argument);
+
     // The rejected current slot must not supply IQs to host reads or history.
     dispatcher.bridge().invalidateIntensiveQuantities(0);
     BOOST_CHECK(!dispatcher.bridge().hasIntensiveQuantities(0));
