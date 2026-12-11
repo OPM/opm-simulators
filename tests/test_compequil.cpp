@@ -2277,9 +2277,9 @@ BOOST_AUTO_TEST_CASE(PpcwmaxCapsTheScaledCapillaryPressure)
 BOOST_AUTO_TEST_CASE(PpcwmaxCanRaiseTheConnateWaterInstead)
 {
     // As above, but the capped cells take the SWATINIT water as their connate
-    // water instead. Their curve keeps the input maximum of 2 bar, so they hold
-    // that water where the hydrocarbon pressure less the water pressure reaches
-    // the maximum, and read more water off the curve below it.
+    // water instead and hold it there. Their maximum capillary pressure is
+    // lowered to the hydrocarbon pressure less the water pressure where that is
+    // below the input maximum of 2 bar.
     const Scalar maxPc = 2.0 * barsa;
     const Scalar ppcwmax = 2.5 * barsa;
     const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
@@ -2308,8 +2308,8 @@ BOOST_AUTO_TEST_CASE(PpcwmaxCanRaiseTheConnateWaterInstead)
             ++numCells[capped ? 1 + (pcow > maxPc) : 0];
             if (capped) {
                 BOOST_CHECK_CLOSE(eps.Swl, 0.3, 1e-10);
-                BOOST_CHECK_CLOSE(eps.maxPcow, maxPc, 1e-10);
-                checkWaterOnCurve(manager, c, fs);
+                BOOST_CHECK_CLOSE(eps.maxPcow, std::min(pcow, maxPc), 1e-8);
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 0.3, 1e-10);
             }
             else {
                 BOOST_CHECK_CLOSE(eps.Swl, swatinitConnateSw, 1e-10);

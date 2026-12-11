@@ -244,7 +244,8 @@ private:
  * capillary pressure curve of such a cell is then scaled so that it holds that
  * water at the pressure difference between the hydrocarbon and the water.
  * Where the curve cannot be scaled to hold it, the cell takes the water at
- * which the resulting curve reaches that difference.
+ * which the resulting curve reaches that difference, unless PPCWMAX raises its
+ * connate water to the SWATINIT water instead.
  */
 template <class FluidSystem>
 class InitialStateComputer
@@ -1779,8 +1780,12 @@ void reportTwoPhaseCells(const std::vector<int>& checkRegions,
 /// The SWATINIT scaling of \p materialLawManager for InitialStateComputer.
 /// Where EclMaterialLawManager::applySwatinit() cannot scale the curve to hold
 /// the SWATINIT water (at or below the free water level, where the curve has no
-/// capillary pressure at that water, or where PPCWMAX caps the scaling), the
-/// water is read off the resulting curve, as in the black-oil equilibration.
+/// capillary pressure at that water, or where PPCWMAX caps the scaling without
+/// raising the connate water), the water is read off the resulting curve, as in
+/// the black-oil equilibration. Where PPCWMAX raises the connate water to the
+/// SWATINIT water instead, the cell keeps that water, and its maximum capillary
+/// pressure is lowered to the hydrocarbon pressure less the water pressure
+/// where that is below the input maximum.
 template <class FluidSystem, class MaterialLawManager>
 typename InitialStateComputer<FluidSystem>::SwatinitScaling
 swatinitScaling(MaterialLawManager& materialLawManager)
