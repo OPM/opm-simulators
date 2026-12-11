@@ -343,8 +343,7 @@ public:
                                                             const Scalar distZg,
                                                             const Scalar thpresInToEx,
                                                             const Scalar thpresExToIn,
-                                                            const ModuleParamsT& moduleParams,
-                                                            const EvalType& extraHead = EvalType(0.0))
+                                                            const ModuleParamsT& moduleParams)
     {
 
         // check shortcut: if the mobility of the phase is zero in the interior as
@@ -387,13 +386,20 @@ public:
             ConvectiveMixingModule::modifyAvgDensity(rhoAvg, intQuantsIn, intQuantsEx, phaseIdx, moduleParams.convectiveMixingModuleParam);
         }
 
+        // the gravity drainage between a matrix cell and its fracture twin of a
+        // dual-porosity run; zero on every other connection
+        const Evaluation gravityDrainage =
+            gravityDrainagePressure<FluidSystem, Evaluation>(intQuantsIn, intQuantsEx, phaseIdx,
+                                                             globalIndexIn, globalIndexEx,
+                                                             moduleParams.dualPorosityGravityDrainageParam);
+
         const Evaluation& pressureInterior = intQuantsIn.fluidState().pressure(phaseIdx);
         Evaluation pressureExterior = Toolbox::value(intQuantsEx.fluidState().pressure(phaseIdx));
         if (enableExtbo) // added stability; particulary useful for solvent migrating in pure water
                          // where the solvent fraction displays a 0/1 behaviour ...
-            pressureExterior += Toolbox::value(rhoAvg)*(distZg) + Toolbox::value(extraHead);
+            pressureExterior += Toolbox::value(rhoAvg)*(distZg) + Toolbox::value(gravityDrainage);
         else
-            pressureExterior += rhoAvg*(distZg) + extraHead;
+            pressureExterior += rhoAvg*(distZg) + gravityDrainage;
 
         pressureDifference = pressureExterior - pressureInterior;
 

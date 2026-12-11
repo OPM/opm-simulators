@@ -1186,11 +1186,13 @@ protected:
 
     //! Fill the per-cell data of the dual-porosity gravity drainage: the end
     //! points of the mobile fractions from the scaled saturation end points,
-    //! the initial saturations and fractions, and the matrix block height.
-    //! Nothing to do unless the run selects a gravity drainage model.
+    //! the initial saturations and fractions, the matrix block height, and the
+    //! twin of each cell.  Nothing to do unless the run selects a gravity
+    //! drainage model.
     void updateDualPorosityGravityDrainageParams_()
     {
-        const auto& eclState = this->simulator().vanguard().eclState();
+        const auto& vanguard = this->simulator().vanguard();
+        const auto& eclState = vanguard.eclState();
         if (eclState.runspec().porosityModel().gravityDrainage() == PorosityModel::GravityDrainage::None) {
             return;
         }
@@ -1203,19 +1205,21 @@ protected:
 
         using namespace DualPorosityFractions;
         auto& param = this->moduleParams_.dualPorosityGravityDrainageParam;
+        const auto& twins = this->transmissibilities_.dualPorosityTwins();
+        const auto& cartDims = vanguard.cartesianDimensions();
         const std::size_t numDof = this->model().numGridDof();
         param.gravity = this->gravity_[dim - 1];
         param.cell.resize(numDof);
         for (std::size_t dofIdx = 0; dofIdx < numDof; ++dofIdx) {
             const auto& eps = this->materialLawManager().oilWaterScaledEpsInfoDrainage(dofIdx);
             auto& cell = param.cell[dofIdx];
-            // The connate hydrocarbon and liquid saturations follow from the
-            // maximum water and gas saturations; the critical ones add the
-            // residual saturations of both displaced phases.
+            // The connate hydrocarbon and liquid saturations are 1 - Swu and
+            // 1 - Sgu; the critical ones add the critical saturations of both
+            // displaced phases, Sowcr + Sgcr and Sogcr + Swcr.
             cell.water = { eps.Swl, eps.Swcr,
-                           clampFraction(1.0 - eps.Swu), clampFraction(eps.Sowcr + eps.Sgcr) };
+                           clampFraction(Scalar{1} - eps.Swu), clampFraction(eps.Sowcr + eps.Sgcr) };
             cell.gas = { eps.Sgl, eps.Sgcr,
-                         clampFraction(1.0 - eps.Sgu), clampFraction(eps.Sogcr + eps.Swcr) };
+                         clampFraction(Scalar{1} - eps.Sgu), clampFraction(eps.Sogcr + eps.Swcr) };
 
             const auto& initialFs = this->initialFluidState(dofIdx);
             if (FluidSystem::phaseIsActive(waterPhaseIdx)) {
@@ -1226,7 +1230,9 @@ protected:
             }
             cell.xwi = initialWaterFraction(cell.swi, cell.water);
             cell.xgi = initialGasFraction(cell.sgi, cell.gas);
-            cell.dzMatrix = dzMatrix.empty() ? 0.0 : dzMatrix[dofIdx];
+            cell.dzMatrix = dzMatrix.empty() ? Scalar{0} : static_cast<Scalar>(dzMatrix[dofIdx]);
+            cell.twin = twins[dofIdx];
+            cell.isMatrix = !details::isFractureCell(cartDims, vanguard.cartesianIndex(dofIdx));
         }
     }
 

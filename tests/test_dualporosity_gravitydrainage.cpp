@@ -39,7 +39,13 @@
 #include <opm/simulators/flow/Transmissibility.hpp>
 
 #include <array>
+#include <cmath>
+#include <limits>
 #include <string>
+#include <type_traits>
+#include <vector>
+
+#include <boost/mpl/list.hpp>
 
 using namespace Opm;
 
@@ -51,95 +57,237 @@ init_unit_test_func()
 
 namespace {
 
+using ScalarTypes = boost::mpl::list<double, float>;
+
+// Relative tolerance, in percent, for checks that hold to rounding.
+template <class Scalar>
+constexpr double tolerance = std::is_same_v<Scalar, float> ? 1e-4 : 1e-10;
+
 // End points used by the fraction tests: the mobile water fraction moves
 // between swco = 0.2 and 1 - scrhy = 0.7 while the level rises, and between
 // swcr = 0.25 and 1 - scohy = 0.85 while it falls.
-constexpr DualPorosityFractions::WaterFractionEndPoints waterEndPoints{0.2, 0.25, 0.15, 0.3};
+template <class Scalar>
+constexpr DualPorosityFractions::WaterFractionEndPoints<Scalar>
+waterEndPoints{Scalar(0.2), Scalar(0.25), Scalar(0.15), Scalar(0.3)};
 
 } // anonymous namespace
 
-BOOST_AUTO_TEST_CASE(InitialWaterFractionLocatesTheContact)
+BOOST_AUTO_TEST_CASE_TEMPLATE(InitialWaterFractionLocatesTheContact, Scalar, ScalarTypes)
 {
     using DualPorosityFractions::initialWaterFraction;
+    const auto& ep = waterEndPoints<Scalar>;
 
     // (swi - swco) / (1 - scohy - swco), clamped to [0, 1].
-    BOOST_CHECK_CLOSE(initialWaterFraction(0.525, waterEndPoints), 0.5, 1e-12);
-    BOOST_CHECK_EQUAL(initialWaterFraction(0.2, waterEndPoints), 0.0);
-    BOOST_CHECK_EQUAL(initialWaterFraction(0.1, waterEndPoints), 0.0);
-    BOOST_CHECK_EQUAL(initialWaterFraction(0.9, waterEndPoints), 1.0);
+    BOOST_CHECK_CLOSE(initialWaterFraction(Scalar(0.525), ep), Scalar(0.5), tolerance<Scalar>);
+    BOOST_CHECK_EQUAL(initialWaterFraction(Scalar(0.2), ep), Scalar(0));
+    BOOST_CHECK_EQUAL(initialWaterFraction(Scalar(0.1), ep), Scalar(0));
+    BOOST_CHECK_EQUAL(initialWaterFraction(Scalar(0.9), ep), Scalar(1));
 }
 
-BOOST_AUTO_TEST_CASE(WaterFractionIsContinuousAtTheInitialSaturation)
+BOOST_AUTO_TEST_CASE_TEMPLATE(WaterFractionIsContinuousAtTheInitialSaturation, Scalar, ScalarTypes)
 {
     using DualPorosityFractions::waterFraction;
-    using Eval = DenseAd::Evaluation<double, 1>;
+    using Eval = DenseAd::Evaluation<Scalar, 1>;
+    const auto& ep = waterEndPoints<Scalar>;
 
-    const double swi = 0.525;
-    const double xwi = 0.5;
+    const Scalar swi = 0.525;
+    const Scalar xwi = 0.5;
 
     // Both branches give the initial fraction at the initial saturation.
-    BOOST_CHECK_CLOSE(waterFraction(swi, swi, xwi, waterEndPoints), xwi, 1e-12);
-    BOOST_CHECK_CLOSE(waterFraction(swi - 1e-12, swi, xwi, waterEndPoints), xwi, 1e-9);
+    const Scalar below = swi - 4 * std::numeric_limits<Scalar>::epsilon();
+    BOOST_CHECK_CLOSE(waterFraction(swi, swi, xwi, ep), xwi, tolerance<Scalar>);
+    BOOST_CHECK_CLOSE(waterFraction(below, swi, xwi, ep), xwi, 1e3 * tolerance<Scalar>);
 
     // Rising level: (sw - xwi (scrhy - scohy) - swco) / (1 - scrhy - swco),
     // slope 1 / 0.5 = 2.
-    const Eval rising = waterFraction(Eval::createVariable(0.6, 0), swi, xwi, waterEndPoints);
-    BOOST_CHECK_CLOSE(rising.value(), (0.6 - 0.5 * 0.15 - 0.2) / 0.5, 1e-12);
-    BOOST_CHECK_CLOSE(rising.derivative(0), 2.0, 1e-12);
+    const Eval rising = waterFraction(Eval::createVariable(Scalar(0.6), 0), swi, xwi, ep);
+    BOOST_CHECK_CLOSE(rising.value(), Scalar((0.6 - 0.5 * 0.15 - 0.2) / 0.5), tolerance<Scalar>);
+    BOOST_CHECK_CLOSE(rising.derivative(0), Scalar(2), tolerance<Scalar>);
 
     // Falling level: (sw - xwi (swcr - swco) - swco) / (1 - scohy - swcr),
     // slope 1 / 0.6.
-    const Eval falling = waterFraction(Eval::createVariable(0.4, 0), swi, xwi, waterEndPoints);
-    BOOST_CHECK_CLOSE(falling.value(), (0.4 - 0.5 * 0.05 - 0.2) / 0.6, 1e-12);
-    BOOST_CHECK_CLOSE(falling.derivative(0), 1.0 / 0.6, 1e-12);
+    const Eval falling = waterFraction(Eval::createVariable(Scalar(0.4), 0), swi, xwi, ep);
+    BOOST_CHECK_CLOSE(falling.value(), Scalar((0.4 - 0.5 * 0.05 - 0.2) / 0.6), tolerance<Scalar>);
+    BOOST_CHECK_CLOSE(falling.derivative(0), Scalar(1.0 / 0.6), tolerance<Scalar>);
 
     // Clamped to [0, 1], with no slope where clamped.
-    const Eval full = waterFraction(Eval::createVariable(1.0, 0), swi, xwi, waterEndPoints);
-    BOOST_CHECK_EQUAL(full.value(), 1.0);
-    BOOST_CHECK_EQUAL(full.derivative(0), 0.0);
-    BOOST_CHECK_EQUAL(waterFraction(0.0, swi, xwi, waterEndPoints), 0.0);
+    const Eval full = waterFraction(Eval::createVariable(Scalar(1), 0), swi, xwi, ep);
+    BOOST_CHECK_EQUAL(full.value(), Scalar(1));
+    BOOST_CHECK_EQUAL(full.derivative(0), Scalar(0));
+    BOOST_CHECK_EQUAL(waterFraction(Scalar(0), swi, xwi, ep), Scalar(0));
 }
 
-BOOST_AUTO_TEST_CASE(GasFractionMirrorsTheWaterFraction)
+BOOST_AUTO_TEST_CASE_TEMPLATE(DegenerateEndPointsKeepTheInitialFraction, Scalar, ScalarTypes)
 {
     using namespace DualPorosityFractions;
+
+    // No room between the end points: 1 - scohy - swco = 0 and
+    // 1 - scrhy - swco = 0, 1 - scohy - swcr = 0.
+    const WaterFractionEndPoints<Scalar> water{Scalar(0.4), Scalar(0.4), Scalar(0.6), Scalar(0.6)};
+    BOOST_CHECK_EQUAL(initialWaterFraction(Scalar(0.5), water), Scalar(0));
+    BOOST_CHECK_EQUAL(waterFraction(Scalar(0.7), Scalar(0.5), Scalar(0.25), water), Scalar(0.25));
+    BOOST_CHECK_EQUAL(waterFraction(Scalar(0.3), Scalar(0.5), Scalar(0.25), water), Scalar(0.25));
+
+    const GasFractionEndPoints<Scalar> gas{Scalar(0.4), Scalar(0.4), Scalar(0.6), Scalar(0.6)};
+    BOOST_CHECK_EQUAL(initialGasFraction(Scalar(0.5), gas), Scalar(0));
+    BOOST_CHECK_EQUAL(gasFraction(Scalar(0.7), Scalar(0.5), Scalar(0.25), gas), Scalar(0.25));
+    BOOST_CHECK_EQUAL(gasFraction(Scalar(0.3), Scalar(0.5), Scalar(0.25), gas), Scalar(0.25));
+}
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(GasFractionMirrorsTheWaterFraction, Scalar, ScalarTypes)
+{
+    using namespace DualPorosityFractions;
+    const auto& ep = waterEndPoints<Scalar>;
 
     // The same numbers in the gas roles give the same fractions.
-    const GasFractionEndPoints gasEndPoints{0.2, 0.25, 0.15, 0.3};
-    BOOST_CHECK_CLOSE(initialGasFraction(0.525, gasEndPoints), 0.5, 1e-12);
-    BOOST_CHECK_CLOSE(gasFraction(0.6, 0.525, 0.5, gasEndPoints),
-                      waterFraction(0.6, 0.525, 0.5, waterEndPoints), 1e-12);
-    BOOST_CHECK_CLOSE(gasFraction(0.4, 0.525, 0.5, gasEndPoints),
-                      waterFraction(0.4, 0.525, 0.5, waterEndPoints), 1e-12);
+    const GasFractionEndPoints<Scalar> gasEndPoints{Scalar(0.2), Scalar(0.25), Scalar(0.15), Scalar(0.3)};
+    BOOST_CHECK_CLOSE(initialGasFraction(Scalar(0.525), gasEndPoints), Scalar(0.5), tolerance<Scalar>);
+    BOOST_CHECK_CLOSE(gasFraction(Scalar(0.6), Scalar(0.525), Scalar(0.5), gasEndPoints),
+                      waterFraction(Scalar(0.6), Scalar(0.525), Scalar(0.5), ep), tolerance<Scalar>);
+    BOOST_CHECK_CLOSE(gasFraction(Scalar(0.4), Scalar(0.525), Scalar(0.5), gasEndPoints),
+                      waterFraction(Scalar(0.4), Scalar(0.525), Scalar(0.5), ep), tolerance<Scalar>);
 }
 
-BOOST_AUTO_TEST_CASE(GravityHeadsAndTheirPhaseShares)
+BOOST_AUTO_TEST_CASE_TEMPLATE(GravityHeadsAndTheirPhaseShares, Scalar, ScalarTypes)
 {
     using namespace DualPorosityFractions;
+    const Scalar g = 9.81;
+    const Scalar dz = 10;
 
     // g dz (rho_o - rho_g) (xg_a - xg_b) = 9.81 * 10 * 600 * 0.4
-    const double gasOil = gasOilGravityHead(9.81, 10.0, 800.0, 200.0, 0.6, 0.2);
-    BOOST_CHECK_CLOSE(gasOil, 23544.0, 1e-10);
+    const Scalar gasOil = gasOilGravityHead(g, dz, Scalar(800), Scalar(200), Scalar(0.6), Scalar(0.2));
+    BOOST_CHECK_CLOSE(gasOil, Scalar(23544), tolerance<Scalar>);
 
     // g dz (rho_w - rho_o) (xw_a - xw_b) = 9.81 * 10 * 200 * 0.2
-    const double waterOil = waterOilGravityHead(9.81, 10.0, 1000.0, 800.0, 0.3, 0.1);
-    BOOST_CHECK_CLOSE(waterOil, 3924.0, 1e-10);
+    const Scalar waterOil = waterOilGravityHead(g, dz, Scalar(1000), Scalar(800), Scalar(0.3), Scalar(0.1));
+    BOOST_CHECK_CLOSE(waterOil, Scalar(3924), tolerance<Scalar>);
 
     // A head changes sign with the order of the two cells, and vanishes for a
     // zero block height.
-    BOOST_CHECK_CLOSE(gasOilGravityHead(9.81, 10.0, 800.0, 200.0, 0.2, 0.6), -gasOil, 1e-10);
-    BOOST_CHECK_EQUAL(waterOilGravityHead(9.81, 0.0, 1000.0, 800.0, 0.3, 0.1), 0.0);
+    BOOST_CHECK_CLOSE(gasOilGravityHead(g, dz, Scalar(800), Scalar(200), Scalar(0.2), Scalar(0.6)),
+                      -gasOil, tolerance<Scalar>);
+    BOOST_CHECK_EQUAL(waterOilGravityHead(g, Scalar(0), Scalar(1000), Scalar(800), Scalar(0.3), Scalar(0.1)),
+                      Scalar(0));
 
     // Each pair head is shared half and half; oil takes part in both pairs.
     const auto shares = phaseGravityHeads(gasOil, waterOil);
-    BOOST_CHECK_CLOSE(shares.gas, 11772.0, 1e-10);
-    BOOST_CHECK_CLOSE(shares.water, 1962.0, 1e-10);
-    BOOST_CHECK_CLOSE(shares.oil, -13734.0, 1e-10);
+    BOOST_CHECK_CLOSE(shares.gas, Scalar(11772), tolerance<Scalar>);
+    BOOST_CHECK_CLOSE(shares.water, Scalar(1962), tolerance<Scalar>);
+    BOOST_CHECK_CLOSE(shares.oil, Scalar(-13734), tolerance<Scalar>);
 }
 
 namespace {
 
-Deck gravityDrainageDeck(const std::string& runspecKeywords)
+// A three-phase fluid system and cells with fixed saturations and densities,
+// enough for gravityDrainagePressure().
+struct TestFluidSystem
+{
+    static constexpr unsigned oilPhaseIdx = 0;
+    static constexpr unsigned gasPhaseIdx = 1;
+    static constexpr unsigned waterPhaseIdx = 2;
+    static inline bool oilIsActive = true;
+
+    static bool phaseIsActive(const unsigned phaseIdx)
+    { return phaseIdx != oilPhaseIdx || oilIsActive; }
+};
+
+struct TestFluidState
+{
+    std::array<double, 3> saturations{};
+    std::array<double, 3> densities{};
+
+    double saturation(const unsigned phaseIdx) const { return saturations[phaseIdx]; }
+    double density(const unsigned phaseIdx) const { return densities[phaseIdx]; }
+};
+
+struct TestCell
+{
+    TestFluidState fs;
+    const TestFluidState& fluidState() const { return fs; }
+};
+
+double pressureOf(const TestCell& in, const TestCell& ex, const unsigned phaseIdx,
+                  const unsigned idxIn, const unsigned idxEx,
+                  const DualPorosityGravityDrainageParam<double>& param)
+{
+    return gravityDrainagePressure<TestFluidSystem, double>(in, ex, phaseIdx, idxIn, idxEx, param);
+}
+
+// Cell 0 is a matrix cell with block height 10 m, cell 1 its fracture twin,
+// cell 2 a matrix cell without a twin.  Zero end points: the mobile fractions
+// are the saturations.  Densities: oil 800, gas 200, water 1000 in both cells.
+DualPorosityGravityDrainageParam<double> twinParam()
+{
+    DualPorosityGravityDrainageParam<double> param;
+    param.gravity = 10.0;
+    param.cell.resize(3);
+    param.cell[0].dzMatrix = 10.0;
+    param.cell[0].isMatrix = true;
+    param.cell[0].twin = 1;
+    param.cell[1].twin = 0;
+    param.cell[2].isMatrix = true;
+    param.cell[2].dzMatrix = 10.0;
+    return param;
+}
+
+TestCell cell(const double so, const double sg, const double sw)
+{
+    return TestCell{TestFluidState{{so, sg, sw}, {800.0, 200.0, 1000.0}}};
+}
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(GravityDrainagePressureOfEachPhase)
+{
+    const auto param = twinParam();
+    const TestCell matrix = cell(0.5, 0.1, 0.4);    // xw 0.4, xg 0.1
+    const TestCell fracture = cell(0.2, 0.6, 0.2);  // xw 0.2, xg 0.6
+
+    // Matrix interior, fracture exterior: water-oil head g h (rho_w - rho_o)
+    // (xw_ex - xw_in) = 10 * 10 * 200 * (0.2 - 0.4) = -4000, gas-oil head
+    // g h (rho_o - rho_g) (xg_ex - xg_in) = 10 * 10 * 600 * (0.6 - 0.1) = 30000.
+    constexpr auto oil = TestFluidSystem::oilPhaseIdx;
+    constexpr auto gas = TestFluidSystem::gasPhaseIdx;
+    constexpr auto water = TestFluidSystem::waterPhaseIdx;
+    BOOST_CHECK_CLOSE(pressureOf(matrix, fracture, water, 0, 1, param), -2000.0, 1e-10);
+    BOOST_CHECK_CLOSE(pressureOf(matrix, fracture, gas, 0, 1, param), 15000.0, 1e-10);
+    BOOST_CHECK_CLOSE(pressureOf(matrix, fracture, oil, 0, 1, param), -13000.0, 1e-10);
+
+    // Seen from the fracture the heads change sign, with the block height of
+    // the matrix cell, now the exterior one.
+    BOOST_CHECK_CLOSE(pressureOf(fracture, matrix, water, 1, 0, param), 2000.0, 1e-10);
+    BOOST_CHECK_CLOSE(pressureOf(fracture, matrix, gas, 1, 0, param), -15000.0, 1e-10);
+    BOOST_CHECK_CLOSE(pressureOf(fracture, matrix, oil, 1, 0, param), 13000.0, 1e-10);
+}
+
+BOOST_AUTO_TEST_CASE(NoGravityDrainagePressureOffTwinConnections)
+{
+    const TestCell matrix = cell(0.5, 0.1, 0.4);
+    const TestCell fracture = cell(0.2, 0.6, 0.2);
+    constexpr auto oil = TestFluidSystem::oilPhaseIdx;
+
+    // A run without gravity drainage has no per-cell data.
+    BOOST_CHECK_EQUAL(pressureOf(matrix, fracture, oil, 0, 1, DualPorosityGravityDrainageParam<double>{}), 0.0);
+
+    // Two cells that are not twins.
+    const auto param = twinParam();
+    BOOST_CHECK_EQUAL(pressureOf(matrix, fracture, oil, 2, 1, param), 0.0);
+    BOOST_CHECK_EQUAL(pressureOf(fracture, matrix, oil, 1, 2, param), 0.0);
+
+    // Without oil there are no pair heads.
+    TestFluidSystem::oilIsActive = false;
+    BOOST_CHECK_EQUAL(pressureOf(matrix, fracture, TestFluidSystem::waterPhaseIdx, 0, 1, param), 0.0);
+    TestFluidSystem::oilIsActive = true;
+
+    // Problems without gravity drainage data.
+    BOOST_CHECK_EQUAL((gravityDrainagePressure<TestFluidSystem, double>(matrix, fracture, oil, 0, 1,
+                                                                        NoDualPorosityGravityDrainageParam{})),
+                      0.0);
+}
+
+namespace {
+
+Deck gravityDrainageDeck(const std::string& runspecKeywords, const std::string& gridKeywords = "")
 {
     // 2x1x4: matrix cells cart 0-3 (k = 1, 2), fracture cells cart 4-7 (k = 3, 4),
     // co-located twins.
@@ -169,7 +317,7 @@ SIGMA
  0.12 /
 DZMTRX
  5.0 /
-END)");
+)" + gridKeywords + "END");
 }
 
 template <class Check>
@@ -191,41 +339,27 @@ void withTransmissibility(const Deck& deck, Check&& check)
     Trans trans(eclState, gridView, cartMapper, grid, centroids, false, false, false);
     trans.update(true);
 
-    // All cells are active, so element indices coincide with Cartesian ones.
     check(trans);
 }
 
 } // anonymous namespace
 
-BOOST_AUTO_TEST_CASE(TwinPairsAreRegisteredForGravityDrainage)
+BOOST_AUTO_TEST_CASE(TwinsAreRegisteredForGravityDrainage)
 {
+    // All cells are active, so element indices coincide with Cartesian ones.
     withTransmissibility(gravityDrainageDeck("DUALPORO\nGRAVDR\n"), [](const auto& trans)
     {
-        for (unsigned matrix = 0; matrix < 4; ++matrix) {
-            const unsigned fracture = matrix + 4;
-            const auto fromMatrix = trans.dualPorosityGravityDrainagePair(matrix, fracture);
-            BOOST_CHECK(fromMatrix.isTwinPair);
-            BOOST_CHECK(fromMatrix.firstIsMatrix);
-
-            const auto fromFracture = trans.dualPorosityGravityDrainagePair(fracture, matrix);
-            BOOST_CHECK(fromFracture.isTwinPair);
-            BOOST_CHECK(!fromFracture.firstIsMatrix);
-        }
-
-        // Neighbours within a continuum are not twin pairs.
-        BOOST_CHECK(!trans.dualPorosityGravityDrainagePair(0, 1).isTwinPair);
-        BOOST_CHECK(!trans.dualPorosityGravityDrainagePair(4, 5).isTwinPair);
-        BOOST_CHECK(!trans.dualPorosityGravityDrainagePair(0, 2).isTwinPair);
+        const std::vector<int> expected{4, 5, 6, 7, 0, 1, 2, 3};
+        const auto& twins = trans.dualPorosityTwins();
+        BOOST_CHECK_EQUAL_COLLECTIONS(twins.begin(), twins.end(), expected.begin(), expected.end());
     });
 }
 
-BOOST_AUTO_TEST_CASE(NoTwinPairsWithoutGravityDrainage)
+BOOST_AUTO_TEST_CASE(NoTwinsWithoutGravityDrainage)
 {
     withTransmissibility(gravityDrainageDeck("DUALPORO\n"), [](const auto& trans)
     {
-        for (unsigned matrix = 0; matrix < 4; ++matrix) {
-            BOOST_CHECK(!trans.dualPorosityGravityDrainagePair(matrix, matrix + 4).isTwinPair);
-        }
+        BOOST_CHECK(trans.dualPorosityTwins().empty());
     });
 }
 

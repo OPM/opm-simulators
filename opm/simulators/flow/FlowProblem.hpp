@@ -598,15 +598,6 @@ public:
     }
 
     /*!
-     * \brief Whether two elements are a matrix cell and its fracture twin, for
-     *        the dual-porosity gravity drainage.
-     */
-    auto dualPorosityGravityDrainagePair(unsigned elemIdx1, unsigned elemIdx2) const
-    {
-        return transmissibilities_.dualPorosityGravityDrainagePair(elemIdx1, elemIdx2);
-    }
-
-    /*!
      * \brief Threshold pressure [Pa] for the intersection between two elements.
      */
     Scalar thresholdPressure(unsigned elem1Idx, unsigned elem2Idx) const

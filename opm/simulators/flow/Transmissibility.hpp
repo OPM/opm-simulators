@@ -81,18 +81,14 @@ public:
     Scalar transmissibility(unsigned elemIdx1, unsigned elemIdx2) const;
 
     /*!
-     * \brief Whether two elements are a matrix cell and its fracture twin, for
-     *        the dual-porosity gravity drainage, and which one is the matrix.
+     * \brief The twin of each element in the other continuum of a dual-porosity
+     *        run, for the gravity drainage: its element index, or -1 if the
+     *        element has no matrix-fracture coupling on this process.
      *
-     * Registered only when the run selects a gravity drainage model.
+     * Empty unless the run selects a gravity drainage model.
      */
-    struct GravityDrainagePairInfo
-    {
-        bool isTwinPair = false;
-        bool firstIsMatrix = false;
-    };
-
-    GravityDrainagePairInfo dualPorosityGravityDrainagePair(unsigned elemIdx1, unsigned elemIdx2) const;
+    const std::vector<int>& dualPorosityTwins() const
+    { return dualPorosityTwins_; }
 
     /*!
      * \brief Return the transmissibility for a given boundary segment.
@@ -337,9 +333,9 @@ protected:
     std::vector<Scalar> porosity_;
     std::vector<Scalar> dispersion_;
     std::unordered_map<std::uint64_t, Scalar> trans_;
-    //! The matrix element of each twin pair, keyed by the pair, for the
-    //! dual-porosity gravity drainage.
-    std::unordered_map<std::uint64_t, unsigned> gravityDrainageTwinMatrix_;
+    //! The twin element of each element, -1 if none, for the dual-porosity
+    //! gravity drainage.
+    std::vector<int> dualPorosityTwins_;
     const EclipseState& eclState_;
     const GridView& gridView_;
     const CartesianIndexMapper& cartMapper_;

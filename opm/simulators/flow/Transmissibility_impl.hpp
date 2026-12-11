@@ -246,18 +246,6 @@ transmissibility(unsigned elemIdx1, unsigned elemIdx2) const
 }
 
 template<class Grid, class GridView, class ElementMapper, class CartesianIndexMapper, class Scalar>
-typename Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>::GravityDrainagePairInfo
-Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>::
-dualPorosityGravityDrainagePair(unsigned elemIdx1, unsigned elemIdx2) const
-{
-    const auto it = gravityDrainageTwinMatrix_.find(details::isId(elemIdx1, elemIdx2));
-    if (it == gravityDrainageTwinMatrix_.end()) {
-        return {};
-    }
-    return { true, it->second == elemIdx1 };
-}
-
-template<class Grid, class GridView, class ElementMapper, class CartesianIndexMapper, class Scalar>
 Scalar Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>::
 transmissibilityBoundary(unsigned elemIdx, unsigned boundaryFaceIdx) const
 {
@@ -759,21 +747,11 @@ update(bool global, const TransUpdateQuantities update_quantities,
         globalToLocal[cartElemIdx] = elemIdx;
     }
 
-    // The twin pairs for the dual-porosity gravity drainage.  A matrix cell and
-    // its fracture twin are on the same process.
-    gravityDrainageTwinMatrix_.clear();
+    // The twin of each element for the dual-porosity gravity drainage, -1 if
+    // none: the matrix-fracture couplings among the NNCs below register them.
+    dualPorosityTwins_.clear();
     if (porosityModel.gravityDrainage() != PorosityModel::GravityDrainage::None) {
-        for (const auto& [cartIdx, elemIdx] : globalToLocal) {
-            if (!details::isFractureCell(cartDims, cartIdx)) {
-                continue;
-            }
-            const auto matrix = globalToLocal.find(cartIdx - EclipseGrid::matrixCellCount(cartDims));
-            if (matrix != globalToLocal.end()) {
-                gravityDrainageTwinMatrix_.emplace(details::isId(static_cast<std::uint32_t>(matrix->second),
-                                                                 static_cast<std::uint32_t>(elemIdx)),
-                                                   static_cast<unsigned>(matrix->second));
-            }
-        }
+        dualPorosityTwins_.assign(elemMapper.size(), -1);
     }
 
     if (!disableNNC) {
@@ -1483,6 +1461,12 @@ applyNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianToCompr
                  << low << " -> " << high << ") with globalcell is (" << c1 << "->" << c2 <<")";
             OpmLog::warning(sstr.str());
             continue;
+        }
+
+        // The twins of the dual-porosity gravity drainage.
+        if (!dualPorosityTwins_.empty() && details::isTwinPair(cartDims, c1, c2)) {
+            dualPorosityTwins_[low] = high;
+            dualPorosityTwins_[high] = low;
         }
 
         if (auto candidate = trans_.find(details::isId(low, high)); candidate != trans_.end()) {

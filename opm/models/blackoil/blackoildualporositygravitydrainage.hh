@@ -34,28 +34,36 @@
 #ifndef OPM_BLACKOIL_DUAL_POROSITY_GRAVITY_DRAINAGE_HH
 #define OPM_BLACKOIL_DUAL_POROSITY_GRAVITY_DRAINAGE_HH
 
+#include <opm/common/utility/gpuDecorators.hpp>
+
+#include <opm/material/common/MathToolbox.hpp>
+
 #include <vector>
 
 namespace Opm {
 
 namespace DualPorosityFractions {
 
-//! Saturation end points that bound the mobile water fraction.
+//! Saturation end points that bound the mobile water fraction, from the
+//! scaled end points of the cell.
+template <class Scalar>
 struct WaterFractionEndPoints
 {
-    double swco;    //!< connate water saturation
-    double swcr;    //!< critical water saturation
-    double scohy;   //!< connate hydrocarbon saturation
-    double scrhy;   //!< critical hydrocarbon saturation
+    Scalar swco;    //!< connate water saturation, Swl
+    Scalar swcr;    //!< critical water saturation, Swcr
+    Scalar scohy;   //!< connate hydrocarbon saturation, 1 - Swu
+    Scalar scrhy;   //!< critical hydrocarbon saturation, Sowcr + Sgcr
 };
 
-//! Saturation end points that bound the mobile gas fraction.
+//! Saturation end points that bound the mobile gas fraction, from the
+//! scaled end points of the cell.
+template <class Scalar>
 struct GasFractionEndPoints
 {
-    double sgco;    //!< connate gas saturation
-    double sgcr;    //!< critical gas saturation
-    double slco;    //!< connate liquid saturation
-    double slcr;    //!< critical liquid saturation
+    Scalar sgco;    //!< connate gas saturation, Sgl
+    Scalar sgcr;    //!< critical gas saturation, Sgcr
+    Scalar slco;    //!< connate liquid saturation, 1 - Sgu
+    Scalar slcr;    //!< critical liquid saturation, Sogcr + Swcr
 };
 
 //! Clamp to [0, 1].  The current-fraction functions are templated on the
@@ -73,12 +81,13 @@ constexpr Value clampFraction(const Value& x) noexcept
 }
 
 //! Fraction of the cell initially below the water contact.
-constexpr double initialWaterFraction(const double swi,
-                                      const WaterFractionEndPoints& ep) noexcept
+template <class Scalar>
+constexpr Scalar initialWaterFraction(const Scalar swi,
+                                      const WaterFractionEndPoints<Scalar>& ep) noexcept
 {
-    const double denom = 1.0 - ep.scohy - ep.swco;
+    const Scalar denom = Scalar{1} - ep.scohy - ep.swco;
     if (denom <= 0.0) {
-        return 0.0;
+        return Scalar{0};
     }
     return clampFraction((swi - ep.swco) / denom);
 }
@@ -86,61 +95,64 @@ constexpr double initialWaterFraction(const double swi,
 //! Current fraction of the cell filled with mobile water.  The water level
 //! rises from the initial contact between the connate water and the critical
 //! hydrocarbon saturations, and falls between the critical water and the
-//! connate hydrocarbon saturations.
-template <class Value>
+//! connate hydrocarbon saturations.  Both branches give the initial fraction
+//! at the initial saturation, but with different denominators, so the slope
+//! of the fraction jumps there: the kink is deliberate.
+template <class Value, class Scalar>
 constexpr Value waterFraction(const Value& sw,
-                              const double swi,
-                              const double xwi,
-                              const WaterFractionEndPoints& ep) noexcept
+                              const Scalar swi,
+                              const Scalar xwi,
+                              const WaterFractionEndPoints<Scalar>& ep) noexcept
 {
-    const double denom = (sw >= swi)
-        ? 1.0 - ep.scrhy - ep.swco
-        : 1.0 - ep.scohy - ep.swcr;
+    const Scalar denom = (sw >= swi)
+        ? Scalar{1} - ep.scrhy - ep.swco
+        : Scalar{1} - ep.scohy - ep.swcr;
     if (denom <= 0.0) {
         return Value(xwi);
     }
-    const double offset = (sw >= swi)
+    const Scalar offset = (sw >= swi)
         ? xwi * (ep.scrhy - ep.scohy)
         : xwi * (ep.swcr - ep.swco);
     return clampFraction(Value((sw - offset - ep.swco) / denom));
 }
 
 //! Fraction of the cell initially above the gas contact.
-constexpr double initialGasFraction(const double sgi,
-                                    const GasFractionEndPoints& ep) noexcept
+template <class Scalar>
+constexpr Scalar initialGasFraction(const Scalar sgi,
+                                    const GasFractionEndPoints<Scalar>& ep) noexcept
 {
-    const double denom = 1.0 - ep.slco - ep.sgco;
+    const Scalar denom = Scalar{1} - ep.slco - ep.sgco;
     if (denom <= 0.0) {
-        return 0.0;
+        return Scalar{0};
     }
     return clampFraction((sgi - ep.sgco) / denom);
 }
 
 //! Current fraction of the cell filled with mobile gas, as waterFraction()
-//! for the gas level.
-template <class Value>
+//! for the gas level, with the same deliberate kink at the initial saturation.
+template <class Value, class Scalar>
 constexpr Value gasFraction(const Value& sg,
-                            const double sgi,
-                            const double xgi,
-                            const GasFractionEndPoints& ep) noexcept
+                            const Scalar sgi,
+                            const Scalar xgi,
+                            const GasFractionEndPoints<Scalar>& ep) noexcept
 {
-    const double denom = (sg >= sgi)
-        ? 1.0 - ep.slcr - ep.sgco
-        : 1.0 - ep.slco - ep.sgcr;
+    const Scalar denom = (sg >= sgi)
+        ? Scalar{1} - ep.slcr - ep.sgco
+        : Scalar{1} - ep.slco - ep.sgcr;
     if (denom <= 0.0) {
         return Value(xgi);
     }
-    const double offset = (sg >= sgi)
+    const Scalar offset = (sg >= sgi)
         ? xgi * (ep.slcr - ep.slco)
         : xgi * (ep.sgcr - ep.sgco);
     return clampFraction(Value((sg - offset - ep.sgco) / denom));
 }
 
-//! Gas-oil gravity head between two cells: positive when cell a holds the
-//! larger mobile gas fraction.
-template <class Value>
-constexpr Value gasOilGravityHead(const double gravity,
-                                  const double dzMatrix,
+//! Gas-oil gravity head [Pa] between two cells: positive when cell a holds
+//! the larger mobile gas fraction.
+template <class Value, class Scalar>
+constexpr Value gasOilGravityHead(const Scalar gravity,
+                                  const Scalar dzMatrix,
                                   const Value& rhoOil,
                                   const Value& rhoGas,
                                   const Value& xgA,
@@ -149,11 +161,11 @@ constexpr Value gasOilGravityHead(const double gravity,
     return gravity * dzMatrix * (rhoOil - rhoGas) * (xgA - xgB);
 }
 
-//! Water-oil gravity head between two cells: positive when cell a holds the
-//! larger mobile water fraction.
-template <class Value>
-constexpr Value waterOilGravityHead(const double gravity,
-                                    const double dzMatrix,
+//! Water-oil gravity head [Pa] between two cells: positive when cell a holds
+//! the larger mobile water fraction.
+template <class Value, class Scalar>
+constexpr Value waterOilGravityHead(const Scalar gravity,
+                                    const Scalar dzMatrix,
                                     const Value& rhoWater,
                                     const Value& rhoOil,
                                     const Value& xwA,
@@ -177,34 +189,35 @@ template <class Value>
 constexpr PhaseGravityHeads<Value> phaseGravityHeads(const Value& gasOilHead,
                                                      const Value& waterOilHead) noexcept
 {
-    return { -0.5 * (gasOilHead + waterOilHead),
-             0.5 * gasOilHead,
-             0.5 * waterOilHead };
+    return { -(gasOilHead + waterOilHead) / 2,
+             gasOilHead / 2,
+             waterOilHead / 2 };
 }
 
 } // namespace DualPorosityFractions
 
 /*!
  * \brief Per-cell data of the dual-porosity gravity drainage: the end points
- *        of the mobile fractions, the initial saturations and fractions, and
- *        the matrix block height.
+ *        of the mobile fractions, the initial saturations and fractions, the
+ *        matrix block height and the twin of the cell.
  *
  * Filled on the host when the run selects a gravity drainage model, over the
- * cells of the process (a matrix cell and its fracture twin are on the same
- * process); empty otherwise.
+ * elements of the process; empty otherwise.
  */
 template<class Scalar>
 struct DualPorosityGravityDrainageParam
 {
     struct CellData
     {
-        DualPorosityFractions::WaterFractionEndPoints water{};
-        DualPorosityFractions::GasFractionEndPoints gas{};
+        DualPorosityFractions::WaterFractionEndPoints<Scalar> water{};
+        DualPorosityFractions::GasFractionEndPoints<Scalar> gas{};
         Scalar swi = 0.0;       //!< initial water saturation
         Scalar sgi = 0.0;       //!< initial gas saturation
         Scalar xwi = 0.0;       //!< initial mobile water fraction
         Scalar xgi = 0.0;       //!< initial mobile gas fraction
-        Scalar dzMatrix = 0.0;  //!< matrix block height (DZMTRXV)
+        Scalar dzMatrix = 0.0;  //!< matrix block height (DZMTRXV) of a matrix cell
+        int twin = -1;          //!< element index of the twin in the other continuum, -1 if none
+        bool isMatrix = false;  //!< whether the cell is in the matrix continuum
     };
 
     Scalar gravity = 0.0;
@@ -215,6 +228,100 @@ struct DualPorosityGravityDrainageParam
 //! (and of the device copies of the problems) carry no data for it.
 struct NoDualPorosityGravityDrainageParam
 {};
+
+/*!
+ * \brief Pressure [Pa] that the dual-porosity gravity drainage adds to the
+ *        exterior pressure of a phase, on a connection between a matrix cell
+ *        and its fracture twin.
+ *
+ * The water-oil head g h (rho_w - rho_o) (xw_ex - xw_in) and the gas-oil head
+ * g h (rho_o - rho_g) (xg_ex - xg_in), with h the matrix block height and the
+ * densities averaged over the two cells, are shared half and half between the
+ * two phases of each pair, and oil takes part in both.  A head is positive
+ * when the exterior cell holds the larger mobile fraction, so it drives that
+ * phase from the exterior cell to the interior one.  Zero on every other
+ * connection, and in runs without gravity drainage, whose per-cell data is
+ * empty.  Host only: the device copies of the problems carry no per-cell data.
+ */
+template <class FluidSystem, class Evaluation, class IntensiveQuantities, class Scalar>
+OPM_HOST_DEVICE Evaluation
+gravityDrainagePressure([[maybe_unused]] const IntensiveQuantities& intQuantsIn,
+                        [[maybe_unused]] const IntensiveQuantities& intQuantsEx,
+                        [[maybe_unused]] const unsigned phaseIdx,
+                        [[maybe_unused]] const unsigned globalIndexIn,
+                        [[maybe_unused]] const unsigned globalIndexEx,
+                        [[maybe_unused]] const DualPorosityGravityDrainageParam<Scalar>& param)
+{
+#if !OPM_IS_INSIDE_DEVICE_FUNCTION
+    if (param.cell.empty() || param.cell[globalIndexIn].twin != static_cast<int>(globalIndexEx)) {
+        return Evaluation(0.0);
+    }
+
+    constexpr unsigned oilPhaseIdx = FluidSystem::oilPhaseIdx;
+    constexpr unsigned gasPhaseIdx = FluidSystem::gasPhaseIdx;
+    constexpr unsigned waterPhaseIdx = FluidSystem::waterPhaseIdx;
+    if (!FluidSystem::phaseIsActive(oilPhaseIdx)) {
+        return Evaluation(0.0);
+    }
+
+    using namespace DualPorosityFractions;
+    using Toolbox = MathToolbox<Evaluation>;
+    const auto& cellIn = param.cell[globalIndexIn];
+    const auto& cellEx = param.cell[globalIndexEx];
+    const Scalar dzMatrix = cellIn.isMatrix ? cellIn.dzMatrix : cellEx.dzMatrix;
+    const auto& fsIn = intQuantsIn.fluidState();
+    const auto& fsEx = intQuantsEx.fluidState();
+    const auto rhoAvg = [&fsIn, &fsEx](const unsigned densityPhaseIdx)
+    {
+        return Evaluation((fsIn.density(densityPhaseIdx) + Toolbox::value(fsEx.density(densityPhaseIdx))) / 2);
+    };
+
+    // Water takes part in the water-oil pair only, gas in the gas-oil pair
+    // only, and oil in both.
+    Evaluation waterOilHead(0.0);
+    if (FluidSystem::phaseIsActive(waterPhaseIdx) && phaseIdx != gasPhaseIdx) {
+        const Evaluation xwIn = waterFraction(Evaluation(fsIn.saturation(waterPhaseIdx)),
+                                              cellIn.swi, cellIn.xwi, cellIn.water);
+        const Evaluation xwEx = waterFraction(Evaluation(Toolbox::value(fsEx.saturation(waterPhaseIdx))),
+                                              cellEx.swi, cellEx.xwi, cellEx.water);
+        waterOilHead = waterOilGravityHead(param.gravity, dzMatrix,
+                                           rhoAvg(waterPhaseIdx), rhoAvg(oilPhaseIdx), xwEx, xwIn);
+    }
+    Evaluation gasOilHead(0.0);
+    if (FluidSystem::phaseIsActive(gasPhaseIdx) && phaseIdx != waterPhaseIdx) {
+        const Evaluation xgIn = gasFraction(Evaluation(fsIn.saturation(gasPhaseIdx)),
+                                            cellIn.sgi, cellIn.xgi, cellIn.gas);
+        const Evaluation xgEx = gasFraction(Evaluation(Toolbox::value(fsEx.saturation(gasPhaseIdx))),
+                                            cellEx.sgi, cellEx.xgi, cellEx.gas);
+        gasOilHead = gasOilGravityHead(param.gravity, dzMatrix,
+                                       rhoAvg(oilPhaseIdx), rhoAvg(gasPhaseIdx), xgEx, xgIn);
+    }
+
+    const auto shares = phaseGravityHeads(gasOilHead, waterOilHead);
+    if (phaseIdx == oilPhaseIdx) {
+        return shares.oil;
+    }
+    if (phaseIdx == gasPhaseIdx) {
+        return shares.gas;
+    }
+    return shares.water;
+#else
+    return Evaluation(0.0);
+#endif // !OPM_IS_INSIDE_DEVICE_FUNCTION
+}
+
+//! No gravity drainage pressure in problems without gravity drainage data.
+template <class FluidSystem, class Evaluation, class IntensiveQuantities>
+OPM_HOST_DEVICE Evaluation
+gravityDrainagePressure(const IntensiveQuantities&,
+                        const IntensiveQuantities&,
+                        const unsigned,
+                        const unsigned,
+                        const unsigned,
+                        const NoDualPorosityGravityDrainageParam&)
+{
+    return Evaluation(0.0);
+}
 
 } // namespace Opm
 
