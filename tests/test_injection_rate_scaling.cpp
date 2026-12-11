@@ -461,6 +461,40 @@ BOOST_AUTO_TEST_CASE(ResvSwitchLeavesOutWellUnderOwnControl)
     checkRatio(ratio("RGINJ"), 1.0, 1.0);
 }
 
+//! \brief RGRP's RESV limit of 1500 limits all phases together. Water alone,
+//!        1000, is below it, but with the gas, 1000, the group injects 2000.
+//!        Water switches to RESV, and is scaled to 1500 - 1000 = 500, a
+//!        factor 0.5.
+BOOST_AUTO_TEST_CASE(ResvSwitchComparesAllPhasesWithTheLimit)
+{
+    setInjector("RWINJ", water_pos_, {.surface = 950.0, .reservoir = 1000.0});
+    setInjector("RGINJ", gas_pos_, {.surface = 100000.0, .reservoir = 1000.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("RGRP", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+    gs.injection_control("RGRP", Opm::Phase::GAS, Opm::Group::InjectionCMode::RATE);
+
+    BOOST_CHECK(updateGroupControl("RGRP"));
+
+    BOOST_CHECK(gs.injection_control("RGRP", Opm::Phase::WATER) == Opm::Group::InjectionCMode::RESV);
+    checkRatio(ratio("RWINJ"), 0.5, 0.5);
+    checkRatio(ratio("RGINJ"), 1.0, 1.0);
+}
+
+//! \brief As above, but RGRP injects no water, and gas alone, 2000, breaks
+//!        the limit. Water does not switch: it has nothing to give.
+BOOST_AUTO_TEST_CASE(ResvNoSwitchOfPhaseThatInjectsNothing)
+{
+    setInjector("RWINJ", water_pos_, {.surface = 0.0, .reservoir = 0.0});
+    setInjector("RGINJ", gas_pos_, {.surface = 200000.0, .reservoir = 2000.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("RGRP", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+    gs.injection_control("RGRP", Opm::Phase::GAS, Opm::Group::InjectionCMode::RATE);
+
+    BOOST_CHECK(!updateGroupControl("RGRP"));
+
+    BOOST_CHECK(gs.injection_control("RGRP", Opm::Phase::WATER) == Opm::Group::InjectionCMode::FLD);
+}
+
 //! \brief As the first VREP test above, with part of the water under its own
 //!        control: VWINJ injects 800 under group control, VWINJ2 200 under
 //!        its own control, and VGINJ 400 of gas. Water's share of the voidage
