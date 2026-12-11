@@ -85,6 +85,15 @@ int Opm::Main::dispatchDynamic_()
     const bool thermal = eclipseState_->getSimulationConfig().isThermal();
     const bool temp = eclipseState_->getSimulationConfig().isTemp();
 
+    // ENTHALPY (enthalpy as primary variable) is only available in flow_ph_cubic
+    if (eclipseState_->getSimulationConfig().enthalpyIsPrimaryVariable()) {
+        if (outputCout_) {
+            std::cerr << "The ENTHALPY keyword is not supported by this simulator, "
+                      << "use flow_ph_cubic.\n";
+        }
+        return EXIT_FAILURE;
+    }
+
     // Single-phase case
     if (rspec.micp()) {
         return this->runMICP(phases);

@@ -1046,6 +1046,18 @@ macro(opm-simulators_targets_hook)
       OPM_COMPILE_COMPONENTS_TEMPLATE_LIST=${OPM_COMPILE_COMPONENTS_TEMPLATE_LIST}
   )
 
+  # compositional pressure-enthalpy model with the cubic EOS flash (2 components: C1/C10, CO2, ...)
+  opm_add_executable(
+    TARGET
+      flow_ph_cubic
+    SOURCES
+      flowexperimental/ph/flow_ph_cubic.cpp
+      $<TARGET_OBJECTS:moduleVersion>
+    LIBRARIES
+      opmsimulators
+    EXCLUDE_FROM_ALL
+  )
+
   opm_add_executable(
     TARGET
       flow_comp2_2p
