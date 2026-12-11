@@ -184,9 +184,28 @@ public:
         }
 
         reorderRetrySteps_ = Parameters::Get<Parameters::TracerReorderRetrySteps>();
+        this->reorderMaxOuterIterations_ =
+            Parameters::Get<Parameters::TracerReorderMaxOuterIterations>();
+        this->reorderOuterTolerance_ =
+            Parameters::Get<Parameters::TracerReorderOuterTolerance<Scalar>>();
+
+        // Report all invalid parameters of the tracer reorder solver at once
+        std::string errors;
         if (reorderRetrySteps_ < 0) {
-            throw std::invalid_argument("The number of tracer reorder retry steps must not be "
-                                        "negative, got " + std::to_string(reorderRetrySteps_));
+            errors += "\n  the number of retry steps must not be negative, got "
+                + std::to_string(reorderRetrySteps_);
+        }
+        if (this->reorderMaxOuterIterations_ < 1) {
+            errors += "\n  the maximum number of outer iterations must be at least 1, got "
+                + std::to_string(this->reorderMaxOuterIterations_);
+        }
+        if (!(this->reorderOuterTolerance_ >= 0.0)) {
+            errors += "\n  the tolerance of the outer iterations must not be negative, got "
+                + std::to_string(this->reorderOuterTolerance_);
+        }
+        if (!errors.empty()) {
+            throw std::invalid_argument("Invalid parameters of the tracer reorder solver:"
+                                        + errors);
         }
     }
 
@@ -275,7 +294,7 @@ public:
             std::vector<int> interiorRows;
             detail::findOverlapAndInterior(simulator_.vanguard().grid(),
                                            simulator_.model().dofMapper(),
-                                           overlapRows_,
+                                           this->overlapRows_,
                                            interiorRows);
         }
 
@@ -1093,7 +1112,7 @@ protected:
                         continue;
                     }
                     auto& matrix = tr.mat->istlMatrix();
-                    for (const auto row : overlapRows_) {
+                    for (const auto row : this->overlapRows_) {
                         matrix[row] = 0.0;
                         auto& diag = *tr.blockAddresses_.diag[row];
                         diag[Free][Free] = 1.0;
@@ -1612,7 +1631,6 @@ protected:
 
     std::vector<TracerBatch<TracerVector>> tbatch;
     std::array<std::array<std::vector<Scalar>,numPhases>,2> vol1_;
-    std::vector<int> overlapRows_;
 
     struct AquiferTracerCellSpec {
         int tracerIdx{};

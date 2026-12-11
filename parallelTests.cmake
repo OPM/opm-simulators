@@ -1462,3 +1462,31 @@ add_test_compare_parallel_simulation(
   DIR
     tracer
 )
+
+# The reorder tracer solver in parallel runs: the per-rank solves are repeated, with an exchange of
+# the overlap cells, until the inflow from other ranks has converged. Without that the inflow is
+# lagged and the tracer mass is not conserved. Reorder does not support diffusion, so only
+# BASE_WT_TRACER. The flow solve is tightened, as the tracer test compares single cells.
+add_test_compare_parallel_simulation(
+  CASENAME
+    base_wt_tracer_reorder
+  FILENAME
+    BASE_WT_TRACER
+  POSTFIX
+    reorder
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${rel_tol_parallel}
+  DIR
+    tracer
+  TEST_ARGS
+    --tracer-solver=reorder
+    --linear-solver-reduction=1e-7
+    --tolerance-cnv=5e-6
+    --tolerance-mb=1e-8
+)
