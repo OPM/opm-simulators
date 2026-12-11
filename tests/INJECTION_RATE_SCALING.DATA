@@ -10,14 +10,15 @@
 -- Group hierarchy:
 --
 --                 FIELD
---        /       |      |      \
---      PLAT     VGRP   RGRP   IGRP
---     /    \                  /    \
---   MANI   SUB              IMANI  ISUB
+--        /       |      |      |      \
+--      PLAT     VGRP   RGRP   TGRP   IGRP
+--     /    \                         /    \
+--   MANI   SUB                     IMANI  ISUB
 --
 -- Wells by group:
 --   MANI: PROD  WINJ  GINJ           SUB:  SWINJ SGINJ
 --   VGRP: VPROD VWINJ VWINJ2 VGINJ   RGRP: RWINJ RWINJ2 RGINJ
+--   TGRP: TWINJ TWINJ2 TGINJ
 --   IMANI: IPROD IGINJ IGINJ2        ISUB: ISGINJ
 --
 -- PROD, VPROD and IPROD are producers, the wells ending in WINJ or WINJ2
@@ -25,7 +26,8 @@
 -- SUB has its own gas injection control and none for water, so a water
 -- scaling at PLAT reaches SWINJ and a gas scaling stops at SUB.
 -- VGRP has a VREP limit for water, and RGRP a RESV limit for water; both
--- inject gas too. IGRP reinjects the gas it produces (REIN). ISUB has a
+-- inject gas too. TGRP has a RATE limit for water, and a RESV limit for
+-- gas, its top-up phase. IGRP reinjects the gas it produces (REIN). ISUB has a
 -- group efficiency factor of 0.5 (GEFAC), and no control of its own.
 -- The wells ending in 2 are for tests with a well under its own control.
 --
@@ -49,7 +51,7 @@ START
 
 WELLDIMS
 -- max wells, max cons/well, max groups, max wells/group
-   20 5 10 5 /
+   20 5 12 5 /
 
 TABDIMS
 /
@@ -185,6 +187,7 @@ GRUPTREE
  'SUB'   'PLAT'  /
  'VGRP'  'FIELD' /
  'RGRP'  'FIELD' /
+ 'TGRP'  'FIELD' /
  'IGRP'  'FIELD' /
  'IMANI' 'IGRP'  /
  'ISUB'  'IGRP'  /
@@ -208,6 +211,9 @@ WELSPECS
  'IGINJ'   'IMANI'  5  3  2010       'GAS'   /
  'IGINJ2'  'IMANI'  5  4  2010       'GAS'   /
  'ISGINJ'  'ISUB'   5  2  2010       'GAS'   /
+ 'TWINJ'   'TGRP'   1  3  2010       'WATER' /
+ 'TGINJ'   'TGRP'   3  4  2010       'GAS'   /
+ 'TWINJ2'  'TGRP'   2  1  2010       'WATER' /
 /
 
 COMPDAT
@@ -228,6 +234,9 @@ COMPDAT
  'IGINJ'   5  3  1   1   'OPEN'  1*         1*            0.2  /
  'IGINJ2'  5  4  1   1   'OPEN'  1*         1*            0.2  /
  'ISGINJ'  5  2  1   1   'OPEN'  1*         1*            0.2  /
+ 'TWINJ'   1  3  3   3   'OPEN'  1*         1*            0.2  /
+ 'TGINJ'   3  4  1   1   'OPEN'  1*         1*            0.2  /
+ 'TWINJ2'  2  1  3   3   'OPEN'  1*         1*            0.2  /
 /
 
 GEFAC
@@ -249,6 +258,8 @@ GCONINJE
  'VGRP'    'GAS'    'RATE'   1.0E7      /
  'RGRP'    'WATER'  'RESV'   1*         1500       /
  'RGRP'    'GAS'    'RATE'   1.0E7      /
+ 'TGRP'    'WATER'  'RATE'   1500       /
+ 'TGRP'    'GAS'    'RATE'   1.0E7      2550       /
  'IGRP'    'GAS'    'REIN'   1*         1*         1.0    /
 /
 
@@ -274,6 +285,9 @@ WCONINJE
  'IGINJ'   'GAS'    'OPEN'  'GRUP'  100000     1*    400.0  /
  'IGINJ2'  'GAS'    'OPEN'  'RATE'  40000      1*    400.0  /
  'ISGINJ'  'GAS'    'OPEN'  'GRUP'  100000     1*    400.0  /
+ 'TWINJ'   'WATER'  'OPEN'  'GRUP'  1000       1*    400.0  /
+ 'TGINJ'   'GAS'    'OPEN'  'GRUP'  100000     1*    400.0  /
+ 'TWINJ2'  'WATER'  'OPEN'  'RATE'  400        1*    400.0  /
 /
 
 TSTEP
