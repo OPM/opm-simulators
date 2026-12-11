@@ -35,7 +35,9 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <numeric>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
@@ -54,6 +56,30 @@ int activePhasePos(const Opm::Phase phase,
     }
 
     OPM_THROW(std::runtime_error, "Unknown phase");
+}
+
+//! The factor that brings the injection of a phase from phase_rate to
+//! phase_target, when it multiplies the rates of the injectors that
+//! updateWellRatesFromGroupTargetScale() scales.  The other injection of the
+//! phase (wells not under group control, subgroups with their own control)
+//! keeps its rate, so it is taken off the target first.
+template<typename Scalar, typename IndexTraits>
+Scalar injectorSwitchScale(const Opm::Group& group,
+                           const Opm::Phase phase,
+                           const bool res_rates,
+                           const Scalar phase_target,
+                           const Scalar phase_rate,
+                           const Opm::BlackoilWellModelGeneric<Scalar,IndexTraits>& wellModel)
+{
+    Scalar scaled_rate =
+        wellModel.groupStateHelper().sumGrupControlledInjectionRates(group, phase, res_rates);
+    // sum over all nodes
+    scaled_rate = wellModel.comm().sum(scaled_rate);
+    if (scaled_rate <= 1e-12) {
+        return 1.0;
+    }
+    const Scalar unscaled_rate = phase_rate - scaled_rate;
+    return std::max(Scalar{0}, phase_target - unscaled_rate) / scaled_rate;
 }
 
 template<class Scalar, class IndexTraits>
@@ -79,9 +105,8 @@ checkRateConstraint(const Opm::Group& group,
             : controls.surface_max_rate;
 
         if (target < current_rate) {
-            const Scalar scale = current_rate > 1e-12
-                ? target / current_rate
-                : 1.0;
+            const Scalar scale = injectorSwitchScale(group, phase, /*res_rates=*/false,
+                                                     target, current_rate, wellModel);
             return std::make_pair(Opm::Group::InjectionCMode::RATE, scale);
         }
     }
@@ -99,11 +124,17 @@ checkResvConstraint(const Opm::Group& group,
     if (group.has_control(phase, Opm::Group::InjectionCMode::RESV) &&
         currentControl != Opm::Group::InjectionCMode::RESV)
     {
+        // The reservoir injection of each phase, summed over all nodes in
+        // one reduction.
+        const auto& groupStateHelper = wellModel.groupStateHelper();
+        const int num_phases = wellModel.phaseUsage().numActivePhases();
+        std::vector<Scalar> res_rates(num_phases);
+        for (int pos = 0; pos < num_phases; ++pos) {
+            res_rates[pos] = groupStateHelper.sumWellResRates(group, pos, /*is_injector=*/true);
+        }
+        wellModel.comm().sum(res_rates.data(), res_rates.size());
         const int phasePos = activePhasePos(phase, wellModel.phaseUsage());
-        Scalar current_rate =
-            wellModel.groupStateHelper().sumWellResRates(group, phasePos, /*is_injector=*/true);
-        // sum over all nodes
-        current_rate = wellModel.comm().sum(current_rate);
+        const Scalar current_rate = res_rates[phasePos];
 
         const auto& controls = group.injectionControls(phase, wellModel.summaryState());
         const bool use_gpmaint = group.has_gpmaint_control(phase, Opm::Group::InjectionCMode::RESV);
@@ -111,26 +142,23 @@ checkResvConstraint(const Opm::Group& group,
             ? wellModel.groupState().gpmaint_target(group.name())
             : controls.resv_max_rate;
 
-        if (target < current_rate) {
-            // A GPMAINT target is a target for this phase.  A GCONINJE RESV
-            // limit is a limit on the reservoir injection of all phases, while
-            // only the injectors of this phase are scaled, so the target of
-            // this phase is the limit minus the other phases, as in the RESV
-            // group target.
-            Scalar phase_target = target;
-            if (!use_gpmaint) {
-                const auto& groupStateHelper = wellModel.groupStateHelper();
-                Scalar total_rate = 0.0;
-                for (std::size_t pos = 0; pos < wellModel.phaseUsage().numActivePhases(); ++pos) {
-                    total_rate += groupStateHelper.sumWellResRates(group, pos, /*is_injector=*/true);
-                }
-                // sum over all nodes
-                total_rate = wellModel.comm().sum(total_rate);
-                phase_target = std::max(Scalar{0}, target - (total_rate - current_rate));
-            }
-            const Scalar scale = current_rate > 1e-12
-                ? phase_target / current_rate
-                : 1.0;
+        // A GPMAINT target is a target for this phase.  A GCONINJE RESV limit
+        // is a limit on the reservoir injection of all phases, so it is broken
+        // when all phases together exceed it.  Only the injectors of this
+        // phase are scaled, so the target of this phase is the limit minus
+        // the other phases, as in the RESV group target.
+        Scalar checked_rate = current_rate;
+        Scalar phase_target = target;
+        if (!use_gpmaint) {
+            checked_rate = std::accumulate(res_rates.begin(), res_rates.end(), Scalar{0});
+            phase_target = target - (checked_rate - current_rate);
+        }
+
+        // A phase that injects nothing does not switch: the other phases
+        // alone break the limit.
+        if (current_rate > 0.0 && target < checked_rate) {
+            const Scalar scale = injectorSwitchScale(group, phase, /*res_rates=*/true,
+                                                     phase_target, current_rate, wellModel);
             return std::make_pair(Opm::Group::InjectionCMode::RESV, scale);
         }
     }
@@ -165,10 +193,10 @@ checkReinConstraint(const Opm::Group& group,
         // sum over all nodes
         current_rate = wellModel.comm().sum(current_rate);
 
-        if (controls.target_reinj_fraction * production_Rate < current_rate) {
-            const Scalar scale = current_rate > 1e-12
-                ? controls.target_reinj_fraction * production_Rate / current_rate
-                : 1.0;
+        const Scalar target = controls.target_reinj_fraction * production_Rate;
+        if (target < current_rate) {
+            const Scalar scale = injectorSwitchScale(group, phase, /*res_rates=*/false,
+                                                     target, current_rate, wellModel);
             return std::make_pair(Opm::Group::InjectionCMode::REIN, scale);
         }
     }
@@ -229,11 +257,9 @@ checkVrepConstraint(const Opm::Group& group,
             // sum over all nodes
             phase_rate = wellModel.comm().sum(phase_rate);
             const Scalar voidage_target = controls.target_void_fraction * voidage_rate;
-            const Scalar phase_target =
-                std::max(Scalar{0}, voidage_target - (total_rate - phase_rate));
-            const Scalar scale = phase_rate > 1e-12
-                ? phase_target / phase_rate
-                : 1.0;
+            const Scalar phase_target = voidage_target - (total_rate - phase_rate);
+            const Scalar scale = injectorSwitchScale(group, phase, /*res_rates=*/true,
+                                                     phase_target, phase_rate, wellModel);
             return std::make_pair(Opm::Group::InjectionCMode::VREP, scale);
         }
     }

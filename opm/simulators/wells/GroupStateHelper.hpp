@@ -609,6 +609,22 @@ public:
                                              WellState<Scalar, IndexTraits>& well_state,
                                              std::optional<Phase> injection_phase = std::nullopt) const;
 
+    /// \brief Sum the injection of a phase over the wells that
+    ///        updateWellRatesFromGroupTargetScale() scales for that phase.
+    ///
+    /// These are the open injectors of the phase under group control, in the
+    /// group and in its subgroups without their own control for the phase.
+    /// Wells under individual control and subgroups with their own control
+    /// keep their rates, so a scaling factor that is to bring the phase to a
+    /// target must leave their rates out of what it scales.  The efficiency
+    /// factors are applied as in sumWellPhaseRates(), and the sum is rank-local
+    /// in the same way.
+    ///
+    /// \param res_rates Use reservoir rates instead of surface rates
+    Scalar sumGrupControlledInjectionRates(const Group& group,
+                                           const Phase injection_phase,
+                                           const bool res_rates) const;
+
     /// \brief The contribution of a single well to a group rate sum.
     ///
     /// Applies the filters, the efficiency factor and the sign convention that
@@ -743,6 +759,12 @@ private:
 
     /// check if well/group bottom is a sub well/group of the group top
     bool isInGroupChainTopBot_(const std::string& bottom, const std::string& top) const;
+
+    /// Whether a group has its own injection control (neither FLD nor NONE) for
+    /// the phase, or for any phase if no phase is given.  The rate scaling after
+    /// a control mode switch does not go into such a group.
+    bool hasIndividualInjectionControl_(const std::string& group_name,
+                                        std::optional<Phase> injection_phase) const;
 
     bool isSatelliteGroup_(const Group& group) const;
 

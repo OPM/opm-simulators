@@ -58,6 +58,14 @@ bool hasInjectionTopupControl(const Group::GroupInjectionProperties& injection)
         || (injection.injection_controls & static_cast<int>(Group::InjectionCMode::VREP)) != 0;
 }
 
+bool injectsPhase(const Well& well, const Phase phase)
+{
+    const auto injector_type = well.injectorType();
+    return (phase == Phase::WATER && injector_type == InjectorType::WATER)
+        || (phase == Phase::OIL && injector_type == InjectorType::OIL)
+        || (phase == Phase::GAS && injector_type == InjectorType::GAS);
+}
+
 std::string phaseName(const Phase phase)
 {
     switch (phase) {
@@ -1822,16 +1830,7 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
     for (const std::string& group_name : group.groups()) {
         bool individual_control = false;
         if (is_injector) {
-            for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
-                if (injection_phase.has_value() && phase != *injection_phase) {
-                    continue;
-                }
-                const Group::InjectionCMode& current_group_control
-                    = this->groupState().injection_control(group_name, phase);
-                individual_control = individual_control
-                    || (current_group_control != Group::InjectionCMode::FLD
-                        && current_group_control != Group::InjectionCMode::NONE);
-            }
+            individual_control = this->hasIndividualInjectionControl_(group_name, injection_phase);
         } else {
             const Group::ProductionCMode& current_group_control
                 = this->groupState().production_control(group_name);
@@ -1863,15 +1862,8 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
         if (ws.status == Well::Status::SHUT)
             continue;
 
-        if (is_injector && injection_phase.has_value()) {
-            const auto injector_type = well_tmp.injectorType();
-            const bool same_phase
-                = (*injection_phase == Phase::WATER && injector_type == InjectorType::WATER)
-                || (*injection_phase == Phase::OIL && injector_type == InjectorType::OIL)
-                || (*injection_phase == Phase::GAS && injector_type == InjectorType::GAS);
-            if (!same_phase)
-                continue;
-        }
+        if (is_injector && injection_phase.has_value() && !injectsPhase(well_tmp, *injection_phase))
+            continue;
 
         // For injectors, scale the reservoir rates too: the RESV and VREP
         // injection checks read them.
@@ -1889,6 +1881,65 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
             }
         }
     }
+}
+
+template <typename Scalar, typename IndexTraits>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::sumGrupControlledInjectionRates(const Group& group,
+                                                                       const Phase injection_phase,
+                                                                       const bool res_rates) const
+{
+    const int phase_pos = this->phaseToActivePhaseIdx(injection_phase);
+    if (phase_pos < 0)
+        return 0.0;
+
+    // The same subgroups and wells as updateWellRatesFromGroupTargetScale()
+    // scales for this phase, weighted as in sumWellPhaseRates().
+    Scalar rate = 0.0;
+    for (const std::string& group_name : group.groups()) {
+        if (this->hasIndividualInjectionControl_(group_name, injection_phase))
+            continue;
+        const Group& sub_group = this->schedule_.getGroup(group_name, this->report_step_);
+        rate += sub_group.getGroupEfficiencyFactor()
+            * this->sumGrupControlledInjectionRates(sub_group, injection_phase, res_rates);
+    }
+
+    for (const std::string& well_name : group.wells()) {
+        const auto& well_ecl = this->schedule_.getWell(well_name, this->report_step_);
+        if (!well_ecl.isInjector() || !injectsPhase(well_ecl, injection_phase))
+            continue;
+
+        const auto well_index = this->wellState().index(well_name);
+        if (!well_index.has_value())
+            continue;
+
+        if (this->wellState().well(well_index.value()).injection_cmode != Well::InjectorCMode::GRUP)
+            continue;
+
+        rate += this->wellRateContributionToGroup(
+            well_name, phase_pos, res_rates, /*is_injector=*/true, /*network=*/false);
+    }
+    return rate;
+}
+
+template <typename Scalar, typename IndexTraits>
+bool
+GroupStateHelper<Scalar, IndexTraits>::hasIndividualInjectionControl_(
+    const std::string& group_name,
+    std::optional<Phase> injection_phase) const
+{
+    for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
+        if (injection_phase.has_value() && phase != *injection_phase) {
+            continue;
+        }
+        const Group::InjectionCMode current_group_control
+            = this->groupState().injection_control(group_name, phase);
+        if (current_group_control != Group::InjectionCMode::FLD
+            && current_group_control != Group::InjectionCMode::NONE) {
+            return true;
+        }
+    }
+    return false;
 }
 
 template <typename Scalar, typename IndexTraits>
