@@ -1130,6 +1130,41 @@ BOOST_AUTO_TEST_CASE(DeckWithSwatinitPpcwmaxModifySwlGasCap)
     }
 }
 
+BOOST_AUTO_TEST_CASE(DeckWithSwatinitPpcwmaxModifySwlGasCapPcgo)
+{
+    // As DeckWithSwatinitPpcwmaxModifySwlGasCap, with gas/oil capillary
+    // pressure up to 0.6 bar.  In the gas cap (cells 1-23) Sw follows from
+    // the scaled Pcow at Pg - Pw alone, so it does not change: SWATINIT in
+    // the scaled cells 22-23, and as before in cells 1-21.
+    using TypeTag = Opm::Properties::TTag::TestEquilTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    constexpr auto watIdx = FluidSystem::waterPhaseIdx;
+    constexpr auto gasIdx = FluidSystem::gasPhaseIdx;
+
+    auto simulator = initSimulator<TypeTag>("equil_ppcwmax_gascap_pcgo.DATA");
+    const auto& problem = simulator->problem();
+    const auto& matLawMgr = problem.materialLawManager();
+    BOOST_REQUIRE_EQUAL(simulator->vanguard().grid().size(0), 40);
+
+    const std::vector<double> sw_expected {
+        0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15,
+        0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.172725, 0.205515,
+        0.15, 0.15,
+    };
+
+    for (unsigned cell = 0; cell < sw_expected.size(); ++cell) {
+        BOOST_TEST_CONTEXT("cell " << cell + 1) {
+            const auto& fs = problem.initialFluidState(cell);
+            const double sw = fs.saturation(watIdx);
+
+            BOOST_CHECK_SMALL(sw + fs.saturation(gasIdx) - 1.0, 1.0e-12);
+            BOOST_CHECK_SMALL(sw - sw_expected[cell], 1.0e-5);
+            BOOST_CHECK_CLOSE(matLawMgr.oilWaterScaledEpsInfoDrainage(cell).Swl,
+                              cell < 21 ? 0.15 : 0.01, 1.0e-10);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(DeckWithWetGas)
 {
     using TypeTag = Opm::Properties::TTag::TestEquilTypeTag;
