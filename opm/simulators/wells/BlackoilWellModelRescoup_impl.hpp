@@ -29,9 +29,11 @@
 #ifdef RESERVOIR_COUPLING_ENABLED
 
 #include <opm/common/TimingMacros.hpp>
+#include <opm/common/utility/TimeService.hpp>
 
 #include <opm/input/eclipse/EclipseState/Grid/RegionSetMatcher.hpp>
 #include <opm/input/eclipse/Schedule/ResCoup/ReservoirCouplingInfo.hpp>
+#include <opm/input/eclipse/Schedule/RequisiteSummaryVector.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/SummaryState.hpp>
 #include <opm/input/eclipse/Schedule/UDQ/UDQConfig.hpp>
@@ -56,6 +58,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <unordered_set>
 
 namespace Opm {
 
@@ -87,11 +90,15 @@ evalGroupAndFieldUDQs()
     // left alone: their inputs are not available yet.  So is any
     // "UPDATE NEXT" DEFINE: it is a one-shot that the ordinary end-of-step
     // evaluation is meant to consume, and this extra evaluation must not
-    // use it up early.
-    const auto select = [](const UDQDefine& def) {
+    // use it up early.  So, finally, is any DEFINE reading a summary vector
+    // that is not in the summary state yet, which is the case for all but
+    // the primed group targets before the first end-of-step summary
+    // evaluation; evaluating it would throw.
+    const auto select = [this](const UDQDefine& def) {
         const auto var_type = def.var_type();
         return ((var_type == UDQVarType::GROUP_VAR) || (var_type == UDQVarType::FIELD_VAR))
-            && (def.status().first != UDQUpdate::NEXT);
+            && (def.status().first != UDQUpdate::NEXT)
+            && this->udqInputsAvailable_(def);
     };
     const auto& schedule = this->schedule();
     OPM_BEGIN_PARALLEL_TRY_CATCH();
@@ -855,6 +862,52 @@ slaveGroupIsFixedPressureNodeInOwnNetwork_(const std::string& group_name) const
     if (!network.active()) return false;
     if (!network.has_node(group_name)) return false;
     return network.node(group_name).terminal_pressure().has_value();
+}
+
+template<typename TypeTag>
+bool
+BlackoilWellModelRescoup<TypeTag>::
+udqInputsAvailable_(const UDQDefine& def) const
+{
+    const auto& summary_state = this->simulator_.vanguard().summaryState();
+    const auto available = [&summary_state](const std::string& key) {
+        switch (UDQ::targetType(key)) {
+        case UDQVarType::WELL_VAR:
+            return summary_state.has_well_var(key);
+        case UDQVarType::GROUP_VAR:
+            return summary_state.has_group_var(key);
+        case UDQVarType::REGION_VAR:
+            return summary_state.has_region_var(key);
+        case UDQVarType::SEGMENT_VAR:
+            // A missing segment vector reads as undefined, not as an error.
+            return true;
+        case UDQVarType::SCALAR:
+            return true;
+        default:
+            // Field level vectors, and the time and date keywords, are
+            // single values in the summary state.  Month names are not; the
+            // UDQ context provides them itself.
+            return summary_state.has(key) || TimeService::valid_month(key);
+        }
+    };
+
+    // The bare summary keywords the DEFINE reads, other UDQs excluded: a
+    // UDQ not yet evaluated reads as undefined rather than failing.
+    auto keys = std::unordered_set<std::string>{};
+    def.required_summary(keys);
+    if (! std::all_of(keys.begin(), keys.end(), available)) {
+        return false;
+    }
+
+    // A table lookup, TU* (ARG), reads its argument too, and that is not
+    // among the bare keywords above.
+    auto vectors = RequisiteSummaryVectors{};
+    def.requisiteSummaryVectors(vectors);
+    return std::all_of(vectors.begin(), vectors.end(), [&available](const auto& vector) {
+        return (UDQ::targetType(vector.keyword) != UDQVarType::TABLE_LOOKUP)
+            || vector.arguments.empty()
+            || available(vector.arguments.front());
+    });
 }
 
 template<typename TypeTag>
