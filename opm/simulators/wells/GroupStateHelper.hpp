@@ -147,7 +147,8 @@ public:
         {
             if (helper_) {
                 // While unwinding, the other ranks may never join the gather.
-                // Log locally; only a rank with terminal output prints.
+                // Log locally; only a rank with terminal output prints, so the
+                // other ranks' messages are lost unless a region end gathered them.
                 if (do_mpi_gather_ && std::uncaught_exceptions() == 0) {
                     // 1. Gather messages across MPI ranks
                     DeferredLogger global = gatherDeferredLogger(logger_, helper_->comm());
