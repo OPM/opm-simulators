@@ -91,6 +91,16 @@ public:
                          const int numWellEq,
                          StandardWellEquationsType& eqns) const;
 
+    //! \brief Assemble the coupling matrix C for a reservoir equation that has
+    //! no well equation of its own, such as polymer transport.
+    //! \details Adds the derivatives of the connection rate with respect to the
+    //! well primary variables.
+    void assembleReservoirEqCoupling(const EvalWell& cq_effective,
+                                     const int reservoirEqIdx,
+                                     const int cell_idx,
+                                     const int numWellEq,
+                                     StandardWellEquationsType& eqns) const;
+
     //! \brief Assemble a source term.
     void assembleSourceEq(const EvalWell& resWell_loc,
                           const int componentIdx,

@@ -397,8 +397,11 @@ namespace Opm
             std::vector<EvalWell> cq_s(this->num_conservation_quantities_, 0.0);
             EvalWell water_flux_s{0.0};
             EvalWell cq_s_zfrac_effective{0.0};
+            EvalWell cq_s_poly_effective{0.0};
+            EvalWell cq_s_polymw_effective{0.0};
             calculateSinglePerf(simulator, perf, well_state, connectionRates,
-                                cq_s, water_flux_s, cq_s_zfrac_effective, deferred_logger);
+                                cq_s, water_flux_s, cq_s_zfrac_effective,
+                                cq_s_poly_effective, cq_s_polymw_effective, deferred_logger);
 
             // Equation assembly for this perforation.
             if constexpr (has_polymer && Base::has_polymermw) {
@@ -436,6 +439,23 @@ namespace Opm
                                     perf,
                                     this->primary_variables_.numWellEq(),
                                     this->linSys_);
+            }
+
+            if constexpr (has_polymer) {
+                StandardWellAssemble<FluidSystem,Indices>(*this).
+                    assembleReservoirEqCoupling(cq_s_poly_effective,
+                                                Indices::contiPolymerEqIdx,
+                                                perf,
+                                                this->primary_variables_.numWellEq(),
+                                                this->linSys_);
+                if constexpr (Base::has_polymermw) {
+                    StandardWellAssemble<FluidSystem,Indices>(*this).
+                        assembleReservoirEqCoupling(cq_s_polymw_effective,
+                                                    Indices::contiPolymerMWEqIdx,
+                                                    perf,
+                                                    this->primary_variables_.numWellEq(),
+                                                    this->linSys_);
+                }
             }
         }
         // Update the connection
@@ -507,6 +527,8 @@ namespace Opm
                         std::vector<EvalWell>& cq_s,
                         EvalWell& water_flux_s,
                         EvalWell& cq_s_zfrac_effective,
+                        EvalWell& cq_s_poly_effective,
+                        EvalWell& cq_s_polymw_effective,
                         DeferredLogger& deferred_logger) const
     {
         const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
@@ -562,15 +584,15 @@ namespace Opm
                                                         intQuants.polymerViscosityCorrection());
             }
 
-            [[maybe_unused]] EvalWell cq_s_poly;
             std::tie(connectionRates[perf][Indices::contiPolymerEqIdx],
-                     cq_s_poly) =
+                     cq_s_poly_effective) =
                 this->connections_.connectionRatePolymer(perf_data.polymer_rates[perf],
                                                          cq_s, polymerConcentration);
 
             if constexpr (Base::has_polymermw) {
-                updateConnectionRatePolyMW(cq_s_poly, intQuants, well_state,
-                                           perf, connectionRates, deferred_logger);
+                updateConnectionRatePolyMW(cq_s_poly_effective, intQuants, well_state,
+                                           perf, connectionRates, cq_s_polymw_effective,
+                                           deferred_logger);
             }
         }
 
@@ -2233,6 +2255,7 @@ namespace Opm
                                const WellStateType& well_state,
                                const int perf,
                                std::vector<RateVector>& connectionRates,
+                               EvalWell& cq_s_polymw_effective,
                                DeferredLogger& deferred_logger) const
     {
         // the source term related to transport of molecular weight
@@ -2261,6 +2284,7 @@ namespace Opm
             }
         }
         connectionRates[perf][Indices::contiPolymerMWEqIdx] = Base::restrictEval(cq_s_polymw);
+        cq_s_polymw_effective = cq_s_polymw;
     }
 
 
