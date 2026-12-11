@@ -121,7 +121,7 @@ checkResvConstraint(const Opm::Group& group,
             if (!use_gpmaint) {
                 const auto& groupStateHelper = wellModel.groupStateHelper();
                 Scalar total_rate = 0.0;
-                for (int pos = 0; pos < wellModel.phaseUsage().numActivePhases(); ++pos) {
+                for (std::size_t pos = 0; pos < wellModel.phaseUsage().numActivePhases(); ++pos) {
                     total_rate += groupStateHelper.sumWellResRates(group, pos, /*is_injector=*/true);
                 }
                 // sum over all nodes
