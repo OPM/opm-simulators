@@ -1012,6 +1012,8 @@ GroupStateHelper<Scalar, IndexTraits>::getWellGroupTargetProducer(const std::str
         // shouldn't happen that prev_rate_current is zero since that is the controlled rate, but ...
         const Scalar ratio = (prev_rate_current_cmode != 0.0) ? prev_rate_target_cmode / prev_rate_current_cmode : 1.0;
         orig_target *= ratio; // now in target cmode
+        // Stale previous rates can put the translated target above the group's own limit in that mode
+        orig_target = std::min(orig_target, this->getProductionGroupTargetForMode_(group, target_group_cmode));
     }
     // Switch sign since 'rates' are negative for producers.
     const Scalar current_rate_available = -tcalc.calcModeRateFromRates(rates);
