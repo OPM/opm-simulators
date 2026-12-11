@@ -91,9 +91,11 @@ const SyncState* syncState(const Opm::Parallel::Communication& comm)
     std::ostringstream text;
     text << "\nError: rank " << rank << " failed, and the other ranks of this "
          << "process group did not report a failure within "
-         << timeout_seconds << " s (" << where << ").\n"
-         << "The ranks can no longer communicate in step, so the run is aborted.\n"
-         << "The failure on rank " << rank << " was: " << message << '\n';
+         << timeout_seconds << " s (" << where << "). The run is aborted.\n"
+         << "The failure on rank " << rank << " was: " << message << '\n'
+         << "The other ranks are either stuck in another collective call, or "
+         << "slower than the time limit. If they are only slower, raise "
+         << "--parallel-failure-timeout (0 turns the limit off).\n";
     std::cerr << text.str() << std::flush;
     MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
     std::abort(); // not reached
