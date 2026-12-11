@@ -111,6 +111,7 @@ list (APPEND MAIN_SOURCE_FILES
   opm/simulators/flow/CompositionalContainer.cpp
   opm/simulators/flow/ConvergenceOutputConfiguration.cpp
   opm/simulators/flow/EclGenericWriter.cpp
+  opm/simulators/flow/ExplicitInitialComposition.cpp
   opm/simulators/flow/ExplicitInitialSaturations.cpp
   opm/simulators/flow/ExtboContainer.cpp
   opm/simulators/flow/ExtraConvergenceOutputThread.cpp
@@ -516,6 +517,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_dualporosity_trans.cpp
   tests/test_numaquifer_equilibration.cpp
   tests/test_equil.cpp
+  tests/test_explicitinitialcomposition.cpp
   tests/test_explicitinitialsaturations.cpp
   tests/test_extbocontainer.cpp
   tests/test_extraconvergenceoutputthread.cpp
@@ -1141,6 +1143,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/EclGenericWriter_impl.hpp
   opm/simulators/flow/EclWriter.hpp
   opm/simulators/flow/EquilInitializer.hpp
+  opm/simulators/flow/ExplicitInitialComposition.hpp
   opm/simulators/flow/ExplicitInitialSaturations.hpp
   opm/simulators/flow/ExtboContainer.hpp
   opm/simulators/flow/ExtraConvergenceOutputThread.hpp
