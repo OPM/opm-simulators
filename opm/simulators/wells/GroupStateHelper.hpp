@@ -146,12 +146,8 @@ public:
         ~ScopedLoggerGuard()
         {
             if (helper_) {
-                // While an exception is unwinding the stack, this rank has left
-                // the order of collective calls that the other ranks follow, so
-                // the gather below could wait forever. Log locally instead.
-                // Only a rank with terminal output (normally rank 0) prints,
-                // so the messages of the other ranks are lost, also when all
-                // ranks unwind together.
+                // While unwinding, the other ranks may never join the gather.
+                // Log locally; only a rank with terminal output prints.
                 if (do_mpi_gather_ && std::uncaught_exceptions() == 0) {
                     // 1. Gather messages across MPI ranks
                     DeferredLogger global = gatherDeferredLogger(logger_, helper_->comm());

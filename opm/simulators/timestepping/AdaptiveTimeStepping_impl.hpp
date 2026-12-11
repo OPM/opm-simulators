@@ -1495,11 +1495,8 @@ runSubStep_()
         {
             this->cause_of_failure_ += " (" + what + ")";
         }
-        // A failed step is retried with a smaller time step by the loop in
-        // run(), which calls this function again. That is only safe when
-        // every rank has failed. A rank that failed alone must not start the
-        // next attempt: the other ranks are still in the collective calls of
-        // this one.
+        // Retry only if all ranks failed: the others may still be in the
+        // collective calls of this attempt.
         Opm::detail::abortIfNotAllRanksFailed(
             solver_().model().simulator().vanguard().grid().comm(),
             this->cause_of_failure_,

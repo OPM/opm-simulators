@@ -73,22 +73,8 @@
 
 namespace {
 
-// Agree over all ranks on which exception to throw, if any.
-//
-// Used at the end of a parallel try-catch region, the code between
-// OPM_BEGIN_PARALLEL_TRY_CATCH and OPM_END_PARALLEL_TRY_CATCH (or its _LOG
-// variant).
-//
-// \param exc_type What this rank caught in the region: NONE if it caught
-//        nothing, else the type of its exception.
-// \return NONE if no rank caught anything. Otherwise the type with the
-//         largest enumerator value among the ranks. Which type wins does not
-//         matter; what matters is that every rank gets the same answer, so
-//         that all ranks throw the same exception.
-//
-// A rank that caught an exception waits for the other ranks for a bounded
-// time only, and aborts the run if they do not arrive: they are then stuck
-// in another collective call.
+// The exception type all ranks throw at the end of a parallel try-catch
+// region. A rank that caught one waits for the others with a time limit.
 Opm::ExceptionType::ExcEnum _globalExceptionType(Opm::ExceptionType::ExcEnum exc_type,
                                                  const std::string& message,
                                                  Opm::Parallel::Communication comm)
@@ -153,8 +139,7 @@ inline void logAndCheckForExceptionsAndThrow(Opm::DeferredLogger& deferred_logge
     if (exc_type != Opm::ExceptionType::NONE && comm.size() > 1) {
         deferred_logger.error("[Exception on rank " + std::to_string(comm.rank()) + "]: " + message);
     }
-    // Agree on the exception type before the (blocking) gather of the log
-    // messages, so that a rank that failed alone does not wait in the gather.
+    // Before the blocking gather, so that a rank that failed alone aborts.
     const auto global_exc = _globalExceptionType(exc_type, message, comm);
     Opm::DeferredLogger global_deferredLogger = gatherDeferredLogger(deferred_logger, comm);
 
@@ -178,8 +163,7 @@ inline void logAndCheckForProblemsAndThrow(Opm::DeferredLogger& deferred_logger,
     if (exc_type != Opm::ExceptionType::NONE && comm.size() > 1) {
         deferred_logger.problem("[Exception on rank " + std::to_string(comm.rank()) + "]: " + message);
     }
-    // Agree on the exception type before the (blocking) gather of the log
-    // messages, so that a rank that failed alone does not wait in the gather.
+    // Before the blocking gather, so that a rank that failed alone aborts.
     const auto global_exc = _globalExceptionType(exc_type, message, comm);
     Opm::DeferredLogger global_deferredLogger = gatherDeferredLogger(deferred_logger, comm);
 

@@ -104,8 +104,7 @@ BOOST_AUTO_TEST_CASE(MaxOverRanks)
                                                        /*where=*/"test"),
                       0);
 
-    // Rank 0 alone holds one. All ranks take part, so nothing is aborted and
-    // every rank learns about it.
+    // Rank 0 alone holds one; all ranks take part, so nothing is aborted.
     const bool failed = cc.rank() == 0;
     BOOST_CHECK_EQUAL(Opm::detail::maxOverRanksOrAbort(cc,
                                                        /*value=*/failed ? 3 : 0,
@@ -156,9 +155,6 @@ BOOST_AUTO_TEST_CASE(AllRanksFailed)
     BOOST_CHECK_EQUAL(cc.sum(1), cc.size());
 }
 
-// A "parallel try-catch region" is the code between the macros
-// OPM_BEGIN_PARALLEL_TRY_CATCH and OPM_END_PARALLEL_TRY_CATCH: an exception
-// thrown in it on any rank is thrown again on every rank at its end.
 BOOST_AUTO_TEST_CASE(ParallelTryCatchRegion)
 {
     const auto cc = comm();
@@ -189,14 +185,10 @@ BOOST_AUTO_TEST_CASE(ParallelTryCatchRegion)
     BOOST_CHECK_EQUAL(cc.sum(1), cc.size());
 }
 
-// Rank 0 fails alone: the other ranks never report a failure, so rank 0 must
-// abort the run after the time limit. The run ends in MPI_Abort(), which ends
-// the whole test program: the test cases after it would not run, and the
-// program would report a failure. So this case is disabled in the normal run
-// of the test, and has a ctest entry of its own, which checks the abort
-// message. ("* disabled()" is how Boost.Test
-// attaches a decorator to a test case: the case is skipped unless it is asked
-// for by name with --run_test.)
+// The cases below end in MPI_Abort(), so they are disabled here and run by
+// ctest entries of their own (parallelUnitTests.cmake).
+
+// Rank 0 fails alone.
 BOOST_AUTO_TEST_CASE(LoneFailureAborts, * boost::unit_test::disabled())
 {
     const auto cc = comm();
@@ -209,20 +201,14 @@ BOOST_AUTO_TEST_CASE(LoneFailureAborts, * boost::unit_test::disabled())
                                               /*where=*/"in the unit test");
     }
     else {
-        // Stay away from the agreement for much longer than rank 0's time
-        // limit of 1 s. The abort by rank 0 ends this sleep early.
+        // Ended by the abort on rank 0.
         std::this_thread::sleep_for(std::chrono::seconds{20});
     }
     BOOST_ERROR("The run should have been aborted");
 }
 
-// Rank 0 fails a time step alone and waits in the barrier of
-// abortIfNotAllRanksFailed(), while the other ranks go on and reach the end
-// of a parallel try-catch region, where maxOverRanksOrAbort() takes the
-// maximum. The two calls must not be matched with each other: rank 0 must
-// abort after its time limit, while the other ranks (which have no exception,
-// and so no time limit) wait until the abort ends them. Disabled in the normal
-// run for the same reason as LoneFailureAborts, with a ctest entry of its own.
+// Rank 0 waits in the barrier of a failed time step, the others take the
+// maximum at the end of a region. The two must not match.
 BOOST_AUTO_TEST_CASE(BarrierMeetsRegionEnd, * boost::unit_test::disabled())
 {
     const auto cc = comm();
@@ -244,13 +230,8 @@ BOOST_AUTO_TEST_CASE(BarrierMeetsRegionEnd, * boost::unit_test::disabled())
     BOOST_ERROR("The run should have been aborted");
 }
 
-// Rank 0 throws inside a parallel try-catch region, while the other ranks
-// wait in a blocking collective call further down in the same region, on the
-// simulation's communicator. Rank 0 never makes that call, so the other ranks
-// never reach the end of the region. Rank 0 must abort at the end of the
-// region after its time limit, with the message of its exception. Disabled in
-// the normal run for the same reason as LoneFailureAborts, with a ctest entry
-// of its own.
+// Rank 0 throws in a region; the others block in a collective call further
+// down in it.
 BOOST_AUTO_TEST_CASE(RegionEndFailureAborts, * boost::unit_test::disabled())
 {
     const auto cc = comm();
@@ -268,14 +249,8 @@ BOOST_AUTO_TEST_CASE(RegionEndFailureAborts, * boost::unit_test::disabled())
     BOOST_ERROR("The run should have been aborted");
 }
 
-// The last rank alone ends the run with an exception, and checks the other
-// ranks in checkAllMPIProcesses(), as FlowMain does. The other ranks never
-// get there. The last rank must abort after its time limit, with the message
-// of its exception. On a rank other than 0 this needs the safety net: the
-// check without it sends one int to rank 0, and MPI reports a send that small
-// as complete as soon as it has taken the data, even if rank 0 never posts the
-// receive. Disabled in the normal run for the same reason as
-// LoneFailureAborts, with a ctest entry of its own.
+// The last rank alone ends the run. Without the safety net its small send to
+// rank 0 completes even if rank 0 never receives it.
 BOOST_AUTO_TEST_CASE(LoneFailureOnLastRankAborts, * boost::unit_test::disabled())
 {
     const auto cc = comm();
@@ -288,20 +263,14 @@ BOOST_AUTO_TEST_CASE(LoneFailureOnLastRankAborts, * boost::unit_test::disabled()
         Opm::detail::checkAllMPIProcesses("failure on the last rank only");
     }
     else {
-        // Much longer than the time limit of 1 s, and than the 9 s of the
-        // check without the safety net. The abort ends this sleep early.
+        // Longer than the 9 s of the check without the safety net.
         std::this_thread::sleep_for(std::chrono::seconds{20});
     }
     BOOST_ERROR("The run should have been aborted");
 }
 
-// Rank 0 ends the run with an exception and checks the other ranks in
-// checkAllMPIProcesses(), while the other ranks failed a time step and wait
-// in the barrier of abortIfNotAllRanksFailed() before they retry it. The two
-// waits must not be matched with each other: after them, rank 0 would stop
-// and the other ranks would go on, out of step. Both sides must abort after
-// the time limit instead. Disabled in the normal run for the same reason as
-// LoneFailureAborts, with a ctest entry of its own.
+// Rank 0 ends the run while the others wait to retry a failed time step. The
+// two barriers must not match.
 BOOST_AUTO_TEST_CASE(BarrierMeetsRunEnd, * boost::unit_test::disabled())
 {
     const auto cc = comm();

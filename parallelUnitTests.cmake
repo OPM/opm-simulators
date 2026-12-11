@@ -89,15 +89,9 @@ opm_add_test(test_parallel_exception_sync
     4
 )
 
-# One rank fails alone, and must abort the run with a message. This entry
-# runs the binary of the entry above (EXE_TARGET, so no SOURCES), only its
-# test case LoneFailureAborts. An aborted run never exits with 0, so the test
-# passes when its output matches PASS_REGULAR_EXPRESSION instead, whatever
-# the exit code. It fails, whatever else the output says, when it matches
-# FAIL_REGULAR_EXPRESSION: the message of a rank that came back from its
-# wait instead of being ended by the abort. A rank that hangs instead of
-# aborting fails on the TIMEOUT, after a minute rather than after ctest's
-# default of 1500 s.
+# The cases below must abort the run, so each runs alone and passes on its
+# abort message, whatever the exit code. FAIL_REGULAR_EXPRESSION catches a
+# rank that returned from its wait, TIMEOUT a rank that hangs.
 opm_add_test(test_parallel_exception_sync_abort
   EXE_TARGET
     test_parallel_exception_sync
@@ -117,10 +111,6 @@ set_tests_properties(parallel_exception_sync_abort
     "The run should have been aborted"
 )
 
-# Rank 0 waits in the barrier for a failed time step while the other ranks
-# take the maximum at the end of a parallel try-catch region. Rank 0 must
-# abort with its message, as above, and no rank may come back from its wait:
-# the barrier and the maximum must not be matched with each other.
 opm_add_test(test_parallel_exception_sync_barrier_vs_region
   EXE_TARGET
     test_parallel_exception_sync
@@ -140,10 +130,6 @@ set_tests_properties(parallel_exception_sync_barrier_vs_region
     "The run should have been aborted"
 )
 
-# Rank 0 throws inside a parallel try-catch region while the other ranks wait
-# in a blocking collective call further down in the region. Rank 0 must abort
-# at the end of the region with the message of its exception. The pattern
-# covers two lines of that message: where rank 0 waited, and the exception.
 opm_add_test(test_parallel_exception_sync_region_end
   EXE_TARGET
     test_parallel_exception_sync
@@ -163,9 +149,6 @@ set_tests_properties(parallel_exception_sync_region_end
     "The run should have been aborted"
 )
 
-# The last rank alone ends the run with an exception and checks the other
-# ranks in checkAllMPIProcesses(), as FlowMain does. It must abort with the
-# message of its exception, although it is not rank 0.
 opm_add_test(test_parallel_exception_sync_last_rank
   EXE_TARGET
     test_parallel_exception_sync
@@ -185,9 +168,6 @@ set_tests_properties(parallel_exception_sync_last_rank
     "The run should have been aborted"
 )
 
-# Rank 0 ends the run with an exception while the other ranks failed a time
-# step and wait before they retry it. The two waits must not release each
-# other: the run must be aborted, by either side.
 opm_add_test(test_parallel_exception_sync_barrier_vs_run_end
   EXE_TARGET
     test_parallel_exception_sync

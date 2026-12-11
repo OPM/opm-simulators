@@ -34,8 +34,6 @@ namespace {
 
 #if HAVE_MPI
 // Cached as an attribute of the communicator the safety net is enabled for.
-// The duplicates are made once, where all ranks are in step (MPI_Comm_dup is
-// collective); see the header for why three are needed.
 struct SyncState
 {
     MPI_Comm barrier_comm = MPI_COMM_NULL;
@@ -81,13 +79,8 @@ const SyncState* syncState(const Opm::Parallel::Communication& comm)
                                             const std::string& message,
                                             const std::string& where)
 {
-    // Written to std::cerr, not to OpmLog. This rank may be any rank, and on
-    // ranks other than 0 OpmLog has no output by default. And MPI_Abort()
-    // ends the process without flushing the log files.
-    //
-    // The message is built first and written in one piece: std::cerr writes
-    // each << on its own, and when several ranks abort at the same time, the
-    // pieces of different ranks could otherwise be mixed in the output.
+    // std::cerr, in one piece: OpmLog prints on rank 0 only and is not flushed
+    // by MPI_Abort(), and pieces from several ranks could interleave.
     std::ostringstream text;
     text << "\nError: rank " << rank << " failed, and the other ranks of this "
          << "process group did not report a failure within "
@@ -101,8 +94,7 @@ const SyncState* syncState(const Opm::Parallel::Communication& comm)
     std::abort(); // not reached
 }
 
-// Wait for a nonblocking collective call. With \c bounded set, give up after
-// the time limit and abort the run.
+// With \c bounded set, abort the run after the time limit.
 template <class Future>
 void waitOrAbort(Future& future,
                  const bool bounded,

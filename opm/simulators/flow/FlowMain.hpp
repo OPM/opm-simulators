@@ -58,8 +58,7 @@ struct EnableLoggingFalloutWarning { static constexpr bool value = false; };
 struct OutputInterval { static constexpr int value = 1; };
 // Stop after this report step; negative means run to the end of the schedule
 struct EndStep { static constexpr int value = -1; };
-// Seconds an MPI process that has failed waits for the other processes of
-// the run to report a failure too, before it aborts the run
+// Seconds a failed MPI process waits for the others before it aborts the run
 struct ParallelFailureTimeout { static constexpr int value = 120; };
 // Set global debug verbosity level
 struct DebugVerbosityLevel { static constexpr int value = 1; };
