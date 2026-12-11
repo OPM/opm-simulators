@@ -526,6 +526,10 @@ namespace Opm
         // wellbore mixture, consistent with well_fluid_state_
         EvalWell wellbore_volume_ratio_{1.0};
 
+        // the volume ratio at the beginning of the time step, kept by stopped wells and wells
+        // under a zero rate target so that a pressure change alone does not drive flow
+        Scalar wellbore_volume_ratio_initial_{1.0};
+
         // temperature and salt concentration of the first perforated cell,
         // used as explicit quantities for the wellbore fluid state
         typename Base::FSInfo first_perf_fs_info_{Scalar{288.71}, // 60 Fahrenheit

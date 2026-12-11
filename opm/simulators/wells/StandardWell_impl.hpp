@@ -41,8 +41,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
-#include <numeric>
 #include <numbers>
+#include <numeric>
 #include <tuple>
 
 #include <fmt/format.h>
@@ -449,15 +449,20 @@ namespace Opm
         // accumulate resWell_ and duneD_ in parallel to get effects of all perforations (might be distributed)
         this->linSys_.sumDistributed(this->parallel_well_info_.communication());
 
+        const bool stopped_or_zero_target = this->stoppedOrZeroRateTarget(groupStateHelper);
+
+        // The in-situ wellbore volume is converted to surface conditions with the volume ratio of
+        // the wellbore mixture. The ratio is explicit: its derivative, scaled by 1/ratio^2, is
+        // large for gassy wells and costs many Newton iterations.
+        const Scalar volume_ratio = stopped_or_zero_target ? wellbore_volume_ratio_initial_
+                                                           : getValue(wellbore_volume_ratio_);
+        const Scalar wellbore_surface_volume = wellbore_volume / volume_ratio;
+
         // add vol * dF/dt + Q to the well equations;
         for (int componentIdx = 0; componentIdx < numWellConservationEq; ++componentIdx) {
             EvalWell resWell_loc(0.0);
             if (FluidSystem::numActivePhases() > 1) {
                 assert(dt > 0);
-                // The in-situ wellbore volume is converted to surface conditions with the volume
-                // ratio of the wellbore mixture. The ratio is explicit: its derivative, scaled by
-                // 1/ratio^2, is large for gassy wells and costs many Newton iterations.
-                const auto wellbore_surface_volume = wellbore_volume / getValue(wellbore_volume_ratio_);
                 resWell_loc += (this->primary_variables_.surfaceVolumeFraction(componentIdx) * wellbore_surface_volume -
                                 this->fluids_initial_[componentIdx]) * regularization_factor / dt;
             }
@@ -469,7 +474,6 @@ namespace Opm
                                  this->linSys_);
         }
 
-        const bool stopped_or_zero_target = this->stoppedOrZeroRateTarget(groupStateHelper);
         {
             // When solving_with_zero_rate=true (called from solveWellWithZeroRate),
             // we use an empty GroupState to isolate the well from group constraints during assembly.
@@ -1449,7 +1453,6 @@ namespace Opm
         // the temperature and salt concentration of the first perforated cell are
         // treated explicitly, so they are only updated at the beginning of the time step
         first_perf_fs_info_ = this->getFirstPerfCellConditions(simulator);
-        // updatePrimaryVariables() also updates the wellbore fluid state
         updatePrimaryVariables(groupStateHelper);
         computeWellConnectionPressures(simulator, groupStateHelper);
         this->computeInitialFluids();
@@ -1900,9 +1903,6 @@ namespace Opm
         }
 
         this->primary_variables_.checkFinite(deferred_logger, "updating from well state");
-
-        // computeInitialFluids() uses the wellbore fluid state of these primary variables
-        updateWellFluidState();
     }
 
 
@@ -2784,7 +2784,9 @@ namespace Opm
     StandardWell<TypeTag>::
     computeInitialFluids()
     {
-        const Scalar wellbore_surface_volume = wellbore_volume / getValue(wellbore_volume_ratio_);
+        updateWellFluidState();
+        wellbore_volume_ratio_initial_ = getValue(wellbore_volume_ratio_);
+        const Scalar wellbore_surface_volume = wellbore_volume / wellbore_volume_ratio_initial_;
         for (int eq_idx = 0; eq_idx < this->numConservationQuantities(); ++eq_idx) {
             fluids_initial_[eq_idx] = wellbore_surface_volume * getValue(this->primary_variables_.surfaceVolumeFraction(eq_idx));
         }
