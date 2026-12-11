@@ -100,6 +100,8 @@ public:
     std::optional<Scalar> liquidTarget(const std::string& group_name) const;
     std::optional<Scalar> maxAlq(const std::string& group_name);
     std::optional<Scalar> maxTotalGasRate(const std::string& group_name);
+    //! Number of groups with limits relevant to gas lift; their indices are 0 .. numGroups()-1.
+    int numGroups() const { return next_group_idx_; }
     Scalar oilRate(const std::string& group_name) const;
     std::optional<Scalar> oilTarget(const std::string& group_name) const;
     static const std::string rateToString(Rate rate);

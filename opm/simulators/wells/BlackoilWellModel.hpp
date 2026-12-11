@@ -589,6 +589,12 @@ template<class Scalar> class WellContributions;
             // create the well container
             void createWellContainer(const int report_step) override;
 
+            // Puts a distributed well that its ranks hold in different states
+            // (shut, stopped, open) in the most closed of them on all: removes it from
+            // wells_to_create, or stops it in the well state. Collective over all ranks.
+            void agreeDistributedWellStatus_(std::vector<int>& wells_to_create,
+                                             DeferredLogger& deferred_logger);
+
             WellInterfacePtr
             createWellPointer(const int wellID,
                               const int report_step) const;
@@ -619,6 +625,9 @@ template<class Scalar> class WellContributions;
 
             // A flag to tell the convergence report whether we need to take another newton step
             bool network_needs_more_balancing_force_another_newton_iteration_{false};
+
+            // Whether the warning about --matrix-add-well-contributions with distributed wells was issued
+            bool matrix_add_distributed_warned_{false};
 
             std::vector<Scalar> B_avg_{};
 

@@ -29,6 +29,7 @@
 #include <opm/simulators/wells/BlackoilWellModelNetwork.hpp>
 #endif
 
+#include <opm/common/ErrorMacros.hpp>
 #include <opm/common/TimingMacros.hpp>
 #include <opm/common/utility/numeric/RootFinders.hpp>
 
@@ -177,6 +178,9 @@ update(const bool mandatory_network_balance,
                 break;
             }
 
+            // A rank leaving this loop at a failing well would meet the next distributed
+            // well's collectives, and the global ones below, alone: finish, then fail together.
+            std::string failed_wells;
             for (const auto& well : well_model_) {
                 if (!well->wellEcl().predictionMode()) {
                      continue;
@@ -189,7 +193,7 @@ update(const bool mandatory_network_balance,
                 }
 
                 const auto it = this->nodePressures(*domain).find(well->wellEcl().groupName());
-                if (it != this->nodePressures(*domain).end()) {
+                if (it != this->nodePressures(*domain).end()) try {
                     well->prepareWellBeforeAssembling(well_model_.simulator(),
                                                       dt,
                                                       well_model_.groupStateHelper(),
@@ -213,7 +217,15 @@ update(const bool mandatory_network_balance,
                             }
                         }
                     }
+                } catch (const std::exception& e) {
+                    failed_wells += fmt::format(" {} ({})", well->name(), e.what());
                 }
+            }
+            if (comm.max(failed_wells.empty() ? 0 : 1) > 0) {
+                const std::string msg = failed_wells.empty()
+                    ? std::string{"A well solve in the network update failed on another rank"}
+                    : "Well solves in the network update failed:" + failed_wells;
+                OPM_THROW_NOLOG(NumericalProblem, msg);
             }
             well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
         }

@@ -48,6 +48,7 @@
 #include <opm/simulators/wells/ParallelWBPCalculation.hpp>
 #include <opm/simulators/wells/VFPProperties.hpp>
 #include <opm/simulators/wells/WellFractureFlowSplit.hpp>
+#include <opm/simulators/wells/WellHelpers.hpp>
 #include <opm/simulators/wells/GroupStateHelper.hpp>
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
@@ -60,10 +61,13 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstddef>
+#include <exception>
 #include <iomanip>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include <fmt/format.h>
@@ -432,6 +436,25 @@ namespace Opm {
             // Wells are active if they are active wells on at least one process.
             const Grid& grid = simulator_.vanguard().grid();
             this->wells_active_ = grid.comm().max(!this->well_container_.empty());
+
+            // Adding the well contributions to the matrix only includes the couplings between
+            // perforations on the same process, so the linear system is inexact for wells
+            // distributed over several processes.
+            if (this->param_.matrix_add_well_contributions_ && !this->matrix_add_distributed_warned_) {
+                const bool anyDistributed = grid.comm().max(
+                    std::ranges::any_of(this->well_container_, [](const auto& well)
+                                        { return well->parallelWellInfo().communication().size() > 1; }));
+                if (anyDistributed) {
+                    this->matrix_add_distributed_warned_ = true;
+                    if (grid.comm().rank() == 0) {
+                        OpmLog::warning("Option --matrix-add-well-contributions=true with wells distributed "
+                                        "over several processes: the couplings between perforations on "
+                                        "different processes are not included in the linear system, which "
+                                        "may slow down the nonlinear convergence. Consider "
+                                        "--matrix-add-well-contributions=false.");
+                    }
+                }
+            }
 
             // do the initialization for all the wells
             // TODO: to see whether we can postpone of the intialization of the well containers to
@@ -920,6 +943,11 @@ namespace Opm {
 
         well_container_.clear();
 
+        // The wells to put in the container. The processes of a distributed well agree on
+        // its status before any of them constructs it, as the construction is collective
+        // over the processes of the well.
+        std::vector<int> wells_to_create;
+
         if (nw > 0) {
             well_container_.reserve(nw);
 
@@ -1094,13 +1122,7 @@ namespace Opm {
                     continue;
                 }
 
-                well_container_.emplace_back(this->createWellPointer(w, report_step));
-
-                if (ws.status == Well::Status::STOP) {
-                    well_container_.back()->stopWell();
-                    this->well_close_times_.erase(well_name);
-                    this->well_open_times_.erase(well_name);
-                }
+                wells_to_create.push_back(w);
             }
 
             if (!wcycle.empty()) {
@@ -1121,6 +1143,19 @@ namespace Opm {
             }
         }
 
+        this->agreeDistributedWellStatus_(wells_to_create, local_deferredLogger);
+
+        for (const int w : wells_to_create) {
+            well_container_.emplace_back(this->createWellPointer(w, report_step));
+
+            if (this->wellState().well(w).status == Well::Status::STOP) {
+                well_container_.back()->stopWell();
+                const auto& well_name = this->wells_ecl_[w].name();
+                this->well_close_times_.erase(well_name);
+                this->well_open_times_.erase(well_name);
+            }
+        }
+
         this->well_container_generic_.clear();
         for (auto& w : well_container_) {
             this->well_container_generic_.push_back(w.get());
@@ -1129,6 +1164,56 @@ namespace Opm {
         this->network_.initialize(report_step);
 
         this->wbp_.registerOpenWellsForWBPCalculation();
+    }
+
+
+    template<typename TypeTag>
+    void
+    BlackoilWellModel<TypeTag>::
+    agreeDistributedWellStatus_(std::vector<int>& wells_to_create,
+                                DeferredLogger& deferred_logger)
+    {
+        const auto& comm = simulator_.vanguard().grid().comm();
+        if (comm.size() < 2) {
+            return;
+        }
+        using wellhelpers::LocalWellStatus;
+        const int nw = this->numLocalWells();
+        std::vector<LocalWellStatus> local(nw, LocalWellStatus::Shut);
+        for (const int w : wells_to_create) {
+            local[w] = this->wellState().well(w).status == WellStatus::STOP
+                ? LocalWellStatus::Stopped : LocalWellStatus::Open;
+        }
+        std::vector<int> distributed;
+        std::vector<std::pair<std::size_t, LocalWellStatus>> status;
+        for (int w = 0; w < nw; ++w) {
+            if (this->local_parallel_well_info_[w].get().communication().size() > 1) {
+                distributed.push_back(w);
+                status.emplace_back(this->wells_ecl_[w].seqIndex(), local[w]);
+            }
+        }
+        const auto agreed = wellhelpers::agreeDistributedWellStatus(status, this->schedule().numWells(), comm);
+
+        constexpr std::array<std::string_view, 3> names{"shut", "stopped", "open"};
+        for (std::size_t k = 0; k < distributed.size(); ++k) {
+            const int w = distributed[k];
+            if (local[w] <= agreed[k]) {
+                continue;
+            }
+            const auto& name = this->wells_ecl_[w].name();
+            const auto local_name = names[static_cast<int>(local[w])];
+            const auto agreed_name = names[static_cast<int>(agreed[k])];
+            deferred_logger.warning("DISTRIBUTED_WELL_STATUS",
+                                    fmt::format("Well {} is {} on rank {} but {} on another of its ranks; "
+                                                "it is {} on all of them.",
+                                                name, local_name, comm.rank(), agreed_name, agreed_name));
+            if (agreed[k] == LocalWellStatus::Stopped) {
+                this->wellState().stopWell(w);
+            } else {
+                std::erase(wells_to_create, w);
+                this->wellState().shutWell(w);
+            }
+        }
     }
 
 
@@ -1547,10 +1632,22 @@ namespace Opm {
     prepareWellsBeforeAssembling(const double dt)
     {
         OPM_TIMEFUNCTION();
+        // A rank that left this loop at a failing well would meet the next
+        // distributed well's collectives alone: finish it, then fail together.
+        std::string failed;
         for (auto& well : well_container_) {
-            well->prepareWellBeforeAssembling(
-                simulator_, dt, this->groupStateHelper(), this->wellState()
-            );
+            try {
+                well->prepareWellBeforeAssembling(
+                    simulator_, dt, this->groupStateHelper(), this->wellState()
+                );
+            } catch (const std::exception& e) {
+                failed += fmt::format(" {} ({})", well->name(), e.what());
+            }
+        }
+        if (this->comm().max(failed.empty() ? 0 : 1) > 0) {
+            const std::string msg = failed.empty() ? std::string{"A well solve failed on another rank"}
+                                                   : "Well solves failed:" + failed;
+            OPM_THROW_NOLOG(NumericalProblem, msg);
         }
     }
 
@@ -1566,9 +1663,20 @@ namespace Opm {
         // on one of them (WetGasPvt::saturationPressure might throw if not converged)
         OPM_BEGIN_PARALLEL_TRY_CATCH();
 
+        // Each rank goes through all its wells, so the distributed ones stay in step.
+        std::exception_ptr failure;
         for (auto& well: well_container_) {
-            well->assembleWellEqWithoutIteration(simulator_, this->groupStateHelper(), dt, this->wellState(),
-                                                 /*solving_with_zero_rate=*/false);
+            try {
+                well->assembleWellEqWithoutIteration(simulator_, this->groupStateHelper(), dt, this->wellState(),
+                                                     /*solving_with_zero_rate=*/false);
+            } catch (...) {
+                if (!failure) {
+                    failure = std::current_exception();
+                }
+            }
+        }
+        if (failure) {
+            std::rethrow_exception(failure);
         }
         OPM_END_PARALLEL_TRY_CATCH_LOG(deferred_logger, "BlackoilWellModel::assembleWellEqWithoutIteration failed: ",
                                        this->terminal_output_, grid().comm());
@@ -2232,7 +2340,11 @@ namespace Opm {
                         simulator_, this->groupStateHelper(), this->wellState()
                     );
                 } catch (const std::exception& e) {
-                    const std::string msg = "Compute initial well solution for " + well->name() + " initially failed. Continue with the previous rates";
+                    const std::string msg = fmt::format("Compute initial well solution for {} initially failed "
+                                                        "(rank {} of {} sharing it: {}). Continue with the previous rates",
+                                                        well->name(),
+                                                        well->parallelWellInfo().communication().rank(),
+                                                        well->parallelWellInfo().communication().size(), e.what());
                     deferred_logger.warning("WELL_INITIAL_SOLVE_FAILED", msg);
                 }
             }

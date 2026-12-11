@@ -27,7 +27,16 @@
 
 #include <opm/simulators/linalg/BCRSMatrix.hpp>
 
+#include <opm/simulators/utils/ParallelCommunication.hpp>
+
+#if HAVE_MPI
+#include <mpi.h>
+#endif
+
+#include <cstddef>
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace Opm {
 
@@ -38,6 +47,36 @@ enum class WellProducerCMode : std::uint16_t;
 enum class WellInjectorCMode : std::uint16_t;
 
 namespace wellhelpers {
+
+/// \brief A non-blocking, in-place sum over the processes sharing a distributed well.
+///
+/// Used to overlap the reduction of B x for distributed wells with other work
+/// (the reservoir part of the operator application). Copies never take over a
+/// pending reduction.
+template<typename Scalar>
+class NonBlockingWellSum
+{
+public:
+    NonBlockingWellSum() = default;
+    NonBlockingWellSum(const NonBlockingWellSum&) {}
+    NonBlockingWellSum& operator=(const NonBlockingWellSum&)
+    {
+        wait();
+        return *this;
+    }
+    ~NonBlockingWellSum() { wait(); }
+
+    //! \brief Start summing data[0..size) over comm. The data must not be accessed until wait().
+    void start(Scalar* data, std::size_t size, const Parallel::Communication& comm);
+
+    //! \brief Wait for the reduction started by start(), if any.
+    void wait();
+
+private:
+#if HAVE_MPI
+    MPI_Request request_ = MPI_REQUEST_NULL;
+#endif
+};
 
 /// \brief A wrapper around the B matrix for distributed wells
 ///
@@ -97,6 +136,23 @@ bool rateControlWithZeroProdTarget(const WellProductionControls& controls,
 /// Helper to check whether the well is under zero injection rate control
 bool rateControlWithZeroInjTarget(const WellInjectionControls& controls,
                                   WellInjectorCMode mode);
+
+/// Status of a well on a process, ordered from the most closed (shut: not in the
+/// well container) to the most open.
+enum class LocalWellStatus : int { Shut = 0, Stopped = 1, Open = 2 };
+
+/// \brief The most closed status in which the processes sharing a distributed well hold it.
+///
+/// \param status For distributed wells on this process: the index of the well in the
+///               schedule (Well::seqIndex()) and its status on this process.
+/// \param num_wells Number of wells in the schedule.
+/// \param comm Communicator of all processes.
+/// \return The agreed status for each entry of \p status.
+/// Collective over \p comm, to be called by all processes, also those without distributed wells.
+std::vector<LocalWellStatus>
+agreeDistributedWellStatus(const std::vector<std::pair<std::size_t, LocalWellStatus>>& status,
+                           std::size_t num_wells,
+                           const Parallel::Communication& comm);
 
 } // namespace wellhelpers
 } // namespace Opm

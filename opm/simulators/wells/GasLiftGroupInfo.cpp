@@ -681,7 +681,9 @@ initializeGroupRatesRecursive_(const Group& group)
                 const Well *well = (itr->second).first;
                 assert(well); // Should never be nullptr
                 const int index = (itr->second).second;
-                if (well->isProducer()) {
+                // A distributed well is in ecl_wells_ on all its processes; the rates
+                // are summed over the processes below, so only its owner adds them.
+                if (well->isProducer() && this->well_state_.wellIsOwned(index, well_name)) {
                     auto [sw_oil_rate, sw_gas_rate, sw_water_rate, sw_oil_pot, sw_gas_pot, sw_water_pot] = getProducerWellRates_(well, index);
                     auto sw_alq = this->well_state_.well(well_name).alq_state.get();
                     const Scalar factor = well->getEfficiencyFactor() *
