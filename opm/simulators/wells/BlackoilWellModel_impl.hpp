@@ -1762,7 +1762,8 @@ namespace Opm {
     BlackoilWellModel<TypeTag>::
     recoverWellSolutionAndUpdateWellState(const BVector& x)
     {
-        auto loggerGuard = this->groupStateHelper().pushLogger();
+        // The region end gathers the messages, also when all ranks throw.
+        auto loggerGuard = this->groupStateHelper().pushLogger(/*do_mpi_gather=*/false);
         OPM_BEGIN_PARALLEL_TRY_CATCH();
         {
             for (const auto& well : well_container_) {
@@ -1776,8 +1777,10 @@ namespace Opm {
                                                             this->groupStateHelper(), this->wellState());
             }
         }
-        OPM_END_PARALLEL_TRY_CATCH("recoverWellSolutionAndUpdateWellState() failed: ",
-                                   simulator_.vanguard().grid().comm());
+        OPM_END_PARALLEL_TRY_CATCH_LOG(this->groupStateHelper().deferredLogger(),
+                                       "recoverWellSolutionAndUpdateWellState() failed: ",
+                                       this->terminal_output_,
+                                       simulator_.vanguard().grid().comm());
     }
 
 
