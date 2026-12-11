@@ -323,6 +323,7 @@ class BlackOilDiffusionIntensiveQuantities<TypeTag, /*enableDiffusion=*/true>
     using IntensiveQuantities = GetPropType<TypeTag, Properties::IntensiveQuantities>;
     using Indices = GetPropType<TypeTag, Properties::Indices>;
     static constexpr bool enableBioeffects = getPropValue<TypeTag, Properties::EnableBioeffects>();
+    static constexpr bool enableSolvent = getPropValue<TypeTag, Properties::EnableSolvent>();
     using BioeffectsModule = BlackOilBioeffectsModule<TypeTag, enableBioeffects>;
 
     enum { numPhases = FluidSystem::numPhases };
@@ -464,6 +465,18 @@ protected:
             // no diffusion in water for blackoil models
             if (!FluidSystem::enableDissolvedGasInWater() && FluidSystem::waterPhaseIdx == phaseIdx) {
                 continue;
+            }
+
+            // Gas + water + solvent: the solvent module computes the diffusion in the
+            // gaseous phase, so do not ask the gas PVT model for coefficients.
+            if constexpr (enableSolvent) {
+                if (FluidSystem::gasPhaseIdx == phaseIdx &&
+                    !FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx))
+                {
+                    tortuosity_[phaseIdx] = 0.0;
+                    diffusionCoefficient_[phaseIdx].fill(0.0);
+                    continue;
+                }
             }
 
             // Based on Millington, R. J., & Quirk, J. P. (1961).
