@@ -12,20 +12,21 @@
 --                 FIELD
 --        /       |      |      \
 --      PLAT     VGRP   RGRP   IGRP
---     /    \
---   MANI   SUB
+--     /    \                  /    \
+--   MANI   SUB              IMANI  ISUB
 --
 -- Wells by group:
 --   MANI: PROD  WINJ  GINJ           SUB:  SWINJ SGINJ
 --   VGRP: VPROD VWINJ VWINJ2 VGINJ   RGRP: RWINJ RWINJ2 RGINJ
---   IGRP: IPROD IGINJ IGINJ2
+--   IMANI: IPROD IGINJ IGINJ2        ISUB: ISGINJ
 --
 -- PROD, VPROD and IPROD are producers, the wells ending in WINJ or WINJ2
 -- inject water, and those ending in GINJ or GINJ2 inject gas.
 -- SUB has its own gas injection control and none for water, so a water
 -- scaling at PLAT reaches SWINJ and a gas scaling stops at SUB.
 -- VGRP has a VREP limit for water, and RGRP a RESV limit for water; both
--- inject gas too. IGRP reinjects the gas it produces (REIN).
+-- inject gas too. IGRP reinjects the gas it produces (REIN). ISUB has a
+-- group efficiency factor of 0.5 (GEFAC), and no control of its own.
 -- The wells ending in 2 are for tests with a well under its own control.
 --
 RUNSPEC
@@ -179,31 +180,34 @@ SCHEDULE
 -- =============================================================================
 
 GRUPTREE
- 'PLAT' 'FIELD' /
- 'MANI' 'PLAT'  /
- 'SUB'  'PLAT'  /
- 'VGRP' 'FIELD' /
- 'RGRP' 'FIELD' /
- 'IGRP' 'FIELD' /
+ 'PLAT'  'FIELD' /
+ 'MANI'  'PLAT'  /
+ 'SUB'   'PLAT'  /
+ 'VGRP'  'FIELD' /
+ 'RGRP'  'FIELD' /
+ 'IGRP'  'FIELD' /
+ 'IMANI' 'IGRP'  /
+ 'ISUB'  'IGRP'  /
 /
 
 WELSPECS
--- Well    Group   I  J  Ref_depth  Phase
- 'PROD'    'MANI'  3  3  2010       'OIL'   /
- 'WINJ'    'MANI'  1  1  2010       'WATER' /
- 'GINJ'    'MANI'  5  1  2010       'GAS'   /
- 'SWINJ'   'SUB'   1  5  2010       'WATER' /
- 'SGINJ'   'SUB'   5  5  2010       'GAS'   /
- 'VPROD'   'VGRP'  2  2  2010       'OIL'   /
- 'VWINJ'   'VGRP'  4  4  2010       'WATER' /
- 'VGINJ'   'VGRP'  2  4  2010       'GAS'   /
- 'RWINJ'   'RGRP'  4  2  2010       'WATER' /
- 'RGINJ'   'RGRP'  3  5  2010       'GAS'   /
- 'VWINJ2'  'VGRP'  4  5  2010       'WATER' /
- 'RWINJ2'  'RGRP'  4  1  2010       'WATER' /
- 'IPROD'   'IGRP'  3  2  2010       'GAS'   /
- 'IGINJ'   'IGRP'  5  3  2010       'GAS'   /
- 'IGINJ2'  'IGRP'  5  4  2010       'GAS'   /
+-- Well    Group    I  J  Ref_depth  Phase
+ 'PROD'    'MANI'   3  3  2010       'OIL'   /
+ 'WINJ'    'MANI'   1  1  2010       'WATER' /
+ 'GINJ'    'MANI'   5  1  2010       'GAS'   /
+ 'SWINJ'   'SUB'    1  5  2010       'WATER' /
+ 'SGINJ'   'SUB'    5  5  2010       'GAS'   /
+ 'VPROD'   'VGRP'   2  2  2010       'OIL'   /
+ 'VWINJ'   'VGRP'   4  4  2010       'WATER' /
+ 'VGINJ'   'VGRP'   2  4  2010       'GAS'   /
+ 'RWINJ'   'RGRP'   4  2  2010       'WATER' /
+ 'RGINJ'   'RGRP'   3  5  2010       'GAS'   /
+ 'VWINJ2'  'VGRP'   4  5  2010       'WATER' /
+ 'RWINJ2'  'RGRP'   4  1  2010       'WATER' /
+ 'IPROD'   'IMANI'  3  2  2010       'GAS'   /
+ 'IGINJ'   'IMANI'  5  3  2010       'GAS'   /
+ 'IGINJ2'  'IMANI'  5  4  2010       'GAS'   /
+ 'ISGINJ'  'ISUB'   5  2  2010       'GAS'   /
 /
 
 COMPDAT
@@ -223,6 +227,12 @@ COMPDAT
  'IPROD'   3  2  1   1   'OPEN'  1*         1*            0.2  /
  'IGINJ'   5  3  1   1   'OPEN'  1*         1*            0.2  /
  'IGINJ2'  5  4  1   1   'OPEN'  1*         1*            0.2  /
+ 'ISGINJ'  5  2  1   1   'OPEN'  1*         1*            0.2  /
+/
+
+GEFAC
+-- Group   Efficiency
+ 'ISUB'    0.5  /
 /
 
 GCONPROD
@@ -263,6 +273,7 @@ WCONINJE
  'RWINJ2'  'WATER'  'OPEN'  'RATE'  400        1*    400.0  /
  'IGINJ'   'GAS'    'OPEN'  'GRUP'  100000     1*    400.0  /
  'IGINJ2'  'GAS'    'OPEN'  'RATE'  40000      1*    400.0  /
+ 'ISGINJ'  'GAS'    'OPEN'  'GRUP'  100000     1*    400.0  /
 /
 
 TSTEP
