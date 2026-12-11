@@ -13,7 +13,6 @@ import numpy as np
 from opm.io.ecl import ESmry
 import os
 import pickle
-from scipy import integrate, stats
 import sys
 
 
@@ -26,15 +25,90 @@ def with_file_lock(method):
     return wrapper
 
 
+# Timing, solver and control-mode vectors: plotted, but they do not rank a test
+UNRANKED_VECTORS = {
+    'DAY', 'MONTH', 'YEAR',
+    'ELAPSED', 'TCPU', 'TCPUDAY', 'TCPUTS', 'TELAPLIN', 'TIMESTEP', 'STEPTYPE',
+    'NEWTON', 'NLINEARS', 'NLINSMIN', 'NLINSMAX', 'MLINEARS', 'MSUMLINS', 'MSUMNEWT',
+    'WMCTL', 'GMCTL', 'GMCTP', 'GMCTW', 'GMCTG', 'FMCTP', 'FMCTW', 'FMCTG',
+}
+
+# Ratios of rates, as the start of the mnemonic after its leading F, G, W or C
+# (and L for local grids), so that history (WCTH) and completion (WCTL)
+# variants are included
+RATIO_STEMS = ('WCT', 'GOR', 'OGR', 'WGR', 'GLR')
+
+# Summary times are float32 days, so the two runs may store a time a few units
+# in the last place apart
+TIME_RTOL = 2.5e-7
+
+# A curve scoring above this counts as changed when tests with equal scores
+# are ordered by how many curves changed
+CHANGED_CURVE_SCORE = 0.1
+
+
 class WellComparisonManager:
-    def __init__(self, max_devs_file='max_devs.pkl', lock_file='max_devs.lck'):
+    def __init__(self, max_devs_file='max_devs.pkl', lock_file='max_devs.lck', abs_tol=2e-2):
         self.max_devs_file = max_devs_file
         self.lock_file = lock_file
+        self.abs_tol = abs_tol
         plt.rcParams['font.size'] = 8
 
     @staticmethod
     def _is_curve_key(key):
         return key not in ('TIME', 'YEARS')
+
+    @staticmethod
+    def _is_ranked_key(key):
+        return key.split(':')[0] not in UNRANKED_VECTORS
+
+    @staticmethod
+    def _holds_over_step(key, unit):
+        # Rates and their ratios hold over the step that ends at their time,
+        # while totals and state values such as pressures change within it.
+        is_rate = any(f'/{t}' in unit.upper() for t in ('DAY', 'HR'))
+        mnemonic = key.split(':')[0].removeprefix('L')
+        return is_rate or mnemonic[1:].startswith(RATIO_STEMS)
+
+    @staticmethod
+    def _nearest(times, onto):
+        idx = np.searchsorted(onto, times)
+        lower = np.maximum(idx - 1, 0)
+        upper = np.minimum(idx, len(onto) - 1)
+        return np.where(times - onto[lower] <= onto[upper] - times, lower, upper)
+
+    @classmethod
+    def _snap(cls, times, onto):
+        # Move a time onto the other run's time when each is the other's
+        # nearest and they differ only by rounding
+        if len(times) == 0 or len(onto) == 0:
+            return times
+        nearest = cls._nearest(times, onto)
+        mutual = cls._nearest(onto, times)[nearest] == np.arange(len(times))
+        close = np.abs(onto[nearest] - times) <= TIME_RTOL * np.abs(times) + 1e-3
+        return np.where(mutual & close, onto[nearest], times)
+
+    @staticmethod
+    def _on_grid(times, values, grid, holds_over_step):
+        if holds_over_step:
+            idx = np.minimum(np.searchsorted(times, grid, side='left'), len(times) - 1)
+            return values[idx]
+        return np.interp(grid, times, values)
+
+    def _deviation(self, ref, sim, ref_times, sim_times, grid, holds_over_step):
+        # Largest difference over time beyond the absolute tolerance, relative
+        # to the larger of the two curves. NaN or infinity in either run ranks first.
+        if not (np.isfinite(ref).all() and np.isfinite(sim).all()):
+            return float('inf')
+
+        scale = max(np.max(np.abs(ref)), np.max(np.abs(sim)))
+        if scale < self.abs_tol:
+            return 0.0
+
+        ref_on_grid = self._on_grid(ref_times, np.asarray(ref), grid, holds_over_step)
+        sim_on_grid = self._on_grid(sim_times, np.asarray(sim), grid, holds_over_step)
+        diff = np.max(np.abs(ref_on_grid - sim_on_grid))
+        return float(max(diff - self.abs_tol, 0.0) / scale)
 
     @staticmethod
     def _has_nonzero_data(values):
@@ -66,7 +140,7 @@ class WellComparisonManager:
                 plt.close(fig)
 
     @with_file_lock
-    def _update_max_deviation(self, test_name, deviation_value):
+    def _update_max_deviation(self, test_name, deviation_value, changed_curves):
         if os.path.exists(self.max_devs_file):
             try:
                 with open(self.max_devs_file, 'rb') as f:
@@ -80,7 +154,7 @@ class WellComparisonManager:
         else:
             max_deviations = {}
 
-        max_deviations[test_name] = deviation_value
+        max_deviations[test_name] = (deviation_value, changed_curves)
 
         with open(self.max_devs_file, 'wb') as f:
             pickle.dump(max_deviations, f)
@@ -95,17 +169,21 @@ class WellComparisonManager:
         ref_time = ref_file.dates()
         sim_time = sim_file.dates()
 
-        ref_time_in_secs = [(v - ref_time[0]).total_seconds() for v in ref_time]
-        sim_time_in_secs = [(v - sim_time[0]).total_seconds() for v in sim_time]
+        # Compare at every time either run reported, from the later of the two
+        # first times. Times count from the start, as TIME does.
+        start = ref_file.start_date
+        ref_secs = np.array([(v - start).total_seconds() for v in ref_time])
+        sim_secs = self._snap(np.array([(v - start).total_seconds() for v in sim_time]), ref_secs)
+        grid = np.union1d(ref_secs, sim_secs)
+        ends_differ = False
+        if len(ref_secs) > 0 and len(sim_secs) > 0:
+            grid = grid[grid >= max(ref_secs[0], sim_secs[0])]
+            ends_differ = ref_secs[-1] != sim_secs[-1]
 
         ref_curve_names = {key for key in ref_file.keys() if self._is_curve_key(key)}
         sim_curve_names = {key for key in sim_file.keys() if self._is_curve_key(key)}
         curve_names = ref_curve_names | sim_curve_names
 
-        # Attempt at sorting the graphs in descending eyeball norm order.
-        # - Normalize by inf-norm to get the same range in each graph, ie (0,1).
-        # - Convert graphs to probability distributions (ie integral under curve should be 1).
-        # - Use the wasserstein distance scaled by area under reference curve.
         deviation = {}
         one_sided = []
         curve_data = {}
@@ -135,30 +213,17 @@ class WellComparisonManager:
             if not (np.any(ref) or np.any(sim)):
                 continue
 
-            ref_norm = np.linalg.norm(ref, np.inf)
-            sim_norm = np.linalg.norm(sim, np.inf)
-            if ref_norm == 0.0 or sim_norm == 0.0:
-                deviation[curve_name] = float('inf')
-                continue
+            holds_over_step = self._holds_over_step(curve_name, ref_file.units(curve_name))
+            deviation[curve_name] = self._deviation(ref, sim, ref_secs, sim_secs, grid, holds_over_step)
 
-            ref_scaled = ref / ref_norm
-            sim_scaled = sim / sim_norm
+        def by_deviation(names):
+            return sorted(names, key=lambda x: deviation[x], reverse=True)
 
-            A_ref = integrate.trapezoid(ref_scaled, ref_time_in_secs, 0.0)
-            A_sim = integrate.trapezoid(sim_scaled, sim_time_in_secs, 0.0)
-
-            if A_ref == 0.0 and A_sim == 0.0:
-                deviation[curve_name] = 0.0
-                continue
-
-            if A_ref == 0.0 or A_sim == 0.0:
-                deviation[curve_name] = float('inf')
-                continue
-
-            deviation[curve_name] = stats.wasserstein_distance(ref_scaled / A_ref, sim_scaled / A_sim) * A_ref
+        ranked = [name for name in deviation if self._is_ranked_key(name)]
+        unranked = [name for name in deviation if not self._is_ranked_key(name)]
 
         plot_entries = []
-        for curve_name in sorted(deviation, key=lambda x: deviation[x], reverse=True) + one_sided:
+        for curve_name in by_deviation(ranked) + by_deviation(unranked) + one_sided:
             ref, sim = curve_data[curve_name]
             series = []
             legend = []
@@ -214,15 +279,15 @@ class WellComparisonManager:
 
         self._write_pdf(test_name, plot_entries)
 
-        # Deviation is infinite in the following cases:
-        # - One of the curves is empty and the other is not.
-        # - One of the curves is zero and the other is not.
-        #
-        # This is intentional and ensures that new cases are
-        # ranked above (reverse=True in sorted() call) any
-        # case with a reference solution.
-        max_deviation = max(deviation.values(), default=0.0)
-        self._update_max_deviation(test_name, max_deviation)
+        # Deviation is infinite when one of the curves is empty and the other
+        # is not, or when one run stopped early. This ranks the test above any
+        # test with two complete runs.
+        max_deviation = max((deviation[name] for name in ranked), default=0.0)
+        if ends_differ:
+            print(f"{test_name}: the two runs end at different times")
+            max_deviation = float('inf')
+        changed_curves = sum(deviation[name] > CHANGED_CURVE_SCORE for name in ranked)
+        self._update_max_deviation(test_name, max_deviation, changed_curves)
 
     # Analyze a case where no reference solution exists.
     # Generate plots for all non-empty curves from the simulation only.
@@ -266,7 +331,7 @@ class WellComparisonManager:
         self._write_pdf(test_name, plot_entries)
 
         # No reference exists, so register zero deviation for ranking.
-        self._update_max_deviation(test_name, 0.0)
+        self._update_max_deviation(test_name, 0.0, 0)
 
     # Rename files to rank them according to maximum deviations
     @with_file_lock
@@ -287,8 +352,14 @@ class WellComparisonManager:
             )
             return False
 
+        # Scores that agree to two decimals, such as rates switching on or off
+        # at about 1.0, are ordered by how many curves changed
+        def rank_key(test):
+            score, changed_curves = max_deviations[test]
+            return (round(score, 2), changed_curves, score)
+
         c = 1
-        for test in sorted(max_deviations, key=lambda x: max_deviations[x], reverse=True):
+        for test in sorted(max_deviations, key=rank_key, reverse=True):
             src = f'{test}.pdf'
             if not os.path.exists(src):
                 continue
@@ -307,8 +378,10 @@ parser.add_argument('-s', help='Simulation file', dest='sim_file')
 parser.add_argument('-t', help='Name for first simulation', dest='ref_name', default='Reference')
 parser.add_argument('-u', help='Name for second simulation', dest='sim_name', default='New simulation')
 parser.add_argument('-o', choices=['plot', 'rename'], help='Operation to do', required=True, dest='operation')
+parser.add_argument('-a', type=float, default=2e-2, dest='abs_tol',
+                    help='Differences up to this do not count towards the ranking')
 args = parser.parse_args()
-manager = WellComparisonManager()
+manager = WellComparisonManager(abs_tol=args.abs_tol)
 
 if args.operation == 'plot':
     print(f"Processing {args.test_name}")
