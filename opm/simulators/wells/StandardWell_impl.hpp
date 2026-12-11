@@ -736,7 +736,8 @@ namespace Opm
         }
 
         // if the injecting well has WINJMULT setup, we update the mobility accordingly
-        if (this->well_ecl_.hasActiveInjMult()) {
+        if (this->well_ecl_.hasActiveInjMult() &&
+            this->perforationData()[perf].ecl_index != AUX_PERFORATION_ECL_INDEX) {
             const Scalar bhp = this->primary_variables_.value(Bhp);
             const Scalar perf_press = bhp +  this->connections_.pressure_diff(perf);
             const Scalar multiplier = this->getInjMult(perf, bhp, perf_press, deferred_logger);
@@ -937,18 +938,23 @@ namespace Opm
         }
         auto& ws = well_state.well(this->index_of_well_);
         if (zero_rates) {
-            const auto msg = fmt::format("updateIPRImplicit: Well {} has zero rate, IPRs might be problematic", this->name());
+            // The implicit IPR differentiates the converged well equation, and a well
+            // with all rates at zero has not converged onto anything to differentiate --
+            // typical for a well whose structure was just rebuilt mid-step, which starts
+            // from a fresh state.  An operability check on the resulting numbers can shut
+            // a perfectly healthy well.  Fall back to the explicit IPR, which needs no
+            // rates, exactly as the note below always suggested.
+            const auto msg = fmt::format("updateIPRImplicit: Well {} has zero rate; "
+                                         "using the explicit IPR instead", this->name());
             deferred_logger.debug(msg);
-            /*
-            // could revert to standard approach here:
+
             updateIPR(simulator, deferred_logger);
             for (int comp_idx = 0; comp_idx < this->num_conservation_quantities_; ++comp_idx){
-                const int idx = this->activeCompToActivePhaseIdx(comp_idx);
+                const int idx = FluidSystem::activeCompToActivePhaseIdx(comp_idx);
                 ws.implicit_ipr_a[idx] = this->ipr_a_[comp_idx];
                 ws.implicit_ipr_b[idx] = this->ipr_b_[comp_idx];
             }
             return;
-            */
         }
 
         std::ranges::fill(ws.implicit_ipr_a, 0.0);
@@ -1299,6 +1305,10 @@ namespace Opm
 
             auto connPICalc = [&wellPICalc, allPerfID](const Scalar mobility) -> Scalar
             {
+                // No schedule connection, hence no standard connection factor.
+                if (allPerfID == AUX_PERFORATION_ECL_INDEX) {
+                    return Scalar{0};
+                }
                 return wellPICalc.connectionProdIndStandard(allPerfID, mobility);
             };
 
@@ -2717,7 +2727,8 @@ namespace Opm
             }
 
             // change temperature for injecting fluids
-            if (this->isInjector() && !this->wellIsStopped() && cq_r_thermal > 0.0){
+            if (this->isInjector() && !this->wellIsStopped() && cq_r_thermal > 0.0
+                && this->well_ecl_.hasInjTemperature()) {
                 // only handles single phase injection now
                 assert(this->well_ecl_.injectorType() != InjectorType::MULTI);
                 fs.setTemperature(this->well_ecl_.inj_temperature());

@@ -23,6 +23,8 @@
 #ifndef OPM_BLACKOILWELLMODEL_GENERIC_HEADER_INCLUDED
 #define OPM_BLACKOILWELLMODEL_GENERIC_HEADER_INCLUDED
 
+#include <opm/common/ErrorMacros.hpp>
+
 #include <opm/output/data/GuideRateValue.hpp>
 
 #include <opm/input/eclipse/Schedule/Group/GuideRate.hpp>
@@ -53,10 +55,13 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include <fmt/format.h>
 
 
 namespace Opm {
@@ -114,6 +119,16 @@ public:
                              const NewtonIterationContext& iter_ctx);
 
     virtual ~BlackoilWellModelGeneric() = default;
+    /// Leaf cell of a connection: its own LGR when it carries a grid number,
+    /// the global grid otherwise.
+    virtual int compressedIndexForConnection(const Connection& conn) const
+    {
+        if (conn.get_lgr_level() > 0) {
+            throw std::runtime_error("compressedIndexForConnection: LGR connections need a CpGrid vanguard");
+        }
+        return this->compressedIndexForInterior(conn.global_index());
+    }
+
     virtual int compressedIndexForInteriorLGR([[maybe_unused]] const std::string& lgr_tag,
                                               [[maybe_unused]] const Connection& conn) const
     {
@@ -168,6 +183,32 @@ public:
     WellState<Scalar, IndexTraits>& wellState()
     {
         return this->active_wgstate_.well_state;
+    }
+
+    /*
+      Snapshot / restore the full active well+group state (well_state,
+      group_state, well_test_state).  Used to make a throwaway setup
+      iteration state-neutral: the geomechanics fracture coupling re-runs a
+      parent nonlinear iteration purely for its per-step setup side-effects
+      and then restores solution(0) and the storage cache -- but that
+      iteration also solves the wells, mutating the WGState.  For a
+      MultisegmentWell that leaves the segment state inconsistent with the
+      restored solution (the reported rate collapses to zero while the
+      perforations keep injecting).  Wrapping the setup iteration in
+      snapshotWGState()/restoreWGState() reverses the well solve too.
+      Uses a separate local copy on purpose -- NOT last_valid_wgstate_,
+      which is reserved for timestep-cut recovery.
+    */
+    WGState<Scalar, IndexTraits> snapshotWGState() const
+    {
+        return this->active_wgstate_;
+    }
+
+    void restoreWGState(WGState<Scalar, IndexTraits> wgstate)
+    {
+        this->active_wgstate_ = std::move(wgstate);
+        // Update helper pointers to reference the restored active state.
+        this->group_state_helper_.updateState(this->wellState(), this->groupState());
     }
 
     /*
@@ -278,6 +319,40 @@ public:
     const WellGroupEvents& reportStepStartEvents() const { return report_step_start_events_; }
 
     std::vector<int> getCellsForConnections(const Well& well) const;
+
+    /*!
+     * \brief Register perforations of degrees of freedom that have no schedule
+     *        connection.
+     *
+     * A fracture represented as auxiliary cells is perforated directly by degree of
+     * freedom index; there is no COMPDAT record to route it through.  The perforations
+     * are appended after the well's schedule connections when the perforation data is
+     * (re)built, and registering them flags the well structure as dynamically changed so
+     * the next beginTimeStep() rebuilds the local wells, their state and their equations
+     * through the same path an ACTIONX-driven COMPDAT does.
+     *
+     * An empty list clears the well's auxiliary perforations.
+     */
+    void setAuxiliaryPerforations(const std::string& well,
+                                  std::vector<PerforationData<Scalar>> perfs)
+    {
+        // Called for every well on every rank, so the reduction is collective.
+        if (comm_.size() > 1 && comm_.max(static_cast<int>(!perfs.empty())) > 0) {
+            OPM_THROW(std::runtime_error,
+                      fmt::format("Well {}: perforations of auxiliary cells (embedded "
+                                  "fracture cells) are not supported in parallel, for "
+                                  "standard or multi-segment wells. Run on one process.",
+                                  well));
+        }
+
+        auto& stored = this->auxiliary_perforations_[well];
+        if (stored == perfs) {
+            return; // nothing changed; do not force a structure rebuild
+        }
+
+        stored = std::move(perfs);
+        this->wellStructureChangedDynamically_ = true;
+    }
 
     bool reportStepStarts() const { return report_step_starts_; }
 
@@ -495,6 +570,11 @@ protected:
     void registerNewParallelWells(int reportStepIdx);
     void initializeWellProdIndCalculators();
     void initializeWellPerfData();
+
+    /// Well models that add connections at run time may accept connection
+    /// cells missing from the grid; by default that is an error.
+    virtual bool continueOnMissingWellConnections() const
+    { return false; }
 
     bool wasDynamicallyShutThisTimeStep(const std::size_t well_index) const;
 
@@ -735,6 +815,11 @@ protected:
     WellGroupEvents report_step_start_events_; //!< Well group events at start of report step
 
     bool wellStructureChangedDynamically_{false};
+
+    //! Perforations of degrees of freedom outside the grid (fracture cells
+    //! represented as auxiliary DOFs), per well.  Appended after the schedule
+    //! connections in initializeWellPerfData().
+    std::unordered_map<std::string, std::vector<PerforationData<Scalar>>> auxiliary_perforations_;
 
     // Store maps of group name and new group controls for output
     std::map<std::string, std::vector<Group::ProductionCMode>> switched_prod_groups_;

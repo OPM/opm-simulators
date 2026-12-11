@@ -118,6 +118,9 @@ struct FlexibleSolverInfo
     std::unique_ptr<LinearOperatorExtra<Vector,Vector>> wellOperator_;
     AbstractPreconditionerType* pre_ = nullptr;
     std::size_t interiorCellNum_ = 0;
+    //! Degrees of freedom appended after the grid rows; owned by this rank by
+    //! construction, but not part of the interior prefix.
+    std::size_t numAuxiliaryDof_ = 0;
 };
 
 
@@ -364,13 +367,18 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
 
         void initPrepare(const Matrix& M, Vector& b)
         {
-            // matrix_ starts out null, so this also covers the first call.
-            const bool matrix_changed = &M != matrix_;
+            // matrix_ starts out null, so this also covers the first call.  A rebuilt
+            // matrix can reuse the freed block's address, so the shape is part of the
+            // identity; missing the change lets CPR walk a stale coarse sparsity.
+            const bool matrix_changed = (&M != matrix_)
+                || (M.N() != matrixRows_) || (M.nonzeroes() != matrixNonzeroes_);
 
             if (matrix_changed) {
                 // The matrix object is no longer the one the solver was built
                 // for, so the solver has to be rebuilt rather than updated.
                 force_recreate_ = true;
+                matrixRows_ = M.N();
+                matrixNonzeroes_ = M.nonzeroes();
 
                 // model will not change the matrix object. Hence simply store a pointer
                 // to the original one with a deleter that does nothing.
@@ -379,6 +387,18 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
 
                 useWellConn_ = Parameters::Get<Parameters::MatrixAddWellContributions>();
                 // setup sparsity pattern for jacobi matrix for preconditioner (only used for openclSolver)
+            }
+            // cprw's coarse system fixes its cell<->well entries at creation.
+            if (!useWellConn_) {
+                const std::size_t sig = this->wellConnectionSignature_();
+                int changed = (sig != wellConnSignature_) ? 1 : 0;
+                wellConnSignature_ = sig;
+                if (!parameters_[activeSolverNum_].is_nldd_local_solver_) {
+                    changed = simulator_.gridView().comm().max(changed);
+                }
+                if (changed) {
+                    force_recreate_ = true;
+                }
             }
             rhs_ = &b;
 
@@ -393,6 +413,17 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
 
         void prepare(const SparseMatrixAdapter& M, Vector& b) override
         {
+            // The adapter numbers every sparsity pattern it builds, which is the one
+            // reliable identity a rebuilt matrix has: the address can repeat when the
+            // allocator reuses the freed block, and the shape checks in initPrepare can
+            // miss a rebuild that kept its row and nonzero counts.  Everything cached
+            // against the old pattern -- the preconditioner hierarchy, the CPR coarse
+            // system -- must be rebuilt with it.
+            if (M.patternVersion() != preparedPatternVersion_) {
+                preparedPatternVersion_ = M.patternVersion();
+                force_recreate_ = true;
+            }
+
             prepare(M.istlMatrix(), b);
         }
 
@@ -504,6 +535,21 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
         using Comm = Dune::OwnerOverlapCopyCommunication<int, int>;
 #endif
 
+        // Hash of the perforated cells of all open wells on this rank.
+        std::size_t wellConnectionSignature_() const
+        {
+            std::size_t sig = 0;
+            if constexpr (requires { simulator_.problem().wellModel().localNonshutWells(); }) {
+                for (const auto& well : simulator_.problem().wellModel().localNonshutWells()) {
+                    for (const int c : well->cells()) {
+                        sig = sig * 1000003u + static_cast<std::size_t>(c) + 1;
+                    }
+                    sig = sig * 1000003u + 7;
+                }
+            }
+            return sig;
+        }
+
         bool checkConvergence(const Dune::InverseOperatorResult& result) const
         {
             return AbstractISTLSolver<SparseMatrixAdapter, Vector>::checkConvergence(result, parameters_[activeSolverNum_]);
@@ -532,6 +578,11 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
                         flexibleSolver_[activeSolverNum_].wellOperator_ = std::move(wellOp);
                     }
                 }
+                // Only known once the model has been built, which is after this solver is
+                // constructed -- hence here rather than in initialize().
+                flexibleSolver_[activeSolverNum_].numAuxiliaryDof_ =
+                    simulator_.model().numTotalDof() - simulator_.model().numGridDof();
+
                 std::function<Vector()> weightCalculator
                     = this->getWeightsCalculator(prm_[activeSolverNum_], pressureIndex);
                 OPM_TIMEBLOCK(flexibleSolverCreate);
@@ -741,6 +792,15 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
         // set when initPrepare detects a different matrix object; cleared by
         // shouldCreateSolver() (hence mutable in an otherwise const query)
         mutable bool force_recreate_ = false;
+        //! Shape of the matrix last prepared for, so a rebuilt matrix is recognised
+        //! even when the allocator hands it the old one's address.  A fallback for
+        //! callers of the raw-matrix prepare(); the adapter overload compares the
+        //! authoritative pattern version instead.
+        std::size_t matrixRows_ = 0;
+        std::size_t matrixNonzeroes_ = 0;
+        //! Pattern version last prepared for (see IstlSparseMatrixAdapter).
+        std::size_t preparedPatternVersion_ = 0;
+        std::size_t wellConnSignature_ = 0;
     }; // end ISTLSolver
 
 } // namespace Opm

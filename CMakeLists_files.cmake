@@ -537,6 +537,10 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_keyword_validator.cpp
   tests/test_LgrBlockData.cpp
   tests/test_LgrTransIndex.cpp
+  tests/test_lgr_block_data.cpp
+  tests/test_lgr_sealed_fault_ranks.cpp
+  tests/test_lgr_well_ranks.cpp
+  tests/test_lgr_zero_cells.cpp
   tests/test_linearleastsquares.cpp
   tests/test_LogOutputHelper.cpp
   tests/test_milu.cpp
@@ -755,6 +759,7 @@ list (APPEND TEST_DATA_FILES
   tests/VFPPROD1
   tests/VFPPROD2
   tests/msw.data
+  tests/LGR_RESTART_UNREFINED.DATA
   tests/TESTTIMER.DATA
   tests/TESTWELLMODEL.DATA
   tests/liveoil.DATA
@@ -1153,6 +1158,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/SimpleFIBlackOilModel.hpp
   opm/simulators/flow/FIPContainer.hpp
   opm/simulators/flow/FlowBaseProblemProperties.hpp
+  opm/simulators/flow/FlowAuxCellModule.hpp
   opm/simulators/flow/FlowBaseVanguard.hpp
   opm/simulators/flow/FlowGasWaterEnergyTypeTag.hpp
   opm/simulators/flow/FlowGenericProblem.hpp
@@ -1350,6 +1356,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/utils/ComponentName_impl.hpp
   opm/simulators/utils/DeferredLogger.hpp
   opm/simulators/utils/DeferredLoggingErrorHelpers.hpp
+  opm/simulators/utils/NonRetryableError.hpp
   opm/simulators/utils/ParallelEclipseState.hpp
   opm/simulators/utils/ParallelFileMerger.hpp
   opm/simulators/utils/ParallelNLDDPartitioningZoltan.hpp

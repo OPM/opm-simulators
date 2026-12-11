@@ -39,6 +39,7 @@
 
 #include <opm/input/eclipse/Schedule/Action/SimulatorUpdate.hpp>
 #include <opm/input/eclipse/Schedule/MSW/makeMSWellFromStandardWell.hpp>
+#include <opm/input/eclipse/Schedule/MSW/WellSegments.hpp>
 #include <opm/input/eclipse/Schedule/Group/GConSale.hpp>
 #include <opm/input/eclipse/Schedule/Group/GroupEconProductionLimits.hpp>
 #include <opm/input/eclipse/Schedule/Group/GConSump.hpp>
@@ -507,6 +508,9 @@ initializeWellPerfData()
 
     int well_index = 0;
 
+    // Connection cells this rank's wells miss on all of their ranks.
+    std::string missingCells;
+
     for (const auto& well : wells_ecl_) {
         int connection_index = 0;
 
@@ -532,9 +536,7 @@ initializeWellPerfData()
 
         for (const auto& connection : well.getConnections()) {
 
-            const int active_index = well.is_lgr_well()
-                ? compressedIndexForInteriorLGR(well.get_lgr_well_tag().value(), connection)
-                : this->compressedIndexForInterior(connection.global_index());
+            const int active_index = this->compressedIndexForConnection(connection);
             const auto connIsOpen =
                 connection.state() == Connection::State::OPEN;
 
@@ -585,13 +587,63 @@ initializeWellPerfData()
             ++connection_index;
         }
 
+        // Perforations of degrees of freedom outside the grid -- fracture cells
+        // represented as auxiliary DOFs -- follow the schedule connections, so
+        // that every consumer sized from this list covers them.  Their ecl_index
+        // is a sentinel: there is no schedule connection to map back to.
+        if (const auto auxPos = this->auxiliary_perforations_.find(well.name());
+            (auxPos != this->auxiliary_perforations_.end()) && !auxPos->second.empty())
+        {
+            for (const auto& aux : auxPos->second) {
+                if (well.isMultiSegment() &&
+                    (well.getSegments().segmentNumberToIndex(aux.segment) < 0))
+                {
+                    OPM_THROW(std::runtime_error,
+                              fmt::format("Well {} is multi-segment; a perforation of an "
+                                          "auxiliary degree of freedom names segment {}, "
+                                          "which the well does not have.",
+                                          well.name(), aux.segment));
+                }
+
+                auto& pd = well_perf_data_[well_index].emplace_back(aux);
+                pd.ecl_index = AUX_PERFORATION_ECL_INDEX;
+                if (pd.satnum_id == 0 && well_perf_data_[well_index].size() > 1) {
+                    pd.satnum_id = well_perf_data_[well_index].front().satnum_id;
+                }
+
+                parallelWellInfo.pushBackEclIndex(connection_index_above,
+                                                  connection_index);
+                connection_index_above = connection_index;
+                ++connection_index;
+            }
+        }
+
         parallelWellInfo.endReset();
 
-        checker.checkAllConnectionsFound();
+        // The verdict is reduced over the ranks of this well only.  Go on
+        // with the other wells, whose ranks meet in the calls below, and
+        // stop after the loop.
+        if (const auto [found, msg] = checker.checkAllConnectionsFound(); !found) {
+            missingCells += (missingCells.empty() ? "" : "\n") + msg;
+        }
 
         parallelWellInfo.communicateFirstPerforation(hasFirstConnection);
 
         ++well_index;
+    }
+
+    // A rank that stops alone leaves the others waiting for it, so every
+    // rank stops when any rank misses a connection cell.
+    if (this->comm_.max(missingCells.empty() ? 0 : 1) > 0) {
+        if (missingCells.empty()) {
+            missingCells = "Connection cells of a well were not found "
+                           "in grid on another rank";
+        }
+        if (this->continueOnMissingWellConnections()) {
+            OpmLog::info(missingCells);
+            return;
+        }
+        OPM_THROW(std::runtime_error, missingCells);
     }
 }
 
@@ -2131,9 +2183,7 @@ getCellsForConnections(const Well& well) const
 
     for (const auto& connection : connectionSet)
     {
-        int compressed_idx = well.is_lgr_well()
-            ? compressedIndexForInteriorLGR(well.get_lgr_well_tag().value(), connection)
-            : this->compressedIndexForInterior(connection.global_index());
+        int compressed_idx = this->compressedIndexForConnection(connection);
 
         if (compressed_idx >= 0) { // Ignore connections in inactive/remote cells.
             wellCells.push_back(compressed_idx);
@@ -2252,6 +2302,17 @@ getMaxWellConnections() const
                 if (compressed_idx >= 0) { // Ignore connections in inactive/remote cells.
                     compressed_well_perforations.push_back(compressed_idx);
                 }
+            }
+        }
+
+        // Perforations of auxiliary degrees of freedom are not schedule
+        // connections, so they are added here by hand; the CPR pressure system
+        // needs their coupling entries in its pattern like any other perforation.
+        if (const auto auxPos = this->auxiliary_perforations_.find(well);
+            auxPos != this->auxiliary_perforations_.end())
+        {
+            for (const auto& aux : auxPos->second) {
+                compressed_well_perforations.push_back(aux.cell_index);
             }
         }
 

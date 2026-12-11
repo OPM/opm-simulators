@@ -29,6 +29,7 @@
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 #endif
 
+#include <opm/grid/LookUpData.hh>
 #include <opm/grid/utility/cartesianToCompressed.hpp>
 
 #include <opm/input/eclipse/Schedule/Action/Actions.hpp>
@@ -176,7 +177,10 @@ namespace Opm {
         // add the eWoms auxiliary module for the wells to the list
         simulator_.model().addAuxiliaryModule(this);
 
-        is_cell_perforated_.resize(local_num_cells_, false);
+        // Indexed by DOF index in computeTotalRatesForDof(), which the linearizer calls
+        // for every DOF of the model -- including those contributed by auxiliary
+        // modules -- so it has to span the whole DOF range, not just the grid cells.
+        is_cell_perforated_.resize(simulator_.model().numTotalDof(), false);
     }
 
 
@@ -320,9 +324,19 @@ namespace Opm {
             // Define per region average pressure calculators for use by
             // pressure maintenance groups (GPMAINT keyword).
             if (this->schedule()[reportStepIdx].has_gpmaint()) {
+                // The calculator indexes its region array by simulation cell,
+                // so map the input-grid array onto the leaf first -- identity
+                // without LGRs, but a refined grid is longer than the array.
+                const auto& fp = this->eclState_.fieldProps();
+                using LeafGridView = GetPropType<TypeTag, Properties::GridView>;
+                const LookUpData<Grid, LeafGridView> lookUpData(simulator_.gridView());
                 this->groupStateHelper().setRegionAveragePressureCalculator(
                     fieldGroup,
-                    this->eclState_.fieldProps(),
+                    [&fp, &lookUpData](const std::string& name)
+                    {
+                        return lookUpData.template assignFieldPropsIntOnLeaf<int>
+                            (fp, name, /*needsTranslation=*/false);
+                    },
                     this->regionalAveragePressureCalculator_
                 );
             }
@@ -381,6 +395,12 @@ namespace Opm {
             // dynamic change to the well structure during a report step.
             this->wellStructureChangedDynamically_ = false;
         }
+
+        // Degrees of freedom outside the grid can appear, move or change depth during
+        // the run -- a fracture cell exists only once the fracture has been solved -- and
+        // the perforation depths are read from this array when a well is initialised.
+        // Taken at the start of the step, when the auxiliary modules have been rebound.
+        extractLegacyDepth_();
 
         this->resetWGState();
 #ifdef RESERVOIR_COUPLING_ENABLED
@@ -878,8 +898,14 @@ namespace Opm {
             return FluidSystem::gasPhaseIdx;
         }();
 
-        auto cellPressures = std::vector<Scalar>(this->local_num_cells_, Scalar{0});
-        auto cellTemperatures = std::vector<Scalar>(this->local_num_cells_, Scalar{0});
+        // Sized over every degree of freedom: a well may perforate an auxiliary
+        // DOF (a fracture cell represented outside the grid), and the well state
+        // initialises that perforation's pressure from this array.  A short array
+        // here reads as a zero connection pressure, which the operability check
+        // then interprets as unbounded backflow and shuts the well.
+        const auto numDof = this->simulator_.model().numTotalDof();
+        auto cellPressures = std::vector<Scalar>(numDof, Scalar{0});
+        auto cellTemperatures = std::vector<Scalar>(numDof, Scalar{0});
 
         auto elemCtx = ElementContext { this->simulator_ };
         const auto& gridView = this->simulator_.vanguard().gridView();
@@ -897,6 +923,16 @@ namespace Opm {
         }
         OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::initializeWellState() failed: ",
                                    this->simulator_.vanguard().grid().comm());
+
+        // The auxiliary degrees of freedom are not reachable through the grid
+        // loop above; read their state directly.
+        for (auto dof = this->local_num_cells_; dof < numDof; ++dof) {
+            const auto& fs = this->simulator_.model()
+                .intensiveQuantities(dof, /*timeIdx=*/0).fluidState();
+
+            cellPressures[dof] = fs.pressure(pressIx).value();
+            cellTemperatures[dof] = fs.temperature(0).value();
+        }
 
         this->wellState().init(cellPressures, cellTemperatures, this->schedule(), this->wells_ecl_,
                                this->local_parallel_well_info_, timeStepIdx,
@@ -1695,7 +1731,10 @@ namespace Opm {
                              const bool contract_d_diagonal) const
     {
         int nw = this->numLocalWellsEnd();
-        int rdofs = local_num_cells_;
+        // The well rows sit behind every reservoir row of the pressure system, auxiliary
+        // ones included -- which is how the wells themselves index them, from the size of
+        // the weight vector (StandardWellEquations::extractCPRPressureMatrix).
+        int rdofs = simulator_.model().numTotalDof();
         for ( int i = 0; i < nw; i++ ) {
             int wdof = rdofs + i;
             jacobian[wdof][wdof] = 1.0;// better scaling ?
@@ -1746,7 +1785,12 @@ namespace Opm {
     addWellPressureEquationsStruct(PressureMatrix& jacobian) const
     {
         int nw =  this->numLocalWellsEnd();
-        int rdofs = local_num_cells_;
+        // Same numbering as addWellPressureEquations(): behind every reservoir row,
+        // auxiliary ones included.  Placing the well rows at the grid row count instead
+        // would have them land on top of the auxiliary rows, which is not merely a wrong
+        // value -- the extra columns break the assumption that the coarse pressure matrix
+        // has the fine matrix's sparsity pattern row for row.
+        int rdofs = simulator_.model().numTotalDof();
         const auto wellconnections = this->getMaxWellConnections();
         for (int i = 0; i < nw; ++i) {
             int wdof = rdofs + i;
@@ -1755,6 +1799,25 @@ namespace Opm {
             for (int perfcell : perfcells) {
                 jacobian.entry(wdof, perfcell) = 0.0;
                 jacobian.entry(perfcell, wdof) = 0.0;
+            }
+        }
+
+        // The reservation above keys on getMaxWellConnections(), whose
+        // schedule-derived cell indices can differ from a well's *actual*
+        // perforation cells when those were recomputed against a refined (LGR)
+        // leaf — e.g. WELTRAJ/COMPTRAJ wells on a CARFIN grid. The value phase
+        // (StandardWellEquations::extractCPRPressureMatrix) writes the coupling
+        // at well->cells() and (local_num_cells_ + well->indexOfWell()), so
+        // reserve exactly those entries here too. Otherwise extract writes an
+        // entry the sparsity never reserved -> "index N not in compressed
+        // array". Reserving extra (possibly already-present) entries is a no-op
+        // for non-LGR/COMPDATL wells.
+        for (const auto& well : well_container_) {
+            const int wdof = rdofs + well->indexOfWell();
+            jacobian.entry(wdof, wdof) = 0.0;
+            for (const int cell : well->cells()) {
+                jacobian.entry(wdof, cell) = 0.0;
+                jacobian.entry(cell, wdof) = 0.0;
             }
         }
     }
@@ -2346,8 +2409,12 @@ namespace Opm {
     BlackoilWellModel<TypeTag>::extractLegacyDepth_()
     {
         const auto& eclProblem = simulator_.problem();
-        depth_.resize(local_num_cells_);
-        for (unsigned cellIdx = 0; cellIdx < local_num_cells_; ++cellIdx) {
+        // Over every degree of freedom, not only the grid cells: a well may
+        // perforate an auxiliary DOF (a fracture cell represented outside the
+        // grid), and the perforation depths are read from this array.
+        const auto numDof = simulator_.model().numTotalDof();
+        depth_.resize(numDof);
+        for (unsigned cellIdx = 0; cellIdx < numDof; ++cellIdx) {
             depth_[cellIdx] = eclProblem.dofCenterDepth(cellIdx);
         }
     }
@@ -2413,7 +2480,8 @@ namespace Opm {
             for (auto wellID = 0*nw; wellID < nw; ++wellID) {
                 const Well& well = this->wells_ecl_[wellID];
                 auto& ws = this->wellState().well(wellID);
-                if (well.isInjector()) {
+                // Without WINJTEMP/WTEMP the injector takes the reservoir temperature below.
+                if (well.isInjector() && well.hasInjTemperature()) {
                     if (ws.status != WellStatus::STOP) {
                         this->wellState().well(wellID).temperature = well.inj_temperature();
                         continue;

@@ -190,6 +190,20 @@ GenericOutputModule<FluidSystem>::
 
 template<class FluidSystem>
 void GenericOutputModule<FluidSystem>::
+setupInterRegionFlowsOnLeaf_(const std::size_t numLeafCells)
+{
+    auto regions = std::vector<InterRegFlowMap::SingleRegion>{};
+    for (const auto& name : this->summaryConfig_.fip_regions_interreg_flow()) {
+        regions.push_back({ name, std::cref(this->regions_.at(name)) });
+    }
+
+    this->interRegionFlows_ = InterRegFlowMap {
+        numLeafCells, regions, declaredMaxRegionID(this->eclState_.runspec())
+    };
+}
+
+template<class FluidSystem>
+void GenericOutputModule<FluidSystem>::
 registerParameters()
 {
     Parameters::Register<Parameters::ForceDisableFluidInPlaceOutput>
@@ -665,8 +679,14 @@ doAllocBuffers(const unsigned bufferSize,
                const bool     forceRestartFieldAllocation,
                const EclHysteresisConfig* hysteresisConfig,
                const unsigned numOutputNnc,
-               std::map<std::string, int> rstKeywords)
+               std::map<std::string, int> rstKeywords,
+               const unsigned auxDofCount)
 {
+    // The fluid-in-place buffers span the auxiliary degrees of freedom as well, so that
+    // what lives outside the grid still counts towards the field and region totals; every
+    // other buffer here is written per grid cell and stays that size.
+    const unsigned fipBufferSize = bufferSize + auxDofCount;
+
     if (rstKeywords.empty()) {
         rstKeywords = schedule_.rst_keywords(reportStepNum);
     }
@@ -695,7 +715,8 @@ doAllocBuffers(const unsigned bufferSize,
     rstKeywords["PRES"] = 0;
 
     // Fluid in place
-    this->computeFip_ = this->fipC_.allocate(bufferSize,
+    this->computeFip_ = this->fipC_.allocate(fipBufferSize,
+                                             bufferSize,
                                              summaryConfig_,
                                              !substep,
                                              rstKeywords);
@@ -714,15 +735,15 @@ doAllocBuffers(const unsigned bufferSize,
     if (needPoreVolume) {
         this->fipC_.add(Inplace::Phase::PoreVolume);
         this->fipC_.add(Inplace::Phase::DynamicPoreVolume);
-        this->hydrocarbonPoreVolume_.resize(bufferSize, 0.0);
+        this->hydrocarbonPoreVolume_.resize(fipBufferSize, 0.0);
     }
     else {
         this->hydrocarbonPoreVolume_.clear();
     }
 
     if (needAvgPress) {
-        this->pressureTimesPoreVolume_.resize(bufferSize, 0.0);
-        this->pressureTimesHydrocarbonVolume_.resize(bufferSize, 0.0);
+        this->pressureTimesPoreVolume_.resize(fipBufferSize, 0.0);
+        this->pressureTimesHydrocarbonVolume_.resize(fipBufferSize, 0.0);
     }
     else {
         this->pressureTimesPoreVolume_.clear();
@@ -1069,6 +1090,36 @@ update(Inplace& inplace,
 
 template<class FluidSystem>
 void GenericOutputModule<FluidSystem>::
+extendRegionsForAuxiliaryDofs(const std::vector<int>& hostCartesianIndex)
+{
+    if (hostCartesianIndex.empty()) {
+        return;
+    }
+
+    const auto& fp = this->eclState_.fieldProps();
+
+    for (auto& [name, region] : this->regions_) {
+        if (region.empty()) {
+            continue;
+        }
+
+        // The global array still describes the cell an AQUNUM record names even when that
+        // cell has been left out of the simulation grid to make room for the aquifer.
+        const auto& global = fp.get_global_int(name);
+
+        const auto firstAux = region.size();
+        region.resize(firstAux + hostCartesianIndex.size(), 0);
+        for (std::size_t i = 0; i < hostCartesianIndex.size(); ++i) {
+            const auto host = hostCartesianIndex[i];
+            region[firstAux + i] = (host < 0)
+                ? 0                        // no cell to take a region from: no region
+                : global[static_cast<std::size_t>(host)];
+        }
+    }
+}
+
+template<class FluidSystem>
+void GenericOutputModule<FluidSystem>::
 makeRegionSum(Inplace& inplace,
               const std::string& region_name,
               const Parallel::Communication& comm) const
@@ -1219,8 +1270,10 @@ template<class FluidSystem>
 void GenericOutputModule<FluidSystem>::
 setupBlockData(std::function<bool(int)> isCartIdxOnThisRank)
 {
+    // LB* nodes name a cell of an LGR: setupLgrBlockData() allocates them.
     for (const auto& node : summaryConfig_) {
         if ((node.category() == SummaryConfigNode::Category::Block) &&
+            !node.lgr_name().has_value() &&
             isCartIdxOnThisRank(node.number() - 1))
         {
             this->blockData_.emplace(std::piecewise_construct,
@@ -1283,9 +1336,18 @@ setupExtraBlockData(const std::size_t        reportStepNum,
 {
     const auto& sched = this->schedule_[reportStepNum - 1];
 
+    std::size_t numLgrSkipped = 0;
     for (const auto& wname : sched.well_order()) {
         const auto& well = sched.wells.get(wname);
         for (const auto& connection : well.getConnections()) {
+            // COMPDATL/LGR connections carry an LGR-local global_index();
+            // keying it into the global-grid BPR namespace would read an
+            // unrelated coarse cell.  Skip them here (well report block
+            // pressures for LGR completions are not implemented).
+            if (connection.get_lgr_level() > 0) {
+                ++numLgrSkipped;
+                continue;
+            }
             if (isCartIdxOnThisRank(static_cast<int>(connection.global_index()))) {
                 this->extraBlockData_.emplace(std::piecewise_construct,
                                               std::forward_as_tuple("BPR",
@@ -1293,6 +1355,12 @@ setupExtraBlockData(const std::size_t        reportStepNum,
                                               std::forward_as_tuple(0.0));
             }
         }
+    }
+    if (numLgrSkipped > 0) {
+        OpmLog::warning("Skipping well-report block pressures (BPR) for "
+                        + std::to_string(numLgrSkipped)
+                        + " LGR-completed connection(s): block pressures for "
+                          "cells inside an LGR are not implemented.");
     }
 }
 

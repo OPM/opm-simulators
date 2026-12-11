@@ -138,6 +138,19 @@ namespace Opm
         // specified perforation depth
         this->initMatrixAndVectors(this->parallel_well_info_);
 
+        // A perforation without schedule connection sits at its cell's depth.
+        for (int local_perf_index = 0; local_perf_index < this->number_of_local_perforations_; ++local_perf_index) {
+            const auto& perf = this->perforationData()[local_perf_index];
+            if (perf.ecl_index != AUX_PERFORATION_ECL_INDEX) {
+                continue;
+            }
+            const int seg = this->segmentNumberToIndex(perf.segment);
+            const int active_perf = this->parallel_well_info_.localPerfToActivePerf(local_perf_index);
+            this->perf_depth_[active_perf] = depth_arg[this->well_cells_[local_perf_index]];
+            this->segments_.setLocalPerforationDepthDiff(local_perf_index,
+                                                         this->perf_depth_[active_perf] - this->segmentSet()[seg].depth());
+        }
+
         // calculate the depth difference between the perforations and the perforated grid block
         for (int local_perf_index = 0; local_perf_index < this->number_of_local_perforations_; ++local_perf_index) {
             // This variable loops over the number_of_local_perforations_ of *this* process, hence it is *local*.
@@ -832,8 +845,13 @@ namespace Opm
         for ( const auto& perf : *this->perf_data_){
             auto allPerfID = perf.ecl_index;
 
-            auto connPICalc = [&wellPICalc, allPerfID](const Scalar mobility) -> Scalar
+            const Scalar auxCF = perf.connection_transmissibility_factor;
+            auto connPICalc = [&wellPICalc, allPerfID, auxCF](const Scalar mobility) -> Scalar
             {
+                // No schedule connection, hence no standard connection factor.
+                if (allPerfID == AUX_PERFORATION_ECL_INDEX) {
+                    return auxCF * mobility;
+                }
                 return wellPICalc.connectionProdIndStandard(allPerfID, mobility);
             };
 
@@ -1242,8 +1260,8 @@ namespace Opm
 
         WellInterface<TypeTag>::getMobility(simulator, local_perf_index, mob, obtain, deferred_logger);
 
-        if (this->well_ecl_.hasActiveInjMult()) {
-            const auto perf_ecl_index = this->perforationData()[local_perf_index].ecl_index;
+        const auto perf_ecl_index = this->perforationData()[local_perf_index].ecl_index;
+        if (this->well_ecl_.hasActiveInjMult() && perf_ecl_index != AUX_PERFORATION_ECL_INDEX) {
             const Connection& con = this->well_ecl_.getConnections()[perf_ecl_index];
             const int seg = this->segmentNumberToIndex(con.segment());
             // from the reference results, it looks like MSW uses segment pressure instead of BHP here
@@ -1253,7 +1271,17 @@ namespace Opm
             const Scalar perf_seg_press_diff = this->gravity() * this->segments_.density(seg).value()
                                                                * this->segments_.local_perforation_depth_diff(local_perf_index);
             const Scalar perf_press = segment_pres + perf_seg_press_diff;
-            const Scalar multiplier = this->getInjMult(local_perf_index, segment_pres, perf_press, deferred_logger);
+            Scalar dmult_dpres = 0.;
+            Value multiplier = this->getInjMult(local_perf_index, segment_pres, perf_press, deferred_logger, &dmult_dpres);
+            if constexpr (!std::is_same_v<Value, Scalar>) {
+                // WREV evaluates the multiplier at the segment pressure, the other modes at the perforation
+                EvalWell pres = this->primary_variables_.getSegmentPressure(seg);
+                if (this->well_ecl_.getInjMultMode() != Well::InjMultMode::WREV) {
+                    pres += this->gravity() * this->segments_.density(seg)
+                                            * this->segments_.local_perforation_depth_diff(local_perf_index);
+                }
+                multiplier += dmult_dpres * (pres - pres.value());
+            }
             for (std::size_t i = 0; i < mob.size(); ++i) {
                 mob[i] *= multiplier;
             }

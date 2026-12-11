@@ -148,7 +148,9 @@ NonlinearSystem(Simulator& simulator,
     , param_(param)
     , well_model_(wellModel)
     , current_relaxation_(1.0)
-    , dx_old_(simulator_.model().numGridDof())
+      // sized like the linear-system solution vector it is compared against in
+      // stabilizeNonlinearUpdate(), which spans the auxiliary DOFs as well
+    , dx_old_(simulator_.model().numTotalDof())
 {}
 
 template <class TypeTag>
@@ -224,6 +226,8 @@ assembleReservoir(WellModelType& wellModel)
 {
     simulator_.problem().beginIteration();
     simulator_.model().linearizer().linearizeDomain();
+    simulator_.problem().linearizeAuxCellModules(simulator_.model().linearizer().jacobian(),
+                                                 simulator_.model().linearizer().residual());
     simulator_.problem().endIteration();
     return wellModel.lastReport();
 }

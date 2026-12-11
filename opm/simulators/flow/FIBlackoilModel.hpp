@@ -135,6 +135,7 @@ public:
         if constexpr (gridIsUnchanging) {
             if constexpr (avoidElementContext) {
                 updateCachedIntQuants(timeIdx);
+                updateAuxiliaryIntQuants(timeIdx);
                 return;
             }
 #if HAVE_CUDA
@@ -177,6 +178,35 @@ public:
             for (const auto& elem : elements(this->gridView_)) {
                 elemCtx.updatePrimaryStencil(elem);
                 elemCtx.updatePrimaryIntensiveQuantities(timeIdx);
+            }
+        }
+
+        updateAuxiliaryIntQuants(timeIdx);
+    }
+
+    //! Auxiliary DOFs are not reachable through the grid and are updated without an element
+    //! context. Where the intensive quantities cannot do that, auxiliary DOFs are refused.
+    void updateAuxiliaryIntQuants(const unsigned timeIdx) const
+    {
+        if (this->numTotalDof() == this->numGridDof()) {
+            return;
+        }
+
+        // Intensive quantities without the trait (e.g. flowexperimental's) cannot do it.
+        if constexpr (!requires { requires IntensiveQuantities::supportsElementContextFreeUpdate; }) {
+            throw std::logic_error("Auxiliary degrees of freedom need intensive quantities "
+                                   "updated without an element context, which this model "
+                                   "configuration does not support");
+        }
+        else {
+            if (!this->storeIntensiveQuantities()) {
+                return;
+            }
+
+            const unsigned numGridDof = this->numGridDof();
+            const unsigned numTotalDof = this->numTotalDof();
+            for (unsigned globalIdx = numGridDof; globalIdx < numTotalDof; ++globalIdx) {
+                this->updateSingleCachedIntQuantUnchecked(globalIdx, timeIdx);
             }
         }
     }

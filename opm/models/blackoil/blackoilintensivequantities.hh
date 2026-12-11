@@ -139,6 +139,17 @@ class BlackOilIntensiveQuantities
     using BioeffectsIntQua = BlackOilBioeffectsIntensiveQuantities<TypeTag, enableBioeffects>;
 
 public:
+    /*!
+     * \brief Whether update() can be called without an ElementContext.
+     *
+     * The index-based overload of update() covers the plain black-oil equations and the
+     * energy module; the modules listed here still reach for the element context and have
+     * no index-based path.  Callers that have no element to offer -- an auxiliary degree
+     * of freedom has none -- have to know in advance whether they may ask.
+     */
+    static constexpr bool supportsElementContextFreeUpdate =
+        !enableMICP && !enableBrine && !enableDiffusion && !enableDispersion;
+
     using FluidState = BlackOilFluidState<Evaluation,
                                           FluidSystem,
                                           energyModuleType != EnergyModules::NoTemperature,
@@ -813,15 +824,17 @@ public:
     {
         // This is the version of update() that does not use any ElementContext.
         // It is limited by some modules that are not yet adapted to that.
-        static_assert(!enableMICP);
-        static_assert(!enableBrine);
-        static_assert(!enableDiffusion);
-        static_assert(!enableDispersion);
+        static_assert(supportsElementContextFreeUpdate);
 
         this->extrusionFactor_ = 1.0;// to avoid fixing parent update
         updateCommonPart<Args...>(problem, priVars, globalSpaceIdx, timeIdx);
         // Porosity requires separate calls so this can be instantiated with ReservoirProblem from the examples/ directory.
         updatePorosity(problem, priVars, globalSpaceIdx, timeIdx);
+
+        // updateCommonPart() of this overload does not compute the energy quantities.
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            asImp_().updateEnergyQuantities_(problem, globalSpaceIdx, timeIdx);
+        }
 
         if constexpr (enableExtbo) {
             asImp_().zPvtUpdate_();
