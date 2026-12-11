@@ -28,16 +28,19 @@
  *
  * Group hierarchy used in the test (INJECTION_RATE_SCALING.DATA):
  * \code
- *                          FIELD
- *                 /          |          \
- *               PLAT        VGRP          RGRP
- *              /      \    (water VREP)   (water RESV)
- *          MANI        SUB  VPROD VWINJ   RWINJ RGINJ
- *        /  |  \       /  \       VGINJ
- *    PROD WINJ GINJ  SWINJ SGINJ
+ *                   FIELD
+ *          /          |            |            \
+ *        PLAT        VGRP         RGRP          IGRP
+ *       /    \    (water VREP)  (water RESV)   (gas REIN)
+ *     MANI   SUB
+ *
+ *   MANI: PROD  WINJ  GINJ           SUB:  SWINJ SGINJ
+ *   VGRP: VPROD VWINJ VWINJ2 VGINJ   RGRP: RWINJ RWINJ2 RGINJ
+ *   IGRP: IPROD IGINJ IGINJ2
  * \endcode
  *
- * SUB has its own gas control, and none for water.
+ * PLAT has RATE limits for water and gas. SUB has its own gas control, and
+ * none for water.
  */
 
 #define BOOST_TEST_MODULE InjectionRateScaling
@@ -57,6 +60,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <optional>
@@ -108,6 +112,14 @@ struct RateScalingFixture : ToleranceAndUnitFixture
         water_pos_ = pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx);
         oil_pos_ = pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx);
         gas_pos_ = pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
+
+        // Start every well at zero rates, so that a well a test does not
+        // set up adds nothing to the group sums.
+        auto& well_state = wellModel().wellState();
+        for (std::size_t i = 0; i < well_state.size(); ++i) {
+            std::ranges::fill(well_state.well(i).surface_rates, 0.0);
+            std::ranges::fill(well_state.well(i).reservoir_rates, 0.0);
+        }
 
         setInjector("WINJ", water_pos_);
         setInjector("SWINJ", water_pos_);
@@ -201,8 +213,23 @@ struct RateScalingFixture : ToleranceAndUnitFixture
     void setProducer(const std::string& name,
                      const Rates& rates = {.surface = -500.0, .reservoir = -600.0})
     {
-        setRates_(name, oil_pos_, rates);
+        setProducer(name, oil_pos_, rates);
+    }
+
+    //! Puts a producer under group control, with the given rates in its
+    //! phase, and zero in the others.
+    void setProducer(const std::string& name, const int pos, const Rates& rates)
+    {
+        setRates_(name, pos, rates);
         wellModel().wellState().well(name).production_cmode = Opm::Well::ProducerCMode::GRUP;
+    }
+
+    //! Puts an injector under its own rate control, with the given rates
+    //! in its phase, and zero in the others.
+    void setOwnControlInjector(const std::string& name, const int pos, const Rates& rates)
+    {
+        setRates_(name, pos, rates);
+        wellModel().wellState().well(name).injection_cmode = Opm::Well::InjectorCMode::RATE;
     }
 
     int water_pos_{0};
@@ -355,6 +382,107 @@ BOOST_AUTO_TEST_CASE(ResvSwitchScalesWaterToItsShareOfTheLimit)
     BOOST_CHECK(gs.injection_control("RGRP", Opm::Phase::WATER) == Opm::Group::InjectionCMode::RESV);
     checkRatio(ratio("RWINJ"), 0.25, 0.25);
     checkRatio(ratio("RGINJ"), 1.0, 1.0);
+}
+
+//! \brief PLAT has a water RATE limit of 2000. WINJ injects 2000 under group
+//!        control, and SWINJ 500 under its own control: 2500 in all. Only
+//!        WINJ is scaled, so it must take the whole reduction: to
+//!        2000 - 500 = 1500, a factor 0.75.  SWINJ keeps its rate.
+BOOST_AUTO_TEST_CASE(RateSwitchLeavesOutWellUnderOwnControl)
+{
+    setInjector("WINJ", water_pos_, {.surface = 2000.0, .reservoir = 2100.0});
+    setOwnControlInjector("SWINJ", water_pos_, {.surface = 500.0, .reservoir = 520.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("PLAT", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+
+    BOOST_CHECK(updateGroupControl("PLAT"));
+
+    BOOST_CHECK(gs.injection_control("PLAT", Opm::Phase::WATER) == Opm::Group::InjectionCMode::RATE);
+    checkRatio(ratio("WINJ"), 0.75, 0.75);
+    checkRatio(ratio("SWINJ"), 1.0, 1.0);
+}
+
+//! \brief PLAT has a gas RATE limit of 200000. GINJ injects 180000 under
+//!        group control; SGINJ injects 40000 below SUB, which has its own gas
+//!        control, so the scaling does not reach it. GINJ is scaled to
+//!        200000 - 40000 = 160000, a factor 8/9.
+BOOST_AUTO_TEST_CASE(RateSwitchLeavesOutSubgroupWithOwnControl)
+{
+    setInjector("GINJ", gas_pos_, {.surface = 180000.0, .reservoir = 1800.0});
+    setInjector("SGINJ", gas_pos_, {.surface = 40000.0, .reservoir = 400.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("PLAT", Opm::Phase::GAS, Opm::Group::InjectionCMode::FLD);
+
+    BOOST_CHECK(updateGroupControl("PLAT"));
+
+    BOOST_CHECK(gs.injection_control("PLAT", Opm::Phase::GAS) == Opm::Group::InjectionCMode::RATE);
+    checkRatio(ratio("GINJ"), 8.0 / 9.0, 8.0 / 9.0);
+    checkRatio(ratio("SGINJ"), 1.0, 1.0);
+}
+
+//! \brief IGRP reinjects all the gas it produces, 100000. IGINJ injects
+//!        100000 under group control and IGINJ2 40000 under its own control.
+//!        IGINJ is scaled to 100000 - 40000 = 60000, a factor 0.6.
+BOOST_AUTO_TEST_CASE(ReinSwitchLeavesOutWellUnderOwnControl)
+{
+    setProducer("IPROD", gas_pos_, {.surface = -100000.0, .reservoir = -1000.0});
+    setInjector("IGINJ", gas_pos_, {.surface = 100000.0, .reservoir = 1000.0});
+    setOwnControlInjector("IGINJ2", gas_pos_, {.surface = 40000.0, .reservoir = 400.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("IGRP", Opm::Phase::GAS, Opm::Group::InjectionCMode::FLD);
+
+    BOOST_CHECK(updateGroupControl("IGRP"));
+
+    BOOST_CHECK(gs.injection_control("IGRP", Opm::Phase::GAS) == Opm::Group::InjectionCMode::REIN);
+    checkRatio(ratio("IGINJ"), 0.6, 0.6);
+    checkRatio(ratio("IGINJ2"), 1.0, 1.0);
+    checkRatio(ratio("IPROD"), 1.0, 1.0);
+}
+
+//! \brief As the RESV test above, with part of the water under its own
+//!        control: RWINJ injects 1600 under group control, RWINJ2 400 under
+//!        its own control, and RGINJ 1000 of gas, all in rm3/day. Water's
+//!        share of the limit 1500 is 500, and RWINJ is scaled to
+//!        500 - 400 = 100, a factor 0.0625.
+BOOST_AUTO_TEST_CASE(ResvSwitchLeavesOutWellUnderOwnControl)
+{
+    setInjector("RWINJ", water_pos_, {.surface = 1550.0, .reservoir = 1600.0});
+    setOwnControlInjector("RWINJ2", water_pos_, {.surface = 390.0, .reservoir = 400.0});
+    setInjector("RGINJ", gas_pos_, {.surface = 100000.0, .reservoir = 1000.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("RGRP", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+    gs.injection_control("RGRP", Opm::Phase::GAS, Opm::Group::InjectionCMode::RATE);
+
+    BOOST_CHECK(updateGroupControl("RGRP"));
+
+    BOOST_CHECK(gs.injection_control("RGRP", Opm::Phase::WATER) == Opm::Group::InjectionCMode::RESV);
+    checkRatio(ratio("RWINJ"), 0.0625, 0.0625);
+    checkRatio(ratio("RWINJ2"), 1.0, 1.0);
+    checkRatio(ratio("RGINJ"), 1.0, 1.0);
+}
+
+//! \brief As the first VREP test above, with part of the water under its own
+//!        control: VWINJ injects 800 under group control, VWINJ2 200 under
+//!        its own control, and VGINJ 400 of gas. Water's share of the voidage
+//!        target 1000 is 600, and VWINJ is scaled to 600 - 200 = 400, a
+//!        factor 0.5.
+BOOST_AUTO_TEST_CASE(VrepSwitchLeavesOutWellUnderOwnControl)
+{
+    setProducer("VPROD", {.surface = -500.0, .reservoir = -1000.0});
+    setInjector("VWINJ", water_pos_, {.surface = 780.0, .reservoir = 800.0});
+    setOwnControlInjector("VWINJ2", water_pos_, {.surface = 195.0, .reservoir = 200.0});
+    setInjector("VGINJ", gas_pos_, {.surface = 40000.0, .reservoir = 400.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("VGRP", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+    gs.injection_control("VGRP", Opm::Phase::GAS, Opm::Group::InjectionCMode::RATE);
+
+    BOOST_CHECK(updateGroupControl("VGRP"));
+
+    BOOST_CHECK(gs.injection_control("VGRP", Opm::Phase::WATER) == Opm::Group::InjectionCMode::VREP);
+    checkRatio(ratio("VWINJ"), 0.5, 0.5);
+    checkRatio(ratio("VWINJ2"), 1.0, 1.0);
+    checkRatio(ratio("VGINJ"), 1.0, 1.0);
+    checkRatio(ratio("VPROD"), 1.0, 1.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

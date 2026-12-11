@@ -5,24 +5,28 @@
 
 -- Test case for the scaling of well rates after a group control switch,
 -- GroupStateHelper::updateWellRatesFromGroupTargetScale(), and for the
--- scaling factor of a VREP and a RESV switch.
+-- scaling factor of a RATE, REIN, VREP and RESV switch.
 
 -- Group hierarchy:
 --
---                          FIELD
---                 /          |          \
---               PLAT        VGRP          RGRP
---              /      \    /  |  \       /    \
---          MANI        SUB  VPROD VWINJ VGINJ RWINJ RGINJ
---        /  |  \       /  \
---    PROD WINJ GINJ  SWINJ SGINJ
+--                 FIELD
+--        /       |      |      \
+--      PLAT     VGRP   RGRP   IGRP
+--     /    \
+--   MANI   SUB
 --
--- PROD and VPROD are producers, the wells ending in WINJ inject water, and
--- those ending in GINJ inject gas.
+-- Wells by group:
+--   MANI: PROD  WINJ  GINJ           SUB:  SWINJ SGINJ
+--   VGRP: VPROD VWINJ VWINJ2 VGINJ   RGRP: RWINJ RWINJ2 RGINJ
+--   IGRP: IPROD IGINJ IGINJ2
+--
+-- PROD, VPROD and IPROD are producers, the wells ending in WINJ or WINJ2
+-- inject water, and those ending in GINJ or GINJ2 inject gas.
 -- SUB has its own gas injection control and none for water, so a water
 -- scaling at PLAT reaches SWINJ and a gas scaling stops at SUB.
 -- VGRP has a VREP limit for water, and RGRP a RESV limit for water; both
--- inject gas too.
+-- inject gas too. IGRP reinjects the gas it produces (REIN).
+-- The wells ending in 2 are for tests with a well under its own control.
 --
 RUNSPEC
 
@@ -44,7 +48,7 @@ START
 
 WELLDIMS
 -- max wells, max cons/well, max groups, max wells/group
-   10 5 8 5 /
+   20 5 10 5 /
 
 TABDIMS
 /
@@ -180,6 +184,7 @@ GRUPTREE
  'SUB'  'PLAT'  /
  'VGRP' 'FIELD' /
  'RGRP' 'FIELD' /
+ 'IGRP' 'FIELD' /
 /
 
 WELSPECS
@@ -194,6 +199,11 @@ WELSPECS
  'VGINJ'   'VGRP'  2  4  2010       'GAS'   /
  'RWINJ'   'RGRP'  4  2  2010       'WATER' /
  'RGINJ'   'RGRP'  3  5  2010       'GAS'   /
+ 'VWINJ2'  'VGRP'  4  5  2010       'WATER' /
+ 'RWINJ2'  'RGRP'  4  1  2010       'WATER' /
+ 'IPROD'   'IGRP'  3  2  2010       'GAS'   /
+ 'IGINJ'   'IGRP'  5  3  2010       'GAS'   /
+ 'IGINJ2'  'IGRP'  5  4  2010       'GAS'   /
 /
 
 COMPDAT
@@ -208,6 +218,11 @@ COMPDAT
  'VGINJ'   2  4  1   1   'OPEN'  1*         1*            0.2  /
  'RWINJ'   4  2  3   3   'OPEN'  1*         1*            0.2  /
  'RGINJ'   3  5  1   1   'OPEN'  1*         1*            0.2  /
+ 'VWINJ2'  4  5  3   3   'OPEN'  1*         1*            0.2  /
+ 'RWINJ2'  4  1  3   3   'OPEN'  1*         1*            0.2  /
+ 'IPROD'   3  2  1   1   'OPEN'  1*         1*            0.2  /
+ 'IGINJ'   5  3  1   1   'OPEN'  1*         1*            0.2  /
+ 'IGINJ2'  5  4  1   1   'OPEN'  1*         1*            0.2  /
 /
 
 GCONPROD
@@ -224,12 +239,14 @@ GCONINJE
  'VGRP'    'GAS'    'RATE'   1.0E7      /
  'RGRP'    'WATER'  'RESV'   1*         1500       /
  'RGRP'    'GAS'    'RATE'   1.0E7      /
+ 'IGRP'    'GAS'    'REIN'   1*         1*         1.0    /
 /
 
 WCONPROD
 -- Well    Status  Ctrl    Orate  Wrate  Grate  Lrate  Resv  BHP
  'PROD'    'OPEN'  'GRUP'  1*     1*     1*     1*     1*    100.0  /
  'VPROD'   'OPEN'  'ORAT'  1000   1*     1*     1*     1*    100.0  /
+ 'IPROD'   'OPEN'  'GRAT'  1*     1*     1.0E5  1*     1*    100.0  /
 /
 
 WCONINJE
@@ -242,6 +259,10 @@ WCONINJE
  'VGINJ'   'GAS'    'OPEN'  'GRUP'  100000     1*    400.0  /
  'RWINJ'   'WATER'  'OPEN'  'GRUP'  1000       1*    400.0  /
  'RGINJ'   'GAS'    'OPEN'  'GRUP'  100000     1*    400.0  /
+ 'VWINJ2'  'WATER'  'OPEN'  'RATE'  200        1*    400.0  /
+ 'RWINJ2'  'WATER'  'OPEN'  'RATE'  400        1*    400.0  /
+ 'IGINJ'   'GAS'    'OPEN'  'GRUP'  100000     1*    400.0  /
+ 'IGINJ2'  'GAS'    'OPEN'  'RATE'  40000      1*    400.0  /
 /
 
 TSTEP

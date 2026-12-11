@@ -56,6 +56,30 @@ int activePhasePos(const Opm::Phase phase,
     OPM_THROW(std::runtime_error, "Unknown phase");
 }
 
+//! The factor that brings the injection of a phase from phase_rate to
+//! phase_target, when it multiplies the rates of the injectors that
+//! updateWellRatesFromGroupTargetScale() scales.  The other injection of the
+//! phase (wells not under group control, subgroups with their own control)
+//! keeps its rate, so it is taken off the target first.
+template<typename Scalar, typename IndexTraits>
+Scalar injectorSwitchScale(const Opm::Group& group,
+                           const Opm::Phase phase,
+                           const bool res_rates,
+                           const Scalar phase_target,
+                           const Scalar phase_rate,
+                           const Opm::BlackoilWellModelGeneric<Scalar,IndexTraits>& wellModel)
+{
+    Scalar scaled_rate =
+        wellModel.groupStateHelper().sumGrupControlledInjectionRates(group, phase, res_rates);
+    // sum over all nodes
+    scaled_rate = wellModel.comm().sum(scaled_rate);
+    if (scaled_rate <= 1e-12) {
+        return 1.0;
+    }
+    const Scalar unscaled_rate = phase_rate - scaled_rate;
+    return std::max(Scalar{0}, phase_target - unscaled_rate) / scaled_rate;
+}
+
 template<class Scalar, class IndexTraits>
 std::optional<std::pair<Opm::Group::InjectionCMode, Scalar>>
 checkRateConstraint(const Opm::Group& group,
@@ -79,9 +103,8 @@ checkRateConstraint(const Opm::Group& group,
             : controls.surface_max_rate;
 
         if (target < current_rate) {
-            const Scalar scale = current_rate > 1e-12
-                ? target / current_rate
-                : 1.0;
+            const Scalar scale = injectorSwitchScale(group, phase, /*res_rates=*/false,
+                                                     target, current_rate, wellModel);
             return std::make_pair(Opm::Group::InjectionCMode::RATE, scale);
         }
     }
@@ -126,11 +149,10 @@ checkResvConstraint(const Opm::Group& group,
                 }
                 // sum over all nodes
                 total_rate = wellModel.comm().sum(total_rate);
-                phase_target = std::max(Scalar{0}, target - (total_rate - current_rate));
+                phase_target = target - (total_rate - current_rate);
             }
-            const Scalar scale = current_rate > 1e-12
-                ? phase_target / current_rate
-                : 1.0;
+            const Scalar scale = injectorSwitchScale(group, phase, /*res_rates=*/true,
+                                                     phase_target, current_rate, wellModel);
             return std::make_pair(Opm::Group::InjectionCMode::RESV, scale);
         }
     }
@@ -165,10 +187,10 @@ checkReinConstraint(const Opm::Group& group,
         // sum over all nodes
         current_rate = wellModel.comm().sum(current_rate);
 
-        if (controls.target_reinj_fraction * production_Rate < current_rate) {
-            const Scalar scale = current_rate > 1e-12
-                ? controls.target_reinj_fraction * production_Rate / current_rate
-                : 1.0;
+        const Scalar target = controls.target_reinj_fraction * production_Rate;
+        if (target < current_rate) {
+            const Scalar scale = injectorSwitchScale(group, phase, /*res_rates=*/false,
+                                                     target, current_rate, wellModel);
             return std::make_pair(Opm::Group::InjectionCMode::REIN, scale);
         }
     }
@@ -229,11 +251,9 @@ checkVrepConstraint(const Opm::Group& group,
             // sum over all nodes
             phase_rate = wellModel.comm().sum(phase_rate);
             const Scalar voidage_target = controls.target_void_fraction * voidage_rate;
-            const Scalar phase_target =
-                std::max(Scalar{0}, voidage_target - (total_rate - phase_rate));
-            const Scalar scale = phase_rate > 1e-12
-                ? phase_target / phase_rate
-                : 1.0;
+            const Scalar phase_target = voidage_target - (total_rate - phase_rate);
+            const Scalar scale = injectorSwitchScale(group, phase, /*res_rates=*/true,
+                                                     phase_target, phase_rate, wellModel);
             return std::make_pair(Opm::Group::InjectionCMode::VREP, scale);
         }
     }
