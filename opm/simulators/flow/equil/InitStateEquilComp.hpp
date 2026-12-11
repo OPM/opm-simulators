@@ -245,7 +245,8 @@ private:
  * capillary pressure curve of such a cell is then scaled so that it holds that
  * water at the pressure difference between the hydrocarbon and the water.
  * Where the curve cannot be scaled to hold it, the cell takes the water at
- * which the resulting curve reaches that difference.
+ * which the resulting curve reaches that difference, unless PPCWMAX raises its
+ * connate water to the SWATINIT water instead.
  */
 template <class FluidSystem>
 class InitialStateComputer
@@ -1229,9 +1230,12 @@ private:
     /// capillary pressure curve of the cell to hold its SWATINIT water there.
     /// Where the curve cannot be scaled to hold it (at or below the free water
     /// level, where the curve has no capillary pressure at that water, or where
-    /// PPCWMAX caps the scaling), the water is read off the resulting curve, as
-    /// in the black-oil equilibration. The cell keeps \p endPoint without
-    /// SWATINIT.
+    /// PPCWMAX caps the scaling without raising the connate water), the water
+    /// is read off the resulting curve, as in the black-oil equilibration.
+    /// Where PPCWMAX raises the connate water to the SWATINIT water instead,
+    /// the cell keeps that water, and its maximum capillary pressure is lowered
+    /// to \p pcow where that is below the input maximum. The cell keeps
+    /// \p endPoint without SWATINIT.
     template <class MaterialLawManager>
     Scalar swatinitWater([[maybe_unused]] MaterialLawManager* materialLawManager,
                          [[maybe_unused]] const std::size_t cell,
