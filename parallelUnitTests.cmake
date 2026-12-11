@@ -143,7 +143,7 @@ set_tests_properties(parallel_exception_sync_barrier_vs_region
 # Rank 0 throws inside a parallel try-catch region while the other ranks wait
 # in a blocking collective call further down in the region. Rank 0 must abort
 # at the end of the region with the message of its exception. The pattern
-# covers three lines of that message: where rank 0 waited, and the exception.
+# covers two lines of that message: where rank 0 waited, and the exception.
 opm_add_test(test_parallel_exception_sync_region_end
   EXE_TARGET
     test_parallel_exception_sync
@@ -158,7 +158,7 @@ set_tests_properties(parallel_exception_sync_region_end
   PROPERTIES
   TIMEOUT 60
   PASS_REGULAR_EXPRESSION
-    "within 1 s .at the end of a parallel try-catch region[^\n]*\n[^\n]*\nThe failure on rank 0 was: region: failure on rank 0 only"
+    "within 1 s .at the end of a parallel try-catch region[^\n]*\nThe failure on rank 0 was: region: failure on rank 0 only"
   FAIL_REGULAR_EXPRESSION
     "The run should have been aborted"
 )
@@ -180,7 +180,7 @@ set_tests_properties(parallel_exception_sync_last_rank
   PROPERTIES
   TIMEOUT 60
   PASS_REGULAR_EXPRESSION
-    "within 1 s .when the run ended with an exception[^\n]*\n[^\n]*\nThe failure on rank 3 was: failure on the last rank only"
+    "within 1 s .when the run ended with an exception[^\n]*\nThe failure on rank 3 was: failure on the last rank only"
   FAIL_REGULAR_EXPRESSION
     "The run should have been aborted"
 )
