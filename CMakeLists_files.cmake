@@ -1057,6 +1057,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/models/parallel/threadedentityiterator.hh
   opm/models/parallel/threadmanager.hpp
   opm/models/ptflash/flashcompositionstep.hh
+  opm/models/ptflash/flashdiffusionmodule.hh
   opm/models/ptflash/flashindices.hh
   opm/models/ptflash/flashintensivequantities.hh
   opm/models/ptflash/flashlocalresidual.hh
