@@ -267,6 +267,10 @@ public:
     //!        produce the voidage rates in the well state.
     virtual Scalar totalReservoirVoidageRate(const std::vector<Scalar>& surface_rates) const = 0;
 
+    //! \brief Decide whether a well under group control uses its group target fallback.
+    virtual void updateGroupTargetFallbackFlag(WellState<Scalar, IndexTraits>& well_state,
+                                               DeferredLogger& deferred_logger) const = 0;
+
     void addPerforations(const std::vector<RuntimePerforation>& perfs);
 
     /// Record (or update in place) the fracture contribution to the
