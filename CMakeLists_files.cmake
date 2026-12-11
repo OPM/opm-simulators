@@ -551,6 +551,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_parallelwellinfo.cpp
   tests/test_partitionCells.cpp
   tests/test_preconditionerfactory.cpp
+  tests/test_preposttimings.cpp
   tests/test_privarspacking.cpp
   tests/test_propertytree.cpp
   tests/test_setuppropertytree.cpp
@@ -1367,6 +1368,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/utils/ParallelRegionsetVariableDescriptor.hpp
   opm/simulators/utils/ParallelRegionVariableValues.hpp
   opm/simulators/utils/ParallelSerialization.hpp
+  opm/simulators/utils/PrePostTimings.hpp
   opm/simulators/utils/readDeck.hpp
   opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.hpp
   opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.hpp

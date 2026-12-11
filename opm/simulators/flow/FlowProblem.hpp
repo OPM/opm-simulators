@@ -73,6 +73,7 @@
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/ParallelSerialization.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 #include <opm/simulators/utils/satfunc/RelpermDiagnostics.hpp>
 
 #include <opm/utility/CopyablePtr.hpp>
@@ -384,6 +385,7 @@ public:
     virtual void beginTimeStep()
     {
         OPM_TIMEBLOCK(beginTimeStep);
+        PrePostTimings::Scope pre_post_scope(PrePostTimings::BeginTimeStep);
         const int episodeIdx = this->episodeIndex();
         const int timeStepSize = this->simulator().timeStepSize();
 
@@ -409,7 +411,10 @@ public:
             this->model().linearizer().updateBoundaryConditionData();
         }
 
-        wellModel_.beginTimeStep();
+        {
+            PrePostTimings::Scope well_scope(PrePostTimings::WellBeginStep);
+            wellModel_.beginTimeStep();
+        }
         aquiferModel_.beginTimeStep();
         tracerModel_.beginTimeStep();
         temperatureModel_.beginTimeStep();
@@ -487,7 +492,10 @@ public:
         auto& simulator = this->simulator();
         simulator.setTimeStepIndex(simulator.timeStepIndex()+1);
 
-        this->wellModel_.endTimeStep();
+        {
+            PrePostTimings::Scope well_scope(PrePostTimings::WellEndStep);
+            this->wellModel_.endTimeStep();
+        }
         this->aquiferModel_.endTimeStep();
         this->tracerModel_.endTimeStep();
 

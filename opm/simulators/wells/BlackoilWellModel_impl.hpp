@@ -51,6 +51,7 @@
 #include <opm/simulators/wells/GroupStateHelper.hpp>
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 #if HAVE_MPI
 #include <opm/simulators/utils/MPIPacker.hpp>
 #endif
@@ -401,7 +402,10 @@ namespace Opm {
         OPM_BEGIN_PARALLEL_TRY_CATCH();
         {
             // test wells
-            wellTesting(reportStepIdx, simulationTime, local_deferredLogger);
+            {
+                PrePostTimings::Scope test_scope(PrePostTimings::WellTesting);
+                wellTesting(reportStepIdx, simulationTime, local_deferredLogger);
+            }
 
             // Rebuilding the container discards the wells' solve statistics.
             stashWellSolveStats();
@@ -492,6 +496,7 @@ namespace Opm {
             }
         }
         try {
+            PrePostTimings::Scope potential_scope(PrePostTimings::WellPotentials);
             this->updateWellPotentials(reportStepIdx,
                                        /*onlyAfterEvent*/true,
                                        simulator_.vanguard().summaryConfig(),
@@ -634,6 +639,10 @@ namespace Opm {
                 continue;
 
             WellInterfacePtr well = createWellForWellTest(well_name, timeStepIdx, deferred_logger);
+            // A distributed well is tested on all its ranks; count it once.
+            if (well->parallelWellInfo().isOwner()) {
+                PrePostTimings::addCount(PrePostTimings::WellTesting);
+            }
             // some preparation before the well can be used
             well->init(depth_, gravity_, B_avg_, true);
 
@@ -779,6 +788,7 @@ namespace Opm {
 
         // calculate the well potentials
         try {
+            PrePostTimings::Scope potential_scope(PrePostTimings::WellPotentials);
             this->updateWellPotentials(reportStepIdx,
                                        /*onlyAfterEvent*/false,
                                        simulator_.vanguard().summaryConfig(),

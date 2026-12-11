@@ -53,6 +53,7 @@
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/ParallelRestart.hpp>
 #include <opm/simulators/utils/ParallelSerialization.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 
 #include <opm/simulators/flow/rescoup/ReservoirCouplingEnabled.hpp>
 #ifdef RESERVOIR_COUPLING_ENABLED
@@ -266,18 +267,24 @@ public:
                 (this->simulator_.timeStepSize(), *conn_opt_ix, regVars);
         }
 
+        std::optional<PrePostTimings::Scope> sub_scope;
+        sub_scope.emplace(PrePostTimings::SumWellData);
         const auto localWellData            = simulator_.problem().wellModel().wellData();
+        sub_scope.emplace(PrePostTimings::SumWBP);
         const auto localWBP                 = simulator_.problem().wellModel().wellBlockAveragePressures();
+        sub_scope.emplace(PrePostTimings::SumGroupNetwork);
         const auto localGroupAndNetworkData = simulator_.problem().wellModel()
             .groupAndNetworkData(reportStepNum);
 
         const auto localAquiferData = simulator_.problem().aquiferModel().aquiferData();
         const auto localWellTestState = simulator_.problem().wellModel().wellTestState();
+        sub_scope.emplace(PrePostTimings::SumCellData);
         this->prepareLocalCellData(isSubStep, reportStepNum);
 
         if (this->outputModule_->needInterfaceFluxes(isSubStep)) {
             this->captureLocalFluxData();
         }
+        sub_scope.emplace(PrePostTimings::SumCollect);
 
         if (this->collectOnIORank_.isParallel()) {
             OPM_BEGIN_PARALLEL_TRY_CATCH()
@@ -317,6 +324,7 @@ public:
         std::map<std::string, double> miscSummaryData;
         std::map<std::string, std::vector<double>> regionData;
         Inplace inplace;
+        sub_scope.emplace(PrePostTimings::SumInplace);
 
         {
             OPM_TIMEBLOCK(outputFipLogAndFipresvLog);
@@ -357,6 +365,7 @@ public:
         // For reservoir coupling master: collect slave production/injection
         // rates to pass through to Summary::eval() via DynamicSimulatorState.
         const auto rcGroupRates = this->collectReservoirCouplingGroupRates_();
+        sub_scope.emplace(PrePostTimings::SumEval);
 
         {
             OPM_TIMEBLOCK(evalSummary);
