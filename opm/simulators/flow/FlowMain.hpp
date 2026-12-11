@@ -58,8 +58,8 @@ struct EnableLoggingFalloutWarning { static constexpr bool value = false; };
 struct OutputInterval { static constexpr int value = 1; };
 // Stop after this report step; negative means run to the end of the schedule
 struct EndStep { static constexpr int value = -1; };
-// Seconds a failed MPI process waits for the others before it aborts the run
-struct ParallelFailureTimeout { static constexpr int value = 120; };
+// Seconds an MPI process with an exception waits for the others before it aborts
+struct ParallelExceptionTimeout { static constexpr int value = 120; };
 // Set global debug verbosity level
 struct DebugVerbosityLevel { static constexpr int value = 1; };
 } // namespace Opm::Parameters
@@ -129,12 +129,12 @@ namespace Opm {
             Parameters::Register<Parameters::EndStep>
                 ("Stop the simulation after this report step. "
                  "A negative value runs to the end of the schedule");
-            Parameters::Register<Parameters::ParallelFailureTimeout>
-                ("Seconds an MPI process that has failed waits for the other "
-                 "processes of the run to report a failure too, before it "
-                 "aborts the run. Raise it if a process can fall this far "
-                 "behind the others. 0 or a negative value turns the limit "
-                 "off, and the run may then hang instead");
+            Parameters::Register<Parameters::ParallelExceptionTimeout>
+                ("Seconds an MPI process with an exception waits for the "
+                 "other processes of the run to reach the same point, before "
+                 "it aborts the run. Raise it if the work is very unevenly "
+                 "spread over the processes. 0 or a negative value turns the "
+                 "limit off, and the run may then hang instead");
 
             // register the base parameters
             registerAllParameters_<TypeTag>(/*finalizeRegistration=*/false);
@@ -334,7 +334,7 @@ namespace Opm {
 
             // All ranks are in step here, which the call below requires.
             detail::enableParallelExceptionSync
-                (comm, Parameters::Get<Parameters::ParallelFailureTimeout>());
+                (comm, Parameters::Get<Parameters::ParallelExceptionTimeout>());
 
             setMaxThreads();
         }

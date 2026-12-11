@@ -82,13 +82,14 @@ const SyncState* syncState(const Opm::Parallel::Communication& comm)
     // std::cerr, in one piece: OpmLog prints on rank 0 only and is not flushed
     // by MPI_Abort(), and pieces from several ranks could interleave.
     std::ostringstream text;
-    text << "\nError: rank " << rank << " failed, and the other ranks of this "
-         << "process group did not report a failure within "
-         << timeout_seconds << " s (" << where << "). The run is aborted.\n"
-         << "The failure on rank " << rank << " was: " << message << '\n'
-         << "The other ranks are either stuck in another collective call, or "
-         << "slower than the time limit. If they are only slower, raise "
-         << "--parallel-failure-timeout (0 turns the limit off).\n";
+    text << "\nError: rank " << rank << " had an exception and waited "
+         << timeout_seconds << " s (" << where << ") for the other ranks of "
+         << "this process group to reach the same point. The run is aborted.\n"
+         << "The exception on rank " << rank << " was: " << message << '\n'
+         << "Either the other ranks are stuck in another collective call (a "
+         << "parallel bug), or the work is very unevenly spread over the ranks. "
+         << "In the latter case, raise --parallel-exception-timeout (0 turns "
+         << "the limit off).\n";
     std::cerr << text.str() << std::flush;
     MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
     std::abort(); // not reached
