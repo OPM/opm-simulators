@@ -126,6 +126,12 @@ public:
 
     bool hasIntensiveQuantities(unsigned timeIdx) const;
 
+    std::vector<typename Bridge::FipCellRecord> compactFipCells();
+    void materializeHostBlockState(unsigned timeIdx, const unsigned* indices,
+                                   PrimaryVariables* const* primaryDestination,
+                                   IntensiveQuantities* const* intensiveDestination,
+                                   std::size_t count);
+
     void advanceTimeLevel();
 
     bool hasDeviceModelView() const;
