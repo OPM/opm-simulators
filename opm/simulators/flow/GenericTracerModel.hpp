@@ -147,6 +147,11 @@ protected:
                              std::vector<TracerVector>& x,
                              std::vector<TracerVector>& b);
 
+    /*!
+     * \brief Copy the solution of the interior cells to the overlap cells on the other ranks
+     */
+    void syncOverlap_(std::vector<TracerVector>& x) const;
+
     Scalar currentConcentration_(const Well& eclWell,
                                  const std::string& trName,
                                  const SummaryState& summaryState) const;
