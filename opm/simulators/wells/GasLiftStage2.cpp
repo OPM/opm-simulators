@@ -977,10 +977,24 @@ recalculateGradients(std::vector<GradPair>& inc_grads,
                      GradPairItr& min_dec_grad_itr,
                      GradPairItr& max_inc_grad_itr)
 {
+    // The first recalculation changes the vectors, on the processes of its well only: it can
+    // erase entries, which moves those after them (and with them min_dec_grad_itr). The second
+    // well is therefore found again by its name, in the vectors synchronized across the
+    // processes, since its recalculation branches on them and is collective over the processes
+    // of a distributed well.
+    const std::string dec_name = min_dec_grad_itr->first;
     this->parent.recalculateGradientAndUpdateData_(
         max_inc_grad_itr, this->group.name(), /*increase=*/true, inc_grads, dec_grads);
-    this->parent.recalculateGradientAndUpdateData_(
-        min_dec_grad_itr, this->group.name(), /*increase=*/false, dec_grads, inc_grads);
+    this->parent.mpiSyncGlobalGradVector_(dec_grads);
+    this->parent.mpiSyncGlobalGradVector_(inc_grads);
+
+    auto dec_itr = std::ranges::find_if(dec_grads,
+                                        [&dec_name](const GradPair& pair)
+                                        { return pair.first == dec_name; });
+    if (dec_itr != dec_grads.end()) {
+        this->parent.recalculateGradientAndUpdateData_(
+            dec_itr, this->group.name(), /*increase=*/false, dec_grads, inc_grads);
+    }
 
     // The dec_grads and inc_grads needs to be syncronized across ranks
     this->parent.mpiSyncGlobalGradVector_(dec_grads);
