@@ -37,7 +37,6 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
-#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -62,6 +61,8 @@ namespace
 using TypeTag = Opm::Properties::TTag::TestTypeTag;
 using SolventTypeTag = Opm::Properties::TTag::TestSolventTypeTag;
 using Options = Opm::Amg::TrueImpesWeightsOptions;
+const Options poreVolumeEverywhere{/*partial_volume_limit=*/0.0};
+const Options maxAbsEverywhere{/*partial_volume_limit=*/-1.0};
 
 template <class TT> using SimulatorT = Opm::GetPropType<TT, Opm::Properties::Simulator>;
 template <class TT> using ElementContextT = Opm::GetPropType<TT, Opm::Properties::ElementContext>;
@@ -193,9 +194,9 @@ BOOST_AUTO_TEST_CASE(PoreVolumeScalingGivesReservoirVolumeUnits)
     const auto numDof = simulator->model().numGridDof();
 
     const auto poreVolume =
-        trueImpesWeights<TypeTag>(*simulator, Options{Options::Scaling::PoreVolume});
+        trueImpesWeights<TypeTag>(*simulator, poreVolumeEverywhere);
     const auto maxAbs = trueImpesWeights<TypeTag>(
-        *simulator, Options{Options::Scaling::MaxAbs, /*partial_volume_limit=*/0.0});
+        *simulator, maxAbsEverywhere);
     const auto analytic = analyticWeights(*simulator);
     const auto storage = weightedStorage<TypeTag>(*simulator, poreVolume);
     const auto analyticStorage = weightedStorage<TypeTag>(*simulator, analytic);
@@ -231,9 +232,9 @@ BOOST_AUTO_TEST_CASE(PoreVolumeScalingIncludesSolvent)
     const auto numDof = simulator->model().numGridDof();
 
     const auto poreVolume =
-        trueImpesWeights<SolventTypeTag>(*simulator, Options{Options::Scaling::PoreVolume});
+        trueImpesWeights<SolventTypeTag>(*simulator, poreVolumeEverywhere);
     const auto maxAbs =
-        trueImpesWeights<SolventTypeTag>(*simulator, Options{Options::Scaling::MaxAbs, /*partial_volume_limit=*/0.0});
+        trueImpesWeights<SolventTypeTag>(*simulator, maxAbsEverywhere);
     const auto storage = weightedStorage<SolventTypeTag>(*simulator, poreVolume);
 
     int numSolventCells = 0;
@@ -274,14 +275,13 @@ BOOST_AUTO_TEST_CASE(PartialVolumeLimitSwitchesDegenerateCellsToPoreVolumeScalin
     const auto numDof = simulator->model().numGridDof();
 
     const Options defaults{};
-    BOOST_REQUIRE(defaults.scaling == Options::Scaling::MaxAbs);
     BOOST_REQUIRE_GT(defaults.partial_volume_limit, 0.0);
 
     const auto guarded = trueImpesWeights<TypeTag>(*simulator, defaults);
     const auto maxAbs =
-        trueImpesWeights<TypeTag>(*simulator, Options{Options::Scaling::MaxAbs, /*partial_volume_limit=*/0.0});
+        trueImpesWeights<TypeTag>(*simulator, maxAbsEverywhere);
     const auto poreVolume =
-        trueImpesWeights<TypeTag>(*simulator, Options{Options::Scaling::PoreVolume});
+        trueImpesWeights<TypeTag>(*simulator, poreVolumeEverywhere);
 
     int numSteepCells = 0;
     int numModerateCells = 0;
@@ -332,36 +332,27 @@ BOOST_AUTO_TEST_CASE(PartialVolumeLimitSwitchesDegenerateCellsToPoreVolumeScalin
 BOOST_AUTO_TEST_CASE(OptionsFromPropertyTree)
 {
     const auto defaults = Options::fromPropertyTree(Opm::PropertyTree{});
-    BOOST_CHECK(defaults.scaling == Options::Scaling::MaxAbs);
     BOOST_CHECK_EQUAL(defaults.partial_volume_limit, 5.0);
 
     Opm::PropertyTree prm;
-    prm.put("weight_scaling", std::string{"pore_volume"});
     prm.put("partial_volume_limit", 0.0);
     const auto options = Options::fromPropertyTree(prm);
-    BOOST_CHECK(options.scaling == Options::Scaling::PoreVolume);
     BOOST_CHECK_EQUAL(options.partial_volume_limit, 0.0);
 
     // Round trip through put().
     Opm::PropertyTree stored;
     options.put(stored, "preconditioner.");
     const auto restored = Options::fromPropertyTree(stored.get_child("preconditioner"));
-    BOOST_CHECK(restored.scaling == options.scaling);
     BOOST_CHECK_EQUAL(restored.partial_volume_limit, options.partial_volume_limit);
-
-    Opm::PropertyTree bad;
-    bad.put("weight_scaling", std::string{"unknown"});
-    BOOST_CHECK_THROW(Options::fromPropertyTree(bad), std::invalid_argument);
 
     // The generated true-IMPES configurations state the defaults explicitly.
     Opm::FlowLinearSolverParameters parameters;
     for (const auto& tree : {Opm::setupCPRW("cprw", parameters),
                              Opm::setupCPR("cpr_trueimpes", parameters)}) {
-        BOOST_CHECK_EQUAL(tree.get<std::string>("preconditioner.weight_scaling"), "max_abs");
         BOOST_CHECK_EQUAL(tree.get<double>("preconditioner.partial_volume_limit"), 5.0);
     }
     const auto system = Opm::setupSystemCPR("system_cprw", parameters);
-    BOOST_CHECK_EQUAL(system.get<std::string>(
-                          "preconditioner.reservoir_solver.preconditioner.weight_scaling"),
-                      "max_abs");
+    BOOST_CHECK_EQUAL(system.get<double>(
+                          "preconditioner.reservoir_solver.preconditioner.partial_volume_limit"),
+                      5.0);
 }
