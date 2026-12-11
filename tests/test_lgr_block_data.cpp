@@ -47,11 +47,14 @@ BOOST_GLOBAL_FIXTURE(SimulatorFixture);
 
 namespace {
 
-// A 3x3x1 grid.  LGR1 refines cell (2,2,1) into 3x3x1 cells.  The summary asks
-// for the pressure of cell (1,1,1) and of cell (2,2,1) of LGR1.
+// A 5x5x1 grid.  LGR1 refines cell (2,2,1) into 3x3x1 cells, LGR2 refines cell
+// (4,4,1) into 2x2x1 cells.  The summary asks for the pressure of cell (1,1,1)
+// of the global grid, the pressure of cell (3,1,1) of LGR1 and the oil
+// saturation of cell (2,2,1) of LGR2: the I, J, K of an LB* vector count in the
+// LGR's own grid, not in the global grid.
 const char* deck = R"(RUNSPEC
 DIMENS
- 3 3 1 /
+ 5 5 1 /
 OIL
 WATER
 METRIC
@@ -65,22 +68,25 @@ GRID
 CARFIN
 'LGR1' 2 2 2 2 1 1 3 3 1 /
 ENDFIN
+CARFIN
+'LGR2' 4 4 4 4 1 1 2 2 1 /
+ENDFIN
 DX
- 9*100 /
+ 25*100 /
 DY
- 9*100 /
+ 25*100 /
 DZ
- 9*10 /
+ 25*10 /
 TOPS
- 9*2000 /
+ 25*2000 /
 PORO
- 9*0.25 /
+ 25*0.25 /
 PERMX
- 9*100 /
+ 25*100 /
 PERMY
- 9*100 /
+ 25*100 /
 PERMZ
- 9*10 /
+ 25*10 /
 PROPS
 SWOF
  0.2 0.0 1.0 0
@@ -102,7 +108,10 @@ BPR
  1 1 1 /
 /
 LBPR
- 'LGR1' 2 2 1 /
+ 'LGR1' 3 1 1 /
+/
+LBOSAT
+ 'LGR2' 2 2 1 /
 /
 SCHEDULE
 TSTEP
@@ -129,14 +138,19 @@ BOOST_AUTO_TEST_CASE(LgrBlockVectorsAreKeptAsLgrBlockData)
                                                  { "--output-dir=" + dir.string() });
     auto& outputModule = simulator->problem().eclWriter().mutableOutputModule();
 
+    // The block data hold the B* vector of the global grid, and no LB* vector.
     const auto& blockData = outputModule.getBlockData();
     BOOST_CHECK_EQUAL(blockData.count({ "BPR", 1 }), 1U);
     BOOST_CHECK(std::none_of(blockData.begin(), blockData.end(),
-                             [](const auto& entry) { return entry.first.first == "LBPR"; }));
+                             [](const auto& entry) { return entry.first.first.rfind("LB", 0) == 0; }));
 
+    // The LGR block data are keyed by the vector, the LGR's level (LGR1 is 1,
+    // LGR2 is 2) and the cell's Cartesian index in the LGR's own grid, from 0:
+    // (3,1,1) of the 3x3x1 LGR1 is 2, (2,2,1) of the 2x2x1 LGR2 is 3.
     const auto& lgrBlockData = outputModule.getLgrBlockData();
-    BOOST_CHECK(std::any_of(lgrBlockData.begin(), lgrBlockData.end(),
-                            [](const auto& entry) { return std::get<0>(entry.first) == "LBPR"; }));
+    BOOST_CHECK_EQUAL(lgrBlockData.size(), 2U);
+    BOOST_CHECK_EQUAL(lgrBlockData.count({ "LBPR", 1, 2 }), 1U);
+    BOOST_CHECK_EQUAL(lgrBlockData.count({ "LBOSAT", 2, 3 }), 1U);
 
     std::filesystem::remove_all(dir);
 }
