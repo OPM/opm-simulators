@@ -23,6 +23,7 @@
 #include <boost/test/unit_test.hpp>
 #include <opm/simulators/linalg/PreconditionerFactory.hpp>
 #include <opm/simulators/linalg/FlexibleSolver.hpp>
+#include <opm/simulators/linalg/GraphColoring.hpp>
 #include <opm/simulators/linalg/ParallelOverlappingILU0.hpp>
 #include <opm/simulators/linalg/PropertyTree.hpp>
 #include <opm/simulators/linalg/BCRSMatrix.hpp>
@@ -37,13 +38,16 @@
 #include <dune/common/parallel/plocalindex.hh>
 #include <dune/common/parallel/communication.hh>
 #include <dune/istl/owneroverlapcopy.hh>
+#include <dune/istl/paamg/graph.hh>
 #include <dune/istl/schwarz.hh>
 
 #include <array>
+#include <cstddef>
 #include <exception>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 class MPIError : public std::exception {
 public:
@@ -516,6 +520,159 @@ BOOST_AUTO_TEST_CASE(IsolatedRowsHaveConsistentInitialSolution)
         BOOST_CHECK_EQUAL(x[row][0], expected[row]);
     }
     amg.post(x);
+}
+
+BOOST_AUTO_TEST_CASE(RedBlackIlu0MatchesIlu0OfReorderedMatrix)
+{
+    // A grid of 12 x 4 cells. Each process owns nx / size columns and holds
+    // copies of the neighbouring columns of the other processes. As in the
+    // simulator, the owned cells come first in the local numbering, and the
+    // copy rows keep their couplings.
+    constexpr int nx = 12;
+    constexpr int ny = 4;
+    const auto& ccomm = Dune::MPIHelper::getCommunication();
+    if (nx % ccomm.size() != 0) {
+        BOOST_TEST_MESSAGE("This test needs a number of MPI processes that divides 12.");
+        return;
+    }
+
+    using Matrix = Opm::BCRSMatrix<Dune::FieldMatrix<double, 2, 2>>;
+    using Vector = Opm::BlockVector<Dune::FieldVector<double, 2>>;
+    using Communication = Dune::OwnerOverlapCopyCommunication<int, int>;
+    using Operator = Dune::OverlappingSchwarzOperator<Matrix, Vector, Vector, Communication>;
+    using SequentialIlu0
+        = Opm::ParallelOverlappingILU0<Matrix, Vector, Vector, Dune::Amg::SequentialInformation>;
+
+    auto isOwner = [&ccomm](int x) { return x / (nx / ccomm.size()) == ccomm.rank(); };
+    auto isLocal = [&isOwner](int x) {
+        return isOwner(x) || (x > 0 && isOwner(x - 1)) || (x + 1 < nx && isOwner(x + 1));
+    };
+    std::vector<int> globalIndex;
+    std::vector<int> localIndex(nx * ny, -1);
+    for (const bool owned : {true, false}) {
+        for (int cell = 0; cell < nx * ny; ++cell) {
+            if (isLocal(cell % nx) && isOwner(cell % nx) == owned) {
+                localIndex[cell] = static_cast<int>(globalIndex.size());
+                globalIndex.push_back(cell);
+            }
+        }
+    }
+    const int numRows = static_cast<int>(globalIndex.size());
+
+    Communication comm(ccomm);
+    auto& indices = comm.indexSet();
+    indices.beginResize();
+    for (int row = 0; row < numRows; ++row) {
+        const bool owned = isOwner(globalIndex[row] % nx);
+        indices.add(globalIndex[row],
+                    LocalIndex(row, owned ? GridAttributes::owner : GridAttributes::copy, true));
+    }
+    indices.endResize();
+    comm.remoteIndices().template rebuild<false>();
+
+    std::vector<std::vector<int>> neighbours(numRows);
+    for (int row = 0; row < numRows; ++row) {
+        const int x = globalIndex[row] % nx;
+        const int y = globalIndex[row] / nx;
+        const std::array<std::array<int, 2>, 4> cells{{{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}}};
+        for (const auto& [i, j] : cells) {
+            if (i >= 0 && i < nx && j >= 0 && j < ny && localIndex[j * nx + i] >= 0) {
+                neighbours[row].push_back(localIndex[j * nx + i]);
+            }
+        }
+    }
+    Matrix matrix(numRows, numRows, Matrix::row_wise);
+    for (auto row = matrix.createbegin(); row != matrix.createend(); ++row) {
+        row.insert(row.index());
+        for (const int col : neighbours[row.index()]) {
+            row.insert(col);
+        }
+    }
+    matrix = 0.0;
+    Vector d(numRows);
+    for (int row = 0; row < numRows; ++row) {
+        const int cell = globalIndex[row];
+        auto& diag = matrix[row][row];
+        diag[0][0] = 6.0 + 0.1 * cell;
+        diag[0][1] = 0.5;
+        diag[1][0] = 0.2;
+        diag[1][1] = 5.0;
+        for (const int col : neighbours[row]) {
+            matrix[row][col][0][0] = globalIndex[col] < cell ? -1.0 : -0.8;
+            matrix[row][col][1][0] = 0.1;
+            matrix[row][col][1][1] = -0.5;
+        }
+        d[row][0] = 1.0 + cell;
+        d[row][1] = 2.5 - 0.1 * cell;
+    }
+
+    Operator op(matrix, comm);
+    using Graph = Dune::Amg::MatrixGraph<const Matrix>;
+    const Graph graph(matrix);
+    const auto [colors, numColors, verticesPerColor] = Opm::colorVerticesWelshPowell(graph);
+    for (const bool reorderSpheres : {false, true}) {
+        auto prm = Opm::PropertyTree::fromJsonString(R"({"type": "paroverilu0", "redblack": true})");
+        prm.put("reorder_spheres", reorderSpheres);
+        auto ilu = Opm::PreconditionerFactory<Operator, Communication>::create(op, prm, comm);
+        Vector v(numRows);
+        v = 0.0;
+        ilu->apply(v, d);
+
+        // The expected result: plain ILU0 of the owned rows, taken in the
+        // order of the colouring of all local rows, then the owners' values
+        // copied to the copies.
+        const auto ordering = reorderSpheres
+            ? Opm::reorderVerticesSpheres(colors, numColors, verticesPerColor, graph, 0)
+            : Opm::reorderVerticesPreserving(colors, numColors, verticesPerColor, graph);
+        std::vector<int> colourOrder(numRows);
+        for (int row = 0; row < numRows; ++row) {
+            colourOrder[ordering[row]] = row;
+        }
+        std::vector<int> ownedRows;
+        std::vector<int> ownedIndex(numRows, -1);
+        for (const int row : colourOrder) {
+            if (isOwner(globalIndex[row] % nx)) {
+                ownedIndex[row] = static_cast<int>(ownedRows.size());
+                ownedRows.push_back(row);
+            }
+        }
+        const int numOwned = static_cast<int>(ownedRows.size());
+        Matrix reordered(numOwned, numOwned, Matrix::row_wise);
+        for (auto row = reordered.createbegin(); row != reordered.createend(); ++row) {
+            const auto& originalRow = matrix[ownedRows[row.index()]];
+            for (auto col = originalRow.begin(); col != originalRow.end(); ++col) {
+                if (ownedIndex[col.index()] >= 0) {
+                    row.insert(ownedIndex[col.index()]);
+                }
+            }
+        }
+        Vector reorderedD(numOwned);
+        for (int index = 0; index < numOwned; ++index) {
+            const int row = ownedRows[index];
+            for (auto col = matrix[row].begin(); col != matrix[row].end(); ++col) {
+                if (ownedIndex[col.index()] >= 0) {
+                    reordered[index][ownedIndex[col.index()]] = *col;
+                }
+            }
+            reorderedD[index] = d[row];
+        }
+        SequentialIlu0 reorderedIlu(reordered, 1.0, Opm::MILU_VARIANT::ILU);
+        Vector reorderedV(numOwned);
+        reorderedV = 0.0;
+        reorderedIlu.apply(reorderedV, reorderedD);
+        Vector expected(numRows);
+        expected = 0.0;
+        for (int index = 0; index < numOwned; ++index) {
+            expected[ownedRows[index]] = reorderedV[index];
+        }
+        comm.copyOwnerToAll(expected, expected);
+
+        for (int row = 0; row < numRows; ++row) {
+            for (int var = 0; var < 2; ++var) {
+                BOOST_CHECK_CLOSE(v[row][var], expected[row][var], 1e-10);
+            }
+        }
+    }
 }
 
 #if HAVE_SUITESPARSE_UMFPACK
