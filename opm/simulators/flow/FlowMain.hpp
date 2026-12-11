@@ -282,6 +282,8 @@ namespace Opm {
                 }
 
                 setupParallelism();
+                // The timings are process-wide; start this run from zero.
+                PrePostTimings::reset();
                 setupModelSimulator();
                 createSimulator();
 

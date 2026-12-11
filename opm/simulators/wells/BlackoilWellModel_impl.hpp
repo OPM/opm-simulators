@@ -637,9 +637,12 @@ namespace Opm {
             const Well& wellEcl = this->schedule().getWell(well_name, timeStepIdx);
             if (wellEcl.getStatus() == Well::Status::SHUT)
                 continue;
-            PrePostTimings::addCount(PrePostTimings::WellTesting);
 
             WellInterfacePtr well = createWellForWellTest(well_name, timeStepIdx, deferred_logger);
+            // A distributed well is tested on all its ranks; count it once.
+            if (well->parallelWellInfo().isOwner()) {
+                PrePostTimings::addCount(PrePostTimings::WellTesting);
+            }
             // some preparation before the well can be used
             well->init(depth_, gravity_, B_avg_, true);
 

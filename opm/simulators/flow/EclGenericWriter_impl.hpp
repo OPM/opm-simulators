@@ -55,10 +55,10 @@
 #include <opm/simulators/flow/EclGenericWriter.hpp>
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 
 #if HAVE_MPI
 #include <opm/simulators/utils/MPISerializer.hpp>
-#include <opm/simulators/utils/PrePostTimings.hpp>
 #endif
 
 #if HAVE_MPI

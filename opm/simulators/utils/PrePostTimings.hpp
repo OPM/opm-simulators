@@ -26,7 +26,6 @@
 #include <array>
 #include <chrono>
 #include <string>
-#include <vector>
 
 /// Breakdown of the "Pre/post step" time (beginTimeStep/endTimeStep) for the
 /// performance report, accumulated per process and reported as the max, mean
@@ -71,6 +70,13 @@ inline std::array<Entry, NumItems>& entries()
     return e;
 }
 
+/// Clears the accumulated timings, e.g. when a new simulation starts in the
+/// same process (Python).
+inline void reset()
+{
+    entries().fill(Entry{});
+}
+
 inline void addCount(const Item item, const long n = 1)
 {
     entries()[item].count += n;
@@ -97,22 +103,42 @@ private:
     std::chrono::steady_clock::time_point start_;
 };
 
-/// Collective: every rank must call it. Returns the report on every rank.
-inline std::string report(const Parallel::Communication& comm)
+/// The timings of all ranks: seconds as max, mean and min, the item counts
+/// summed and the calls as max.
+struct Reduced
+{
+    std::array<double, NumItems> max{};
+    std::array<double, NumItems> mean{};
+    std::array<double, NumItems> min{};
+    std::array<double, NumItems> count{};
+    std::array<double, NumItems> calls{};
+};
+
+/// Collective: every rank must call it.
+inline Reduced reduce(const Parallel::Communication& comm)
 {
     const auto& e = entries();
-    std::vector<double> mx(NumItems), mn(NumItems), sum(NumItems), cnt(NumItems), calls(NumItems);
+    Reduced r;
     for (int i = 0; i < NumItems; ++i) {
-        mx[i] = mn[i] = sum[i] = e[i].seconds;
-        cnt[i] = static_cast<double>(e[i].count);
-        calls[i] = static_cast<double>(e[i].calls);
+        r.max[i] = r.mean[i] = r.min[i] = e[i].seconds;
+        r.count[i] = static_cast<double>(e[i].count);
+        r.calls[i] = static_cast<double>(e[i].calls);
     }
-    comm.max(mx.data(), NumItems);
-    comm.min(mn.data(), NumItems);
-    comm.sum(sum.data(), NumItems);
-    comm.sum(cnt.data(), NumItems);
-    comm.max(calls.data(), NumItems);
+    comm.max(r.max.data(), NumItems);
+    comm.min(r.min.data(), NumItems);
+    comm.sum(r.mean.data(), NumItems);
+    comm.sum(r.count.data(), NumItems);
+    comm.max(r.calls.data(), NumItems);
+    const double n = static_cast<double>(comm.size());
+    for (auto& m : r.mean) {
+        m /= n;
+    }
+    return r;
+}
 
+/// The report lines, skipping items without time on any rank.
+inline std::string format(const Reduced& r)
+{
     struct Line { Item item; const char* label; };
     constexpr std::array<Line, NumItems> lines{{
         {BeginTimeStep,  "  Begin time step:"},
@@ -137,21 +163,26 @@ inline std::string report(const Parallel::Communication& comm)
         {ActApply,       "      Apply simulator update:"},
         {WellPotentials, "  Well potentials (in both):"},
     }};
-    const double n = static_cast<double>(comm.size());
     std::string out = fmt::format("{:<34}{:>9} {:>9} {:>9}\n",
                                   "Pre/post step breakdown:", "max", "mean", "min");
     for (const auto& [item, label] : lines) {
-        if (!(mx[item] > 0.0)) {
+        if (!(r.max[item] > 0.0)) {
             continue;
         }
         out += fmt::format("{:<34}{:9.2f} {:9.2f} {:9.2f} s  ({:.0f} calls", label,
-                           mx[item], sum[item] / n, mn[item], calls[item]);
+                           r.max[item], r.mean[item], r.min[item], r.calls[item]);
         if (item == WellTesting) {
-            out += fmt::format(", {:.0f} wells tested", cnt[item]);
+            out += fmt::format(", {:.0f} wells tested", r.count[item]);
         }
         out += ")\n";
     }
     return out;
+}
+
+/// Collective: every rank must call it. Returns the report on every rank.
+inline std::string report(const Parallel::Communication& comm)
+{
+    return format(reduce(comm));
 }
 
 } // namespace Opm::PrePostTimings
