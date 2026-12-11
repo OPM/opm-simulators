@@ -63,8 +63,11 @@ DY
 3*1 /
 DZ
 3*10 /
+BOX
+1 1 1 1 1 1 /
 TOPS
 0 /
+ENDBOX
 PERMX
 3*100 /
 PERMY
