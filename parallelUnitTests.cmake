@@ -106,7 +106,7 @@ set_tests_properties(parallel_exception_sync_abort
   PROPERTIES
   TIMEOUT 60
   PASS_REGULAR_EXPRESSION
-    "did not report a failure within 1 s"
+    "had an exception and waited 1 s"
   FAIL_REGULAR_EXPRESSION
     "The run should have been aborted"
 )
@@ -125,7 +125,7 @@ set_tests_properties(parallel_exception_sync_barrier_vs_region
   PROPERTIES
   TIMEOUT 60
   PASS_REGULAR_EXPRESSION
-    "did not report a failure within 1 s .when a time step failed"
+    "waited 1 s .when a time step failed"
   FAIL_REGULAR_EXPRESSION
     "The run should have been aborted"
 )
@@ -144,7 +144,7 @@ set_tests_properties(parallel_exception_sync_region_end
   PROPERTIES
   TIMEOUT 60
   PASS_REGULAR_EXPRESSION
-    "within 1 s .at the end of a parallel try-catch region[^\n]*\nThe failure on rank 0 was: region: failure on rank 0 only"
+    "waited 1 s .at the end of a parallel try-catch region[^\n]*\nThe exception on rank 0 was: region: failure on rank 0 only"
   FAIL_REGULAR_EXPRESSION
     "The run should have been aborted"
 )
@@ -163,7 +163,7 @@ set_tests_properties(parallel_exception_sync_last_rank
   PROPERTIES
   TIMEOUT 60
   PASS_REGULAR_EXPRESSION
-    "within 1 s .when the run ended with an exception[^\n]*\nThe failure on rank 3 was: failure on the last rank only"
+    "waited 1 s .when the run ended with an exception[^\n]*\nThe exception on rank 3 was: failure on the last rank only"
   FAIL_REGULAR_EXPRESSION
     "The run should have been aborted"
 )
@@ -182,7 +182,7 @@ set_tests_properties(parallel_exception_sync_barrier_vs_run_end
   PROPERTIES
   TIMEOUT 60
   PASS_REGULAR_EXPRESSION
-    "did not report a failure within 1 s .when (the run ended with an exception|a time step failed)"
+    "waited 1 s .when (the run ended with an exception|a time step failed)"
   FAIL_REGULAR_EXPRESSION
     "The run should have been aborted"
 )
