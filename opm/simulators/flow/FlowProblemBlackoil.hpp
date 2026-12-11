@@ -53,6 +53,7 @@
 #include <opm/simulators/flow/HybridNewton.hpp>
 #include <opm/simulators/flow/HybridNewtonConfig.hpp>
 
+#include <opm/simulators/utils/ParallelRestart.hpp>
 #include <opm/simulators/utils/satfunc/SatfuncConsistencyCheckManager.hpp>
 
 #if HAVE_DAMARIS
@@ -1511,12 +1512,16 @@ protected:
 
     void processRestartSaturations_(InitialFluidState& elemFluidState, Scalar& solventSaturation)
     {
-        // each phase needs to be above certain value to be claimed to be existing
-        // this is used to recover some RESTART running with the defaulted single-precision format
+        // Each phase needs to be above a certain value to be claimed to be
+        // existing.  The restart file does not store the oil saturation; it
+        // is 1 - SWAT - SGAS (- SSOLVENT), and so carries the rounding error
+        // of the stored arrays.  Treat saturations below that error as zero.
+        const Scalar tolerance = restartSaturationTolerance<Scalar>(
+            this->eclWriter_->restartSaturationPrecision());
         Scalar sumSaturation = 0.0;
         for (std::size_t phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
             if (FluidSystem::phaseIsActive(phaseIdx)) {
-                if (elemFluidState.saturation(phaseIdx) < smallSaturationTolerance_)
+                if (elemFluidState.saturation(phaseIdx) < tolerance)
                     elemFluidState.setSaturation(phaseIdx, 0.0);
 
                 sumSaturation += elemFluidState.saturation(phaseIdx);
@@ -1524,7 +1529,7 @@ protected:
 
         }
         if constexpr (enableSolvent) {
-            if (solventSaturation < smallSaturationTolerance_)
+            if (solventSaturation < tolerance)
                 solventSaturation = 0.0;
 
             sumSaturation += solventSaturation;

@@ -556,6 +556,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_setuppropertytree.cpp
   tests/test_region_phase_pvaverage.cpp
   tests/test_relpermdiagnostics.cpp
+  tests/test_RestartSaturationPrecision.cpp
   tests/test_RestartSerialization.cpp
   tests/test_rftcontainer.cpp
   tests/test_RunningStatistics.cpp

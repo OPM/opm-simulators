@@ -33,6 +33,8 @@
 #include <opm/common/TimingMacros.hpp> // OPM_TIMEBLOCK
 #include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/common/utility/TimeService.hpp>
+#include <opm/input/eclipse/EclipseState/InitConfig/InitConfig.hpp>
+#include <opm/input/eclipse/EclipseState/IOConfig/IOConfig.hpp>
 #include <opm/input/eclipse/Schedule/RPTConfig.hpp>
 
 #include <opm/input/eclipse/Units/UnitSystem.hpp>
@@ -638,8 +640,24 @@ public:
         const auto& gridView = this->simulator_.vanguard().gridView();
         const auto numElements = gridView.size(/*codim=*/0);
 
+        // Saturations below rounding noise are dropped when read from the
+        // restart file, and the noise depends on the precision in which
+        // the report step was written.
+        const auto setRestartSaturationPrecision = [this, &gridView](const int step)
+        {
+            const auto& initConfig = this->eclState().getInitConfig();
+            const auto filename = this->eclState().getIOConfig()
+                .getRestartFileName(initConfig.getRestartRootName(), step,
+                                    /* for file writing output = */ false);
+            this->restartSaturationPrecision_ =
+                Opm::restartSaturationPrecision(this->collectOnIORank_.isIORank(), filename,
+                                                gridView.comm(), step);
+        };
+
         // Try to load restart step 0 to calculate initial FIP
         {
+            setRestartSaturationPrecision(/*step=*/0);
+
             this->outputModule_->allocBuffers(numElements,
                                               0,
                                               /*isSubStep = */false,
@@ -676,6 +694,8 @@ public:
             // initconfig directly to be sure that we use the correct index.
             const auto restartStepIdx = this->simulator_.vanguard()
                 .eclState().getInitConfig().getRestartStep();
+
+            setRestartSaturationPrecision(restartStepIdx);
 
             this->outputModule_->allocBuffers(numElements,
                                               restartStepIdx,
@@ -780,6 +800,11 @@ public:
 
     Scalar restartTimeStepSize() const
     { return restartTimeStepSize_; }
+
+    //! \brief Precision of the saturations in the restart file.
+    //! \details Set by beginRestart() for the report step it is loading.
+    RestartSaturationPrecision restartSaturationPrecision() const
+    { return restartSaturationPrecision_; }
 
     template <class Serializer>
     void serializeOp(Serializer& serializer)
@@ -1005,6 +1030,7 @@ private:
     Simulator& simulator_;
     std::unique_ptr<OutputModule> outputModule_;
     Scalar restartTimeStepSize_;
+    RestartSaturationPrecision restartSaturationPrecision_ = RestartSaturationPrecision::Single;
     int rank_ ;
     Inplace inplace_;
 };
