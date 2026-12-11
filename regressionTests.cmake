@@ -1326,6 +1326,23 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    polymer_03
+  FILENAME
+    POLYMER-03
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_polymer
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${coarse_rel_tol}
+  DIR
+    polymer
+)
+
+add_test_compareECLFiles(
+  CASENAME
     spe5
   FILENAME
     SPE5CASE1
