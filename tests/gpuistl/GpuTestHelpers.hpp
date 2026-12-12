@@ -256,7 +256,8 @@ isRelClose(Scalar a, Scalar b, std::type_identity_t<Scalar> relTol)
     if (a == b) {
         return true;
     }
-    return std::abs(a - b) <= relTol * std::max(std::abs(a), std::abs(b));
+    return std::isfinite(a) && std::isfinite(b)
+        && std::abs(a - b) <= relTol * std::max(std::abs(a), std::abs(b));
 }
 
 /*!
@@ -282,8 +283,9 @@ isRelClose(const DenseAd::Evaluation<Scalar, numDerivs, staticSize>& a,
         const Scalar db = b.derivative(varIdx);
         close = close
             && (da == db
-                || std::abs(da - db)
-                    <= relTol * std::max({std::abs(da), std::abs(db), derivativeFloor}));
+                || (std::isfinite(da) && std::isfinite(db)
+                    && std::abs(da - db)
+                        <= relTol * std::max({std::abs(da), std::abs(db), derivativeFloor})));
     }
     return close;
 }
