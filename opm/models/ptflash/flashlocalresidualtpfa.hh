@@ -176,10 +176,33 @@ public:
                 continue;
             }
 
-            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                flux[conti0EqIdx + compIdx] += upIsIn
-                    ? massFlux * fs.massFraction(phaseIdx, compIdx)
-                    : massFlux * Toolbox::value(fs.massFraction(phaseIdx, compIdx));
+            // The mass fractions as FluidState::massFraction() gives them, with the
+            // division by the average molar mass done once per phase.
+            if (upIsIn) {
+                Evaluation sumMoleFractions = 0.0;
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    sumMoleFractions += fs.moleFraction(phaseIdx, compIdx);
+                }
+                const Evaluation molarFlux = massFlux * abs(sumMoleFractions)
+                    / max(1e-40, abs(fs.averageMolarMass(phaseIdx)));
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    flux[conti0EqIdx + compIdx] += molarFlux * fs.moleFraction(phaseIdx, compIdx)
+                        * FluidSystem::molarMass(compIdx);
+                }
+            }
+            else {
+                Scalar sumMoleFractions = 0.0;
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    sumMoleFractions += Toolbox::value(fs.moleFraction(phaseIdx, compIdx));
+                }
+                const Scalar averageMolarMass = Toolbox::value(fs.averageMolarMass(phaseIdx));
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    const Scalar massFraction = std::abs(sumMoleFractions)
+                        * Toolbox::value(fs.moleFraction(phaseIdx, compIdx))
+                        * FluidSystem::molarMass(compIdx)
+                        / std::max(1e-40, std::abs(averageMolarMass));
+                    flux[conti0EqIdx + compIdx] += massFlux * massFraction;
+                }
             }
         }
     }
