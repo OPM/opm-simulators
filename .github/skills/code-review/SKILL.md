@@ -204,6 +204,7 @@ A nit has to be a real observation about a touched line.
 
 ### Style and diff hygiene
 - No wholesale reformatting, no whitespace-only edits to untouched lines, no files touched without a real change; it makes `git blame` and the file's history less useful.
+- Doxygen comments document every parameter with `\param`, or none. A partial list is a nit (doxygen's `WARN_IF_INCOMPLETE_DOC`, reported by the weekly static analysis); name the missing parameters.
 - Rebase onto master rather than merging master into the branch. Squash conflict-marker and "minor"/"cleanup" commits; keep commits on topic with messages that explain the change.
 
 ## CI and merge protocol
