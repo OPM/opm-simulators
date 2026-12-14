@@ -160,7 +160,7 @@ public:
         if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             if (timeIdx == 0 && gpuIntensiveQuantitiesDispatcher_
                 && gpuIntensiveQuantitiesDispatcher_->hasIntensiveQuantities(timeIdx)) {
-                assert(!blockOutputTimeIdx_);
+                assert(!hostOutputTimeIdx_);
                 std::vector<BlockPrimaryVariables*> primaryDestinations;
                 std::vector<IntensiveQuantities*> intensiveDestinations;
                 primaryDestinations.reserve(cells.size());
@@ -175,12 +175,7 @@ public:
                 for (const unsigned cell : cells) {
                     this->setIntensiveQuantitiesCacheEntryValidity(cell, timeIdx, true);
                 }
-                struct Scope {
-                    std::optional<unsigned>& slot;
-                    ~Scope() { slot.reset(); }
-                } scope{blockOutputTimeIdx_};
-                blockOutputTimeIdx_ = timeIdx;
-                std::forward<Func>(func)();
+                withPreparedOutputState_(timeIdx, std::forward<Func>(func));
                 return true;
             }
         }
@@ -358,9 +353,30 @@ private:
 
 public:
 #if HAVE_CUDA
+    /// Prepare both mirrors before the output workers start. Unlike sparse
+    /// block output, this traversal may read every cell in the time slot.
+    template <class Func>
+    void withHostStateForOutput(unsigned timeIdx, Func&& func) const
+    {
+        (void)ParentType::solution(timeIdx);
+        prepareHostIntensiveQuantities(timeIdx);
+        withPreparedOutputState_(timeIdx, std::forward<Func>(func));
+    }
+
+    using ParentType::solution;
+
+    // Element contexts read only the cells prepared for this output pass.
+    const auto& solution(unsigned timeIdx) const
+    {
+        if (hostOutputTimeIdx_ == timeIdx) {
+            return this->mutableSolution(timeIdx);
+        }
+        return ParentType::solution(timeIdx);
+    }
+
     const IntensiveQuantities* cachedIntensiveQuantities(unsigned globalIdx, unsigned timeIdx) const
     {
-        if (blockOutputTimeIdx_ != timeIdx) {
+        if (hostOutputTimeIdx_ != timeIdx) {
             downloadHostIntensiveQuantities_(timeIdx);
         }
         return ParentType::cachedIntensiveQuantities(globalIdx, timeIdx);
@@ -501,7 +517,21 @@ protected:
     // A device update or history shift starts a new generation while there are
     // no readers. Direct host reads can then race to request the same download.
     mutable std::array<std::optional<std::once_flag>, historySize> hostDownload_{};
-    mutable std::optional<unsigned> blockOutputTimeIdx_;
+    mutable std::optional<unsigned> hostOutputTimeIdx_;
+
+    // The callback runs synchronously and must join its readers before
+    // returning. Restore normal lazy access even if an extractor throws.
+    template <class Func>
+    void withPreparedOutputState_(unsigned timeIdx, Func&& func) const
+    {
+        assert(!hostOutputTimeIdx_);
+        struct Scope {
+            std::optional<unsigned>& slot;
+            ~Scope() { slot.reset(); }
+        } scope{hostOutputTimeIdx_};
+        hostOutputTimeIdx_ = timeIdx;
+        std::forward<Func>(func)();
+    }
 
     void resetHostDownload_(unsigned timeIdx) const
     {

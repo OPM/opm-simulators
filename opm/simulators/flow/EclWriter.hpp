@@ -998,8 +998,7 @@ private:
                         if (error) { std::rethrow_exception(error); }
                     }
                 };
-                const auto processCells = [&] {
-                    simulator_.model().prepareHostIntensiveQuantities(/*timeIdx=*/0);
+                simulator_.model().withHostStateForOutput(/*timeIdx=*/0, [&] {
                     if constexpr (requires { simulator_.model().withInteriorElementChunks(processChunks); }) {
                         simulator_.model().withInteriorElementChunks(processChunks);
                     } else {
@@ -1008,12 +1007,7 @@ private:
                                                            ThreadManager::maxThreads());
                         processChunks(chunks);
                     }
-                };
-                if constexpr (requires { simulator_.model().withHostStateForOutput(0u, processCells); }) {
-                    simulator_.model().withHostStateForOutput(/*timeIdx=*/0, processCells);
-                } else {
-                    processCells();
-                }
+                });
             }
             this->outputModule_->clearExtractors();
         }

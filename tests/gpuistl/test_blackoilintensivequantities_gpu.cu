@@ -103,6 +103,7 @@
 #include <string_view>
 #include <sstream>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace Opm {
@@ -1232,7 +1233,17 @@ BOOST_AUTO_TEST_CASE(TestModelOwnedGpuIntensiveQuantities)
 
     changePressure(model, 1.1);
     BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(0, 0) == nullptr);
-    model.prepareHostIntensiveQuantities(0);
+    bool visited = false;
+    model.withHostStateForOutput(0, [&] {
+        visited = true;
+        BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(0, 0) != nullptr);
+        BOOST_CHECK(&std::as_const(model).solution(0) == &hostCache.solution(0));
+        checkWaterProperties(waterProperties(model.intensiveQuantities(0, 0)), changed);
+    });
+    BOOST_CHECK(visited);
+    BOOST_CHECK_THROW(model.withHostStateForOutput(0, [] {
+        throw std::runtime_error("output interrupted");
+    }), std::runtime_error);
     model.prepareHostIntensiveQuantities(0);
     for (unsigned cell = 0; cell < model.numGridDof(); ++cell) {
         BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(cell, 0) != nullptr);

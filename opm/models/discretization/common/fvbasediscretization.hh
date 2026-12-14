@@ -1285,6 +1285,16 @@ public:
     void prepareHostIntensiveQuantities(unsigned) const
     {}
 
+    /// Prepare the host state once before a synchronous, read-only output
+    /// traversal. The caller has exclusive access during preparation and must
+    /// join all workers before the callback returns.
+    template <class Func>
+    void withHostStateForOutput(unsigned timeIdx, Func&& func) const
+    {
+        asImp_().prepareHostIntensiveQuantities(timeIdx);
+        std::forward<Func>(func)();
+    }
+
     /*!
      * \brief Reference to the solution at a given history index as a block vector.
      *
