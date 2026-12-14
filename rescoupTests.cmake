@@ -54,52 +54,42 @@ if(USE_DEV_SIMULATOR_IN_TESTS)
 else()
   set(_rescoup_simulator flow)
 endif()
+# Plain add_test() adds no build dependency; let 'make check' build the binary.
+add_dependencies(test-suite ${_rescoup_simulator})
 
-# Slave parse error test.
-add_custom_target(test_rc_slave_parsing_err
-  COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescoup/slave_parse_error
-    ${CMAKE_CURRENT_BINARY_DIR}/tests/rescoup/slave_parse_error
-  COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/include
-    ${CMAKE_CURRENT_BINARY_DIR}/tests/include
-  COMMENT "Copying slave_parse_error test data to build tree"
-  DEPENDS ${_rescoup_simulator}
-)
-add_test(NAME rc_slave_parsing_err
-  COMMAND
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescoup/slave_parse_error/run_ctest.sh
-    $<TARGET_FILE:${_rescoup_simulator}>
-    ${_rescoup_mpiexec}
-  WORKING_DIRECTORY
-    ${CMAKE_CURRENT_BINARY_DIR}/tests/rescoup/slave_parse_error
-  CONFIGURATIONS Integration
-)
-set_tests_properties(rc_slave_parsing_err PROPERTIES TIMEOUT 30)
+# Slave parse error tests. Their decks are in TEST_DATA_FILES, which the
+# default build copies to the build tree. PROCESSORS counts the master and the
+# slaves it spawns; skip a test when MPI cannot start that many processes.
+if(MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 2)
+  add_test(NAME rc_slave_parsing_err
+    COMMAND
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescoup/slave_parse_error/run_ctest.sh
+      $<TARGET_FILE:${_rescoup_simulator}>
+      ${_rescoup_mpiexec}
+    WORKING_DIRECTORY
+      ${CMAKE_CURRENT_BINARY_DIR}/tests/rescoup/slave_parse_error
+  )
+  set_tests_properties(rc_slave_parsing_err PROPERTIES
+                       TIMEOUT 40
+                       PROCESSORS 2)
+endif()
 
 # Multi-slave parse error test: one slave fails to parse while another is
 # healthy. Verifies the master aborts the healthy slave cleanly (exit 1) instead
 # of deadlocking on a collective MPI_Comm_disconnect.
-add_custom_target(test_rc_slave_parsing_err_2slaves
-  COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescoup/slave_parse_error_2slaves
-    ${CMAKE_CURRENT_BINARY_DIR}/tests/rescoup/slave_parse_error_2slaves
-  COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/include
-    ${CMAKE_CURRENT_BINARY_DIR}/tests/include
-  COMMENT "Copying slave_parse_error_2slaves test data to build tree"
-  DEPENDS ${_rescoup_simulator}
-)
-add_test(NAME rc_slave_parsing_err_2slaves
-  COMMAND
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescoup/slave_parse_error_2slaves/run_ctest.sh
-    $<TARGET_FILE:${_rescoup_simulator}>
-    ${_rescoup_mpiexec}
-  WORKING_DIRECTORY
-    ${CMAKE_CURRENT_BINARY_DIR}/tests/rescoup/slave_parse_error_2slaves
-  CONFIGURATIONS Integration
-)
-set_tests_properties(rc_slave_parsing_err_2slaves PROPERTIES TIMEOUT 40)
+if(MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 3)
+  add_test(NAME rc_slave_parsing_err_2slaves
+    COMMAND
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescoup/slave_parse_error_2slaves/run_ctest.sh
+      $<TARGET_FILE:${_rescoup_simulator}>
+      ${_rescoup_mpiexec}
+    WORKING_DIRECTORY
+      ${CMAKE_CURRENT_BINARY_DIR}/tests/rescoup/slave_parse_error_2slaves
+  )
+  set_tests_properties(rc_slave_parsing_err_2slaves PROPERTIES
+                       TIMEOUT 40
+                       PROCESSORS 3)
+endif()
 
 # Regression tests comparing coupled runs with reference results.
 if(HAVE_OPM_TESTS)

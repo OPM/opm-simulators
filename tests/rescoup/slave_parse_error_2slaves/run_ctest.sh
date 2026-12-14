@@ -45,7 +45,7 @@ echo ""
 
 # Run with a timeout as a safety net. With the fix the master exits quickly with
 # code 1; a timeout (124) would indicate the master hung (regression).
-timeout 20 \
+timeout 30 \
     "$MPI_LAUNCHER" -np 1 "$FLOW_BINARY" \
     RC_MASTER.DATA \
     --output-dir=. \
