@@ -31,7 +31,9 @@
 #include <opm/simulators/linalg/gpuistl/gpu_resources.hpp>
 
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <optional>
 #include <stdexcept>
@@ -110,7 +112,12 @@ public:
         std::uint64_t intensiveQuantityDownloads{0}, intensiveQuantityDownloadBytes{0};
         std::uint64_t sourceIntensiveQuantityDownloads{0}, sourceIntensiveQuantityDownloadBytes{0};
     };
-    const SourceTransferCounters& sourceTransferCounters() const { return sourceCounters_; }
+    SourceTransferCounters sourceTransferCounters() const
+    {
+        std::lock_guard lock(counterMutex_);
+        return sourceCounters_;
+    }
+
     using DeviceTypeTagPublic = DeviceTypeTag;
     using DeviceIntensiveQuantitiesView = gpuistl::GpuView<DeviceIntensiveQuantities>;
     using DevicePrimaryVariablesView = gpuistl::GpuView<const DevicePrimaryVariables>;
@@ -250,13 +257,10 @@ public:
         DeviceIntensiveQuantities value = *prototype_;
         // Property writers and this read share stream_. Keep the local staging
         // object alive until the copy completes, then publish the CPU fields.
-        copyDeviceToHost_(&value, intensiveQuantitiesBuffer_[timeIdx]->data() + globalIdx,
-                          sizeof(value));
-        synchronizeStream_();
-        ++sourceCounters_.intensiveQuantityDownloads;
-        sourceCounters_.intensiveQuantityDownloadBytes += sizeof(value);
-        ++sourceCounters_.sourceIntensiveQuantityDownloads;
-        sourceCounters_.sourceIntensiveQuantityDownloadBytes += sizeof(value);
+        detail::gpuMemcpyDeviceToHostAsync(&value, intensiveQuantitiesBuffer_[timeIdx]->data() + globalIdx,
+                                           1, stream_.get());
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        recordDownload_(1, Download::Source);
         destination.overlayBlackOilFieldsFrom(value);
     }
 
@@ -281,24 +285,18 @@ public:
             sourceIqCapacity_ = count;
         }
         hostSourceIntensiveQuantities_.resize(count, *prototype_);
-        copyHostToDevice_(sourceIqIndices_->data(), indices, count * sizeof(unsigned));
+        sourceIqIndices_->copyFromHostAsync(indices, count, stream_.get());
         constexpr unsigned blockSize = 128;
         gatherSourceIntensiveQuantitiesKernel<<<(count + blockSize - 1) / blockSize,
                                                 blockSize, 0, stream_.get()>>>(
             intensiveQuantitiesBuffer_[timeIdx]->data(), sourceIqIndices_->data(),
             sourceIqGathered_->data(), count);
-#if USE_HIP
-        OPM_GPU_SAFE_CALL(hipGetLastError());
-#else
         OPM_GPU_SAFE_CALL(cudaGetLastError());
-#endif
-        copyDeviceToHost_(hostSourceIntensiveQuantities_.data(), sourceIqGathered_->data(),
-                          count * sizeof(DeviceIntensiveQuantities));
-        synchronizeStream_();
-        ++sourceCounters_.intensiveQuantityDownloads;
-        sourceCounters_.intensiveQuantityDownloadBytes += count * sizeof(DeviceIntensiveQuantities);
-        ++sourceCounters_.sourceIntensiveQuantityDownloads;
-        sourceCounters_.sourceIntensiveQuantityDownloadBytes += count * sizeof(DeviceIntensiveQuantities);
+        // The allocated gather buffer can be larger than the current batch.
+        detail::gpuMemcpyDeviceToHostAsync(hostSourceIntensiveQuantities_.data(),
+                                           sourceIqGathered_->data(), count, stream_.get());
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        recordDownload_(count, Download::Source);
         for (std::size_t i = 0; i < count; ++i) {
             destination[i]->overlayBlackOilFieldsFrom(hostSourceIntensiveQuantities_[i]);
         }
@@ -322,6 +320,7 @@ public:
             staging.assign(numDof_, *prototype_);
         }
         intensiveQuantitiesBuffer_[timeIdx]->copyToHost(staging);
+        recordDownload_(numDof_, Download::Bulk);
         for (std::size_t i = 0; i < numDof_; ++i) {
             destination[i].overlayBlackOilFieldsFrom(staging[i]);
         }
@@ -441,31 +440,19 @@ private:
         }
     }
 
-    void synchronizeStream_() const
-    {
-#if USE_HIP
-        OPM_GPU_SAFE_CALL(hipStreamSynchronize(stream_.get()));
-#else
-        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
-#endif
-    }
+    enum class Download { Source, Bulk };
 
-    void copyHostToDevice_(void* destination, const void* source, std::size_t bytes)
+    void recordDownload_(std::size_t count, Download kind)
     {
-#if USE_HIP
-        OPM_GPU_SAFE_CALL(hipMemcpyAsync(destination, source, bytes, hipMemcpyHostToDevice, stream_.get()));
-#else
-        OPM_GPU_SAFE_CALL(cudaMemcpyAsync(destination, source, bytes, cudaMemcpyHostToDevice, stream_.get()));
-#endif
-    }
-
-    void copyDeviceToHost_(void* destination, const void* source, std::size_t bytes)
-    {
-#if USE_HIP
-        OPM_GPU_SAFE_CALL(hipMemcpyAsync(destination, source, bytes, hipMemcpyDeviceToHost, stream_.get()));
-#else
-        OPM_GPU_SAFE_CALL(cudaMemcpyAsync(destination, source, bytes, cudaMemcpyDeviceToHost, stream_.get()));
-#endif
+        // Readers of different time slots can complete concurrently.
+        const auto bytes = count * sizeof(DeviceIntensiveQuantities);
+        std::lock_guard lock(counterMutex_);
+        ++sourceCounters_.intensiveQuantityDownloads;
+        sourceCounters_.intensiveQuantityDownloadBytes += bytes;
+        if (kind == Download::Source) {
+            ++sourceCounters_.sourceIntensiveQuantityDownloads;
+            sourceCounters_.sourceIntensiveQuantityDownloadBytes += bytes;
+        }
     }
 
     void waitForLastWriter_() const
@@ -498,6 +485,7 @@ private:
     // Construct the stream first so event-construction failure releases it.
     GPUStream stream_;
     GPUEvent propertyReady_;
+    mutable std::mutex counterMutex_;
     SourceTransferCounters sourceCounters_{};
     std::size_t numDof_{0};
     std::array<std::unique_ptr<gpuistl::GpuBuffer<DevicePrimaryVariables>>, numTimeSlots>
