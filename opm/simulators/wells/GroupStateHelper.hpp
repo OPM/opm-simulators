@@ -599,6 +599,10 @@ public:
 
     /// \brief Scale the rates of the wells under group control below a group.
     ///
+    /// \param scale Scaling value
+    /// \param group Group to scale for
+    /// \param is_injector True to only scale injection wells in group
+    /// \param well_state Well state
     /// \param injection_phase When set (with is_injector true), only the injectors
     ///        of this phase are scaled, and a subgroup stops the recursion only if
     ///        it has its own control for this phase.  When not set, injectors of
