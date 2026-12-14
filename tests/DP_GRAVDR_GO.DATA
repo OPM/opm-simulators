@@ -1,0 +1,96 @@
+-- This reservoir simulation deck is made available under the Open Database
+-- License: http://opendatacommons.org/licenses/odbl/1.0/. Any rights in
+-- individual contents of the database are licensed under the Database Contents
+-- License: http://opendatacommons.org/licenses/dbcl/1.0/
+
+-- Copyright (C) 2026 Equinor
+
+-- ===========================================================================
+--  DP_GRAVDR_GO: dual porosity gravity drainage, gas-oil, METRIC.
+--
+--  DP_GRAVDR_OW with oil as the heavy phase (1000 kg/m3) and gas as the
+--  light one (1 kg/m3): one matrix block (K = 1) and its fracture twin
+--  (K = 2), no wells, no flow across the boundary. The matrix starts full of
+--  oil and the fracture full of gas. GRAVDR with DZMTRX = 10 m drains oil
+--  out of the matrix and lets gas in, until So = 0.909 in both cells: the
+--  same curve as the water saturation of DP_GRAVDR_OW.
+--
+--  The rock, the fluids (both 1000 cP, linear relative permeability, no
+--  capillary pressure) and SIGMA = 8 (1/1 + 1/1 + 1/100) = 16.08 follow
+--  MRST's dual-porosity example example_2ph_drainage.m, so MRST gives the
+--  same curves. For that comparison run with fixed 5-day steps
+--  (--enable-adaptive-time-stepping=false) and tight tolerances.
+-- ===========================================================================
+RUNSPEC
+TITLE
+  DP_GRAVDR_GO dual porosity gravity drainage, gas-oil (1 matrix + 1 fracture cell)
+OIL
+GAS
+METRIC
+UNIFOUT
+DIMENS
+ 1 1 2 /
+DUALPORO
+NODPPM
+GRAVDR
+TABDIMS
+ 1 1 20 20 /
+START
+ 1 'JAN' 2020 /
+GRID
+DX
+ 2*1.0 /
+DY
+ 2*1.0 /
+DZ
+ 2*10.0 /
+TOPS
+ 2*1000.0 /
+PORO
+ 0.1 0.01 /
+PERMX
+ 10.0 100.0 /
+COPY
+ PERMX PERMY /
+ PERMX PERMZ /
+/
+SIGMA
+ 16.08 /
+DZMTRX
+ 10.0 /
+PROPS
+PVDO
+    1.0 1.000009900 1000.0
+  100.0 1.000000000 1000.0
+  200.0 0.999990000 1000.0
+  500.0 0.999960001 1000.0 /
+PVDG
+    1.0 1.000009900 1000.0
+  100.0 1.000000000 1000.0
+  200.0 0.999990000 1000.0
+  500.0 0.999960001 1000.0 /
+DENSITY
+ 1000.0 1000.0 1.0 /
+ROCK
+ 100.0 0.0 /
+SGOF
+ 0.0 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+SOLUTION
+PRESSURE
+ 2*100.0 /
+SGAS
+ 0.0 1.0 /
+SUMMARY
+BOSAT
+ 1 1 1 /
+ 1 1 2 /
+/
+BPR
+ 1 1 1 /
+ 1 1 2 /
+/
+SCHEDULE
+TSTEP
+ 100*5 /
+END

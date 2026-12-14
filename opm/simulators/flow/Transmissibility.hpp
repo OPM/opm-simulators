@@ -81,6 +81,16 @@ public:
     Scalar transmissibility(unsigned elemIdx1, unsigned elemIdx2) const;
 
     /*!
+     * \brief The twin of each element in the other continuum of a dual-porosity
+     *        run, for the gravity drainage: its element index, or -1 if the
+     *        element has no matrix-fracture coupling on this process.
+     *
+     * Empty unless the run selects a gravity drainage model.
+     */
+    const std::vector<int>& dualPorosityTwins() const
+    { return dualPorosityTwins_; }
+
+    /*!
      * \brief Return the transmissibility for a given boundary segment.
      */
     Scalar transmissibilityBoundary(unsigned elemIdx, unsigned boundaryFaceIdx) const;
@@ -323,6 +333,9 @@ protected:
     std::vector<Scalar> porosity_;
     std::vector<Scalar> dispersion_;
     std::unordered_map<std::uint64_t, Scalar> trans_;
+    //! The twin element of each element, -1 if none, for the dual-porosity
+    //! gravity drainage.
+    std::vector<int> dualPorosityTwins_;
     const EclipseState& eclState_;
     const GridView& gridView_;
     const CartesianIndexMapper& cartMapper_;

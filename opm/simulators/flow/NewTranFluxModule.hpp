@@ -141,7 +141,8 @@ class NewTranExtensiveQuantities
     using DimMatrix = Dune::FieldMatrix<Scalar, dimWorld, dimWorld>;
 
     using ConvectiveMixingModule = BlackOilConvectiveMixingModule<TypeTag, enableConvectiveMixing>;
-    using ModuleParams = BlackoilModuleParams<ConvectiveMixingModuleParam<Scalar>>;
+    using ModuleParams = BlackoilModuleParams<ConvectiveMixingModuleParam<Scalar>,
+                                              DualPorosityGravityDrainageParam<Scalar>>;
 
 public:
     /*!
@@ -385,13 +386,20 @@ public:
             ConvectiveMixingModule::modifyAvgDensity(rhoAvg, intQuantsIn, intQuantsEx, phaseIdx, moduleParams.convectiveMixingModuleParam);
         }
 
+        // the gravity drainage between a matrix cell and its fracture twin of a
+        // dual-porosity run; zero on every other connection
+        const Evaluation gravityDrainage =
+            gravityDrainagePressure<FluidSystem, Evaluation>(intQuantsIn, intQuantsEx, phaseIdx,
+                                                             globalIndexIn, globalIndexEx,
+                                                             moduleParams.dualPorosityGravityDrainageParam);
+
         const Evaluation& pressureInterior = intQuantsIn.fluidState().pressure(phaseIdx);
         Evaluation pressureExterior = Toolbox::value(intQuantsEx.fluidState().pressure(phaseIdx));
         if (enableExtbo) // added stability; particulary useful for solvent migrating in pure water
                          // where the solvent fraction displays a 0/1 behaviour ...
-            pressureExterior += Toolbox::value(rhoAvg)*(distZg);
+            pressureExterior += Toolbox::value(rhoAvg)*(distZg) + Toolbox::value(gravityDrainage);
         else
-            pressureExterior += rhoAvg*(distZg);
+            pressureExterior += rhoAvg*(distZg) + gravityDrainage;
 
         pressureDifference = pressureExterior - pressureInterior;
 

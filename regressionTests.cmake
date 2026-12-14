@@ -4051,6 +4051,42 @@ add_test_compareECLFiles(
     --enable-tuning=true
 )
 
+# Gravity drainage (GRAVDR) between one matrix block and its fracture twin, closed: the
+# water-oil and the gas-oil exchange.
+add_test_compareECLFiles(
+  CASENAME
+    dualporo_gravdr_oilwater
+  FILENAME
+    DP_GRAVDR_OW
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    dualporo
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    dualporo_gravdr_gasoil
+  FILENAME
+    DP_GRAVDR_GO
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gasoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    dualporo
+)
+
 if(BUILD_FLOW_POLY_GRID)
   add_test_compareECLFiles(
     CASENAME

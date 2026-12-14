@@ -37,6 +37,7 @@
 
 #include <opm/models/blackoil/blackoilmodules.hpp>
 #include <opm/models/blackoil/blackoilconvectivemixingmoduleparam.hpp>
+#include <opm/models/blackoil/blackoildualporositygravitydrainage.hh>
 #include <opm/models/blackoil/blackoilmoduleparams.hh>
 #include <opm/models/blackoil/blackoilproperties.hh>
 
@@ -131,7 +132,8 @@ class BlackOilLocalResidualTPFA : public GetPropType<TypeTag, Properties::DiscLo
     using SolventModule = BlackOilSolventModule<TypeTag, enableSolvent>;
     using PolymerModule = BlackOilPolymerModule<TypeTag, enablePolymer>;
 
-    using ModuleParams = BlackoilModuleParams<ConvectiveMixingModuleParam<Scalar>>;
+    using ModuleParams = BlackoilModuleParams<ConvectiveMixingModuleParam<Scalar>,
+                                              DualPorosityGravityDrainageParam<Scalar>>;
     using Toolbox = MathToolbox<Evaluation>;
 
 public:
