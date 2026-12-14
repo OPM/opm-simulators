@@ -76,6 +76,9 @@ Scalar injectorSwitchScale(const Opm::Group& group,
     // sum over all nodes
     scaled_rate = wellModel.comm().sum(scaled_rate);
     if (scaled_rate <= 1e-12) {
+        // Nothing to scale: scaled_rate is a sum of no rates, or only of zero
+        // rates, so the value of the factor does not matter.  The well solution
+        // that follows sets the injectors under group control to the new target.
         return 1.0;
     }
     const Scalar unscaled_rate = phase_rate - scaled_rate;
