@@ -101,8 +101,11 @@ DY
 2*1 /
 DZ
 2*1 /
+BOX
+1 1 1 1 1 1 /
 TOPS
 0 /
+ENDBOX
 PERMX
 2*100 /
 PERMY
