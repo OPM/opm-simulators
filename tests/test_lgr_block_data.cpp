@@ -47,11 +47,17 @@ BOOST_GLOBAL_FIXTURE(SimulatorFixture);
 
 namespace {
 
-// A 5x5x1 grid.  LGR1 refines cell (2,2,1) into 3x3x1 cells, LGR2 refines cell
-// (4,4,1) into 2x2x1 cells.  The summary asks for the pressure of cell (1,1,1)
-// of the global grid, the pressure of cell (3,1,1) of LGR1 and the oil
-// saturation of cell (2,2,1) of LGR2: the I, J, K of an LB* vector count in the
-// LGR's own grid, not in the global grid.
+// A 5x5x1 grid with one inactive cell, (2,2,1).  LGR1 refines cells (2,2,1) and
+// (3,2,1) into 6x3x1 cells: its first three columns lie in the inactive cell.
+// LGR2 refines cells (4,4,1) and (5,4,1), both active, into 4x2x1 cells.
+//
+// The summary asks for the pressure of cell (1,1,1) of the global grid, and for
+//   LGR1: the pressure of cell (3,1,1), in the inactive parent cell (2,2,1), and
+//         of cell (6,1,1), in the active parent cell (3,2,1);
+//   LGR2: the oil saturation of cell (2,2,1), in the parent cell (4,4,1), and of
+//         cell (4,2,1), in the parent cell (5,4,1).
+// The I, J, K of an LB* vector count in the LGR's own grid, not in the global
+// grid, and they count the cells of inactive parent cells too.
 const char* deck = R"(RUNSPEC
 DIMENS
  5 5 1 /
@@ -66,10 +72,10 @@ TABDIMS
 /
 GRID
 CARFIN
-'LGR1' 2 2 2 2 1 1 3 3 1 /
+'LGR1' 2 3 2 2 1 1 6 3 1 /
 ENDFIN
 CARFIN
-'LGR2' 4 4 4 4 1 1 2 2 1 /
+'LGR2' 4 5 4 4 1 1 4 2 1 /
 ENDFIN
 DX
  25*100 /
@@ -79,6 +85,8 @@ DZ
  25*10 /
 TOPS
  25*2000 /
+ACTNUM
+ 6*1 0 18*1 /
 PORO
  25*0.25 /
 PERMX
@@ -109,9 +117,11 @@ BPR
 /
 LBPR
  'LGR1' 3 1 1 /
+ 'LGR1' 6 1 1 /
 /
 LBOSAT
  'LGR2' 2 2 1 /
+ 'LGR2' 4 2 1 /
 /
 SCHEDULE
 TSTEP
@@ -145,12 +155,18 @@ BOOST_AUTO_TEST_CASE(LgrBlockVectorsAreKeptAsLgrBlockData)
                              [](const auto& entry) { return entry.first.first.rfind("LB", 0) == 0; }));
 
     // The LGR block data are keyed by the vector, the LGR's level (LGR1 is 1,
-    // LGR2 is 2) and the cell's Cartesian index in the LGR's own grid, from 0:
-    // (3,1,1) of the 3x3x1 LGR1 is 2, (2,2,1) of the 2x2x1 LGR2 is 3.
+    // LGR2 is 2) and the cell's Cartesian index in the LGR's own grid, from 0.
     const auto& lgrBlockData = outputModule.getLgrBlockData();
-    BOOST_CHECK_EQUAL(lgrBlockData.size(), 2U);
-    BOOST_CHECK_EQUAL(lgrBlockData.count({ "LBPR", 1, 2 }), 1U);
-    BOOST_CHECK_EQUAL(lgrBlockData.count({ "LBOSAT", 2, 3 }), 1U);
+    BOOST_CHECK_EQUAL(lgrBlockData.size(), 3U);
+
+    // LGR1 has 6x3x1 cells: (6,1,1) is 5.  Cell (3,1,1), index 2, lies in an
+    // inactive parent cell: it is not in the grid and has no block data.
+    BOOST_CHECK_EQUAL(lgrBlockData.count({ "LBPR", 1, 5 }), 1U);
+    BOOST_CHECK_EQUAL(lgrBlockData.count({ "LBPR", 1, 2 }), 0U);
+
+    // LGR2 has 4x2x1 cells: (2,2,1) is 5 and (4,2,1) is 7, one in each parent cell.
+    BOOST_CHECK_EQUAL(lgrBlockData.count({ "LBOSAT", 2, 5 }), 1U);
+    BOOST_CHECK_EQUAL(lgrBlockData.count({ "LBOSAT", 2, 7 }), 1U);
 
     std::filesystem::remove_all(dir);
 }
