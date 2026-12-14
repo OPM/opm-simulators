@@ -53,6 +53,7 @@
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
 #include <opm/input/eclipse/Python/Python.hpp>
+#include <opm/common/Exceptions.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/material/fluidsystems/BlackOilFluidSystem.hpp>
 #include <opm/material/fluidsystems/BlackOilFluidSystemNonStatic.hpp>
@@ -97,6 +98,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <new>
 #include <string>
@@ -667,7 +669,7 @@ using ProductionTypeTag = Opm::Properties::TTag::FlowGasWaterEnergyProblem;
 
 template <class SimulatorTypeTag = ProductionTypeTag>
 static auto makeProductionSimulator(const std::string& deckPath, bool gpuProperties = false,
-                                    bool thermodynamicHints = false)
+                                    bool thermodynamicHints = false, bool scalePressure = false)
 {
     Opm::resetLocale();
     initSimulatorOnce();
@@ -676,6 +678,7 @@ static auto makeProductionSimulator(const std::string& deckPath, bool gpuPropert
     const char* argv[] = {
         "test_gpu_blackoil_dispatcher",
         filenameArg.c_str(),
+        scalePressure ? "--pressure-scale=100000" : "--pressure-scale=1",
         gpuProperties ? "--experimental-compute-properties-on-gpu=true"
                       : "--experimental-compute-properties-on-gpu=false",
         thermodynamicHints ? "--enable-thermodynamic-hints=true" : "--enable-thermodynamic-hints=false",
@@ -728,6 +731,9 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     Opm::gpuistl::GpuBlackoilIntensiveQuantitiesDispatcher<ProductionTypeTag> dispatcher;
     dispatcher.update(problem, solution, /*timeIdx=*/0);
     BOOST_CHECK(dispatcher.bridge().hasIntensiveQuantities(/*timeIdx=*/0));
+    BOOST_CHECK(dispatcher.bridge().hostPrimaryVariablesCurrent(0));
+    const auto firstGeneration = dispatcher.bridge().primaryVariablesGeneration(0);
+    const auto initialTransfers = dispatcher.bridge().transferCounters();
     dispatcher.materializeHostIntensiveQuantities(/*timeIdx=*/0, intensiveQuantities);
 
     // Compare two distinct states so slot aliasing or overwriting history fails.
@@ -756,6 +762,10 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     dispatcher.update(problem, changedSolution, /*timeIdx=*/0);
     BOOST_CHECK(currentIqData == dispatcher.bridge().intensiveQuantitiesView(0).data());
     BOOST_CHECK(previousIqData == dispatcher.bridge().intensiveQuantitiesView(1).data());
+    BOOST_CHECK_GT(dispatcher.bridge().primaryVariablesGeneration(0), firstGeneration);
+    BOOST_CHECK_EQUAL(dispatcher.bridge().transferCounters().primaryVariableUploads,
+                      initialTransfers.primaryVariableUploads + 1);
+    BOOST_CHECK(dispatcher.bridge().hostPrimaryVariablesCurrent(0));
     dispatcher.bridge().waitForAssembly(/*timeIdx=*/0);
     dispatcher.materializeHostIntensiveQuantities(/*timeIdx=*/0, intensiveQuantities);
     for (std::size_t i = 0; i < numCells; ++i) {
@@ -818,12 +828,15 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     BOOST_CHECK_THROW(dispatcher.materializeHostSourceIntensiveQuantities(0, selected, nullDestination, 2u),
                       std::invalid_argument);
 
-    // The rejected current slot must not supply IQs to host reads or history.
-    dispatcher.bridge().invalidateIntensiveQuantities(0);
+    // A declared host edit invalidates only that slot; merely reading host
+    // state and downloading IQs above preserves the resident generation.
+    dispatcher.bridge().invalidateHostEditedPrimaryVariables(0);
+    BOOST_CHECK(!dispatcher.bridge().hasPrimaryVariables(0));
     BOOST_CHECK(!dispatcher.bridge().hasIntensiveQuantities(0));
     BOOST_CHECK(dispatcher.bridge().hasIntensiveQuantities(1));
 
     dispatcher.advanceTimeLevel();
+    BOOST_CHECK(!dispatcher.bridge().hasPrimaryVariables(1));
     BOOST_CHECK(!dispatcher.bridge().hasIntensiveQuantities(1));
 
     dispatcher.update(problem, solution, 0);
@@ -1149,6 +1162,85 @@ BOOST_AUTO_TEST_CASE(TestRealDeckGpuVsCpuFromSimulatorSolution)
     BOOST_REQUIRE_MESSAGE(std::filesystem::exists(deckPath),
                           "Required test deck not found at " << deckPath);
     runIntensiveQuantitiesTestFromSimulatorSolution(deckPath, /*sampleStride=*/1u);
+}
+
+BOOST_AUTO_TEST_CASE(TestResidentNewtonUpdate)
+{
+    using Tag = Opm::Properties::TTag::FlowGasWaterEnergyProblemGPU;
+    using Indices = Opm::GetPropType<Tag, Opm::Properties::Indices>;
+    using Correction = Opm::GetPropType<Tag, Opm::Properties::GlobalEqVector>;
+    using PV = Opm::GetPropType<Tag, Opm::Properties::PrimaryVariables>;
+    const auto sim = makeProductionSimulator<Tag>("blackoilintensivequantities_gpu.DATA",
+                                                  true, false, /*scalePressure=*/true);
+    auto& model = sim->model();
+    auto& dispatcher = model.gpuNewtonDispatcher();
+    auto& bridge = dispatcher.bridge();
+    const auto initial = model.solution(0);
+    BOOST_REQUIRE_EQUAL(initial[0].pressureScale(), 1e5);
+    model.advanceTimeLevel();
+    Correction delta(initial.size());
+    delta = 0.0;
+    for (auto& d : delta) {
+        d[Indices::pressureSwitchIdx] = 128.0 / initial[0].pressureScale();
+        d[Indices::temperatureIdx] = 0.125;
+    }
+    const auto update = [&](bool sor, bool validate) {
+        bridge.correction().copyFromHost(delta);
+        bridge.orderUpdateAfterSolver();
+        return dispatcher.applyNewtonUpdate(sim->problem(), model.newtonMethod().params(),
+                                            0.65, sor, /*stabilize=*/true, validate);
+    };
+
+    // Exercise the normal path without the CPU shadow's diagnostic downloads.
+    const auto before = bridge.transferCounters();
+    update(false, false);
+    const auto after = bridge.transferCounters();
+    BOOST_CHECK_EQUAL(after.successfulNewtonUpdates, before.successfulNewtonUpdates + 1);
+    BOOST_CHECK_EQUAL(after.correctionDownloads, before.correctionDownloads);
+    BOOST_CHECK_EQUAL(after.primaryVariableUploads, before.primaryVariableUploads);
+    BOOST_CHECK_EQUAL(after.primaryVariableDownloads, before.primaryVariableDownloads);
+    BOOST_CHECK(!bridge.hostPrimaryVariablesCurrent(0));
+    BOOST_CHECK_NE(model.solution(0)[0][Indices::pressureSwitchIdx], initial[0][Indices::pressureSwitchIdx]);
+    model.updateFailed();
+    for (unsigned cell = 0; cell < initial.size(); ++cell) {
+        BOOST_CHECK(model.solution(0)[cell] == initial[cell]);
+    }
+
+    // Cross both saturation endpoints, then switch back from oversaturated
+    // compositions. The shadow compares all fields and switch flags to CPU.
+    for (const bool sor : {false, true}) {
+        for (const bool gasOnly : {false, true}) {
+            auto& solution = model.solution(0);
+            solution = initial;
+            for (auto& pv : solution) {
+                pv.setPrimaryVarsMeaningGas(PV::GasMeaning::Disabled);
+                pv.setPrimaryVarsMeaningPressure(PV::PressureMeaning::Pg);
+                pv.setPrimaryVarsMeaningWater(PV::WaterMeaning::Sw);
+                pv[Indices::waterSwitchIdx] = gasOnly ? -0.01 : 1.01;
+            }
+            bridge.updatePrimaryVariables(sim->problem(), solution, 0);
+            bridge.importPreviousCorrection(delta);
+            BOOST_CHECK_EQUAL(update(sor, true), initial.size());
+            for (auto& pv : model.solution(0)) {
+                BOOST_REQUIRE(pv.primaryVarsMeaningWater() ==
+                              (gasOnly ? PV::WaterMeaning::Rvw : PV::WaterMeaning::Rsw));
+                pv[Indices::waterSwitchIdx] = 2 * pv[Indices::waterSwitchIdx] + 1e-6;
+            }
+            bridge.updatePrimaryVariables(sim->problem(), solution, 0);
+            BOOST_CHECK_EQUAL(update(sor, true), initial.size());
+            BOOST_CHECK(model.solution(0)[0].primaryVarsMeaningWater() == PV::WaterMeaning::Sw);
+        }
+    }
+
+    const auto generation = bridge.primaryVariablesGeneration(0);
+    const auto history = bridge.materializeSwitchHistory();
+    delta[0][Indices::pressureSwitchIdx] = std::numeric_limits<double>::quiet_NaN();
+    BOOST_CHECK_THROW(update(false, false), Opm::NumericalProblem);
+    BOOST_CHECK_THROW(bridge.commitDeviceUpdate(), std::logic_error);
+    BOOST_CHECK_EQUAL(bridge.primaryVariablesGeneration(0), generation);
+    BOOST_CHECK(bridge.materializeSwitchHistory() == history);
+    model.updateFailed();
+    BOOST_CHECK(model.solution(0)[0] == initial[0]);
 }
 
 BOOST_AUTO_TEST_CASE(TestProductionGpuDispatcherContract)

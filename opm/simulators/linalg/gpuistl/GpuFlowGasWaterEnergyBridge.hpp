@@ -26,6 +26,7 @@
 #include <opm/material/fluidsystems/BlackOilFluidSystem.hpp>
 #include <opm/simulators/flow/SimpleFIBlackOilModel.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuFlowGasWaterEnergyContract.hpp>
+#include <opm/simulators/linalg/gpuistl/GpuVector.hpp>
 #include <opm/simulators/linalg/gpuistl/detail/gpu_constants.hpp>
 #include <opm/simulators/linalg/gpuistl/detail/gpu_memcpy.hpp>
 #include <opm/simulators/linalg/gpuistl/gpu_resources.hpp>
@@ -73,9 +74,13 @@ class GpuFlowGasWaterEnergyBridge
     static constexpr unsigned numTimeSlots = 2;
 
     using CpuPrototypeTypeTag = Properties::TTag::FlowGasWaterEnergyCpuDeviceContract<CpuTypeTag>;
+public:
     using Scalar = GetPropType<CpuTypeTag, Properties::Scalar>;
+
+private:
     using Problem = GetPropType<CpuTypeTag, Properties::Problem>;
     using SolutionVector = GetPropType<CpuTypeTag, Properties::SolutionVector>;
+    using HostPrimaryVariables = GetPropType<CpuTypeTag, Properties::PrimaryVariables>;
     using HostIntensiveQuantities = GetPropType<CpuTypeTag, Properties::IntensiveQuantities>;
     using CpuFluidSystem = GetPropType<CpuTypeTag, Properties::FluidSystem>;
 
@@ -142,6 +147,40 @@ public:
     {
         validateTimeIdx_(timeIdx);
         deviceIqValid_[timeIdx] = false;
+        iqGeneration_[timeIdx] = 0;
+    }
+
+    struct TransferCounters {
+        std::uint64_t primaryVariableUploads{0};
+        std::uint64_t primaryVariableDownloads{0};
+        std::uint64_t correctionDownloads{0};
+        std::uint64_t successfulNewtonUpdates{0};
+    };
+
+    TransferCounters transferCounters() const { return counters_; }
+
+    void recordCompatibilityCorrectionDownload() { ++counters_.correctionDownloads; }
+
+    bool hasInitialized() const { return problemBuffer_ != nullptr; }
+    bool initializedFor(std::size_t numDof) const { return hasInitialized() && numDof_ == numDof; }
+
+    bool hasPrimaryVariables(unsigned timeIdx) const
+    { return timeIdx < numTimeSlots && primaryGeneration_[timeIdx] != 0; }
+
+    std::uint64_t primaryVariablesGeneration(unsigned timeIdx) const
+    { validateTimeIdx_(timeIdx); return primaryGeneration_[timeIdx]; }
+
+    bool hostPrimaryVariablesCurrent(unsigned timeIdx) const
+    { return hasPrimaryVariables(timeIdx) && hostPrimaryGeneration_[timeIdx] == primaryGeneration_[timeIdx]; }
+
+    // Only an explicit CPU mutation invalidates resident state. Taking a
+    // non-const solution reference or refreshing its mirror does not.
+    void invalidateHostEditedPrimaryVariables(unsigned timeIdx)
+    {
+        validateTimeIdx_(timeIdx);
+        primaryGeneration_[timeIdx] = hostPrimaryGeneration_[timeIdx] = 0;
+        deviceIqValid_[timeIdx] = false;
+        iqGeneration_[timeIdx] = 0;
     }
 
     void updatePrimaryVariables(const Problem& cpuProblem,
@@ -150,23 +189,166 @@ public:
     {
         validateTimeIdx_(timeIdx);
         ensureInitialized_(cpuProblem, timeIdx, solution.size());
+        importSlot_(solution, timeIdx);
+    }
 
-        if (solution.size() != numDof_) {
-            OPM_THROW(std::invalid_argument,
-                      "GPU property bridge received a solution with a mismatched number of DoFs");
+    // Refresh only the model solution associated with this slot. Its host
+    // generation covers that vector alone. Repeated readers must not rewrite it.
+    void refreshHostSolution(unsigned timeIdx, SolutionVector& destination)
+    {
+        validatePrimarySlot_(timeIdx);
+        if (destination.size() != numDof_) {
+            OPM_THROW(std::invalid_argument, "Invalid host primary-variable destination size");
         }
-
-        // Reuse staging storage only after its preceding upload completes.
+        if (hostPrimaryVariablesCurrent(timeIdx)) {
+            return;
+        }
+        auto& mirror = hostPrimaryVariables_[timeIdx];
+        detail::gpuMemcpyDeviceToHostAsync(mirror.data(), primaryVariablesBuffer_[timeIdx]->data(),
+                                           numDof_, stream_.get());
         OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
-        auto& hostPrimaryVariables = hostPrimaryVariables_[timeIdx];
         for (std::size_t i = 0; i < numDof_; ++i) {
-            hostPrimaryVariables[i] = DevicePrimaryVariables(solution[i]);
+            destination[i] = HostPrimaryVariables(mirror[i]);
         }
+        hostPrimaryGeneration_[timeIdx] = primaryGeneration_[timeIdx];
+        ++counters_.primaryVariableDownloads;
+    }
 
-        detail::gpuMemcpyHostToDeviceAsync(primaryVariablesBuffer_[timeIdx]->data(),
-                                           hostPrimaryVariables.data(), numDof_, stream_.get());
+    gpuistl::GpuVector<Scalar>& correction() { return *correction_; }
+    gpuistl::GpuVector<Scalar>& previousCorrection() { return *previousCorrection_; }
+    gpuistl::GpuView<DevicePrimaryVariables> scratchPrimaryVariablesView()
+    { return {scratchPrimaryVariables_->data(), numDof_}; }
+    gpuistl::GpuView<std::uint8_t> switchedLastIterationView()
+    { return {switchHistory_->data(), numDof_}; }
+    gpuistl::GpuView<std::uint8_t> scratchSwitchHistoryView()
+    { return {scratchSwitchHistory_->data(), numDof_}; }
+    gpuistl::GpuView<std::uint32_t> updateStatusView()
+    { return {updateStatus_->data(), 4}; }
+
+    void clearUpdateStatus()
+    {
+        updateStatusChecked_ = false;
+        zeroAsync_(updateStatus_->data(), 4 * sizeof(std::uint32_t));
+    }
+
+    std::array<std::uint32_t, 4> readUpdateStatus()
+    {
+        std::array<std::uint32_t, 4> status{};
+        detail::gpuMemcpyDeviceToHostAsync(status.data(), updateStatus_->data(),
+                                           status.size(), stream_.get());
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        lastUpdateStatus_ = status;
+        updateStatusChecked_ = true;
+        return status;
+    }
+
+    // The solver uses its existing default stream. Both handoffs use events,
+    // including the reset writes queued before the next solve.
+    void orderSolverAfterProperties()
+    {
+        recordEvent(primaryReady_, stream_.get());
+        waitForEventAsync(detail::DEFAULT_STREAM, primaryReady_);
+    }
+
+    void orderUpdateAfterSolver()
+    {
+        recordEvent(solverReady_, detail::DEFAULT_STREAM);
+        waitForEventAsync(stream_.get(), solverReady_);
+    }
+
+    // Call only after checking readUpdateStatus(). Scratch data is never
+    // visible to properties or CPU consumers on a failed update.
+    void commitDeviceUpdate(unsigned timeIdx = 0)
+    {
+        validatePrimarySlot_(timeIdx);
+        if (!updateStatusChecked_ || lastUpdateStatus_[0] != 0) {
+            OPM_THROW(std::logic_error, "Cannot publish an unchecked or failed GPU Newton update");
+        }
+        primaryVariablesBuffer_[timeIdx].swap(scratchPrimaryVariables_);
+        switchHistory_.swap(scratchSwitchHistory_);
+        primaryGeneration_[timeIdx] = ++generation_;
         deviceIqValid_[timeIdx] = false;
-        lastWriterTimeIdx_ = timeIdx;
+        iqGeneration_[timeIdx] = 0;
+        recordPrimaryReady_();
+        updateStatusChecked_ = false;
+        ++counters_.successfulNewtonUpdates;
+    }
+
+    void resetCorrectionHistory()
+    {
+        if (previousCorrection_) {
+            zeroAsync_(previousCorrection_->data(), previousCorrection_->dim() * sizeof(Scalar));
+            recordPrimaryReady_();
+        }
+    }
+
+    // Explicit activation/fallback boundary. CPU stabilization may have
+    // advanced dx_old_ while the resident path was inactive, including SOR.
+    template<class HostVector>
+    void importPreviousCorrection(const HostVector& source)
+    {
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        previousCorrection_->copyFromHost(source);
+    }
+
+    template<class HostVector>
+    void materializeHostCorrection(HostVector& destination)
+    {
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        correction_->copyToHost(destination);
+        ++counters_.correctionDownloads;
+    }
+
+    template<class HostVector>
+    void materializeHostPreviousCorrection(HostVector& destination)
+    {
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        previousCorrection_->copyToHost(destination);
+        ++counters_.correctionDownloads;
+    }
+
+    void materializeCandidatePrimaryVariables(SolutionVector& destination)
+    {
+        if (destination.size() != numDof_) {
+            OPM_THROW(std::invalid_argument, "Invalid shadow primary-variable destination size");
+        }
+        std::vector<DevicePrimaryVariables> values(numDof_);
+        detail::gpuMemcpyDeviceToHostAsync(values.data(), scratchPrimaryVariables_->data(),
+                                           numDof_, stream_.get());
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        for (std::size_t i = 0; i < numDof_; ++i) {
+            destination[i] = HostPrimaryVariables(values[i]);
+        }
+        ++counters_.primaryVariableDownloads;
+    }
+
+    std::vector<std::uint8_t> materializeCandidateSwitchHistory()
+    {
+        std::vector<std::uint8_t> result(numDof_);
+        detail::gpuMemcpyDeviceToHostAsync(result.data(), scratchSwitchHistory_->data(),
+                                           numDof_, stream_.get());
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        return result;
+    }
+
+    std::vector<std::uint8_t> materializeSwitchHistory()
+    {
+        std::vector<std::uint8_t> result(numDof_);
+        detail::gpuMemcpyDeviceToHostAsync(result.data(), switchHistory_->data(),
+                                           numDof_, stream_.get());
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        return result;
+    }
+
+    void importSwitchHistory(const std::vector<std::uint8_t>& values)
+    {
+        if (values.size() != numDof_) {
+            OPM_THROW(std::invalid_argument, "Invalid GPU Newton switch-history size");
+        }
+        detail::gpuMemcpyHostToDeviceAsync(switchHistory_->data(), values.data(),
+                                           numDof_, stream_.get());
+        // The caller owns this staging vector, so consume it before returning.
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
     }
 
     auto stream() const
@@ -176,7 +358,7 @@ public:
 
     DevicePrimaryVariablesView primaryVariablesView(unsigned timeIdx) const
     {
-        validateReadySlot_(timeIdx);
+        validatePrimarySlot_(timeIdx);
         return DevicePrimaryVariablesView(primaryVariablesBuffer_[timeIdx]->data(), numDof_);
     }
 
@@ -186,11 +368,16 @@ public:
         return DeviceIntensiveQuantitiesView(intensiveQuantitiesBuffer_[timeIdx]->data(), numDof_);
     }
 
+
+
+
+
     void recordPropertyReady(unsigned timeIdx)
     {
         validateReadySlot_(timeIdx);
         recordEvent(propertyReady_, stream_.get());
         deviceIqValid_[timeIdx] = true;
+        iqGeneration_[timeIdx] = primaryGeneration_[timeIdx];
         lastWriterTimeIdx_ = timeIdx;
     }
 
@@ -240,12 +427,13 @@ public:
 
     bool hasModelView() const
     {
-        return deviceIqValid_[0] && deviceIqValid_[1];
+        return hasIntensiveQuantities(0) && hasIntensiveQuantities(1);
     }
 
     bool hasIntensiveQuantities(unsigned timeIdx) const
     {
-        return timeIdx < numTimeSlots && deviceIqValid_[timeIdx];
+        return timeIdx < numTimeSlots && deviceIqValid_[timeIdx]
+               && iqGeneration_[timeIdx] == primaryGeneration_[timeIdx];
     }
 
     /*!
@@ -338,14 +526,40 @@ public:
      */
     void advanceTimeLevel()
     {
-        if (!deviceIqValid_[0]) {
-            deviceIqValid_[1] = false;
-            return;
+        if (!hasInitialized()) { return; }
+        orderUpdateAfterSolver();
+        if (hasPrimaryVariables(0)) {
+            detail::gpuMemcpyDeviceToDeviceAsync(primaryVariablesBuffer_[1]->data(), primaryVariablesBuffer_[0]->data(),
+                                                 numDof_, stream_.get());
+            primaryGeneration_[1] = primaryGeneration_[0];
+            hostPrimaryGeneration_[1] = 0;
+            recordPrimaryReady_();
         }
-        detail::gpuMemcpyDeviceToDeviceAsync(intensiveQuantitiesBuffer_[1]->data(),
-                                             intensiveQuantitiesBuffer_[0]->data(),
+        else {
+            primaryGeneration_[1] = hostPrimaryGeneration_[1] = 0;
+        }
+        deviceIqValid_[1] = false;
+        iqGeneration_[1] = 0;
+        if (hasIntensiveQuantities(0)) {
+            detail::gpuMemcpyDeviceToDeviceAsync(intensiveQuantitiesBuffer_[1]->data(), intensiveQuantitiesBuffer_[0]->data(),
+                                                 numDof_, stream_.get());
+            recordPropertyReady(1);
+        }
+    }
+
+    void restorePreviousSolution()
+    {
+        validatePrimarySlot_(1);
+        orderUpdateAfterSolver();
+        detail::gpuMemcpyDeviceToDeviceAsync(primaryVariablesBuffer_[0]->data(), primaryVariablesBuffer_[1]->data(),
                                              numDof_, stream_.get());
-        recordPropertyReady(/*timeIdx=*/1);
+        primaryGeneration_[0] = ++generation_;
+        hostPrimaryGeneration_[0] = 0;
+        deviceIqValid_[0] = false;
+        iqGeneration_[0] = 0;
+        recordPrimaryReady_();
+        // Switch history deliberately survives rollback, like CPU wasSwitched_.
+        resetCorrectionHistory();
     }
 
 private:
@@ -384,6 +598,17 @@ private:
                 std::make_unique<gpuistl::GpuBuffer<DeviceIntensiveQuantities>>(initialIq);
         }
 
+        scratchPrimaryVariables_ = std::make_unique<gpuistl::GpuBuffer<DevicePrimaryVariables>>(numDof_);
+        switchHistory_ = std::make_unique<gpuistl::GpuBuffer<std::uint8_t>>(numDof_);
+        scratchSwitchHistory_ = std::make_unique<gpuistl::GpuBuffer<std::uint8_t>>(numDof_);
+        updateStatus_ = std::make_unique<gpuistl::GpuBuffer<std::uint32_t>>(4);
+        constexpr unsigned numEq = getPropValue<CpuTypeTag, Properties::NumEq>();
+        correction_ = std::make_unique<gpuistl::GpuVector<Scalar>>(numDof_ * numEq);
+        previousCorrection_ = std::make_unique<gpuistl::GpuVector<Scalar>>(numDof_ * numEq);
+        zeroAsync_(switchHistory_->data(), numDof_);
+        zeroAsync_(scratchSwitchHistory_->data(), numDof_);
+        resetCorrectionHistory();
+
         std::vector<Scalar> volumes(numDof_);
         for (std::size_t i = 0; i < numDof_; ++i) {
             volumes[i] = cpuProblem.model().dofTotalVolume(static_cast<unsigned>(i));
@@ -394,6 +619,8 @@ private:
         // The first device update overwrites currentTimeIdx.  The previous slot
         // can be seeded once from an already-valid CPU history cache, avoiding
         // any IQ transfer in steady-state GPU/GPU iterations.
+        const unsigned previousTimeIdx = currentTimeIdx == 0 ? 1 : 0;
+        importSlot_(cpuProblem.model().solution(previousTimeIdx), previousTimeIdx);
         initializePreviousSlot_(cpuProblem, currentTimeIdx);
     }
 
@@ -420,6 +647,7 @@ private:
             }
             intensiveQuantitiesBuffer_[previousTimeIdx]->copyFromHost(initialIq);
             deviceIqValid_[previousTimeIdx] = true;
+            iqGeneration_[previousTimeIdx] = primaryGeneration_[previousTimeIdx];
         }
     }
 
@@ -442,7 +670,7 @@ private:
     void validateValidSlot_(unsigned timeIdx) const
     {
         validateReadySlot_(timeIdx);
-        if (!deviceIqValid_[timeIdx]) {
+        if (!hasIntensiveQuantities(timeIdx)) {
             OPM_THROW(std::logic_error,
                       "GPU property bridge attempted to consume an invalid intensive-quantity slot");
         }
@@ -463,9 +691,55 @@ private:
         }
     }
 
+    void validatePrimarySlot_(unsigned timeIdx) const
+    {
+        validateReadySlot_(timeIdx);
+        if (!hasPrimaryVariables(timeIdx)) {
+            OPM_THROW(std::logic_error, "GPU bridge attempted to consume invalid primary variables");
+        }
+    }
+
+    void importSlot_(const SolutionVector& solution, unsigned timeIdx)
+    {
+        if (solution.size() != numDof_) {
+            OPM_THROW(std::invalid_argument, "GPU bridge received a mismatched solution size");
+        }
+        orderUpdateAfterSolver();
+        // Host import is an explicit compatibility boundary. Wait before
+        // rewriting staging memory that may still back an earlier upload.
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        auto& mirror = hostPrimaryVariables_[timeIdx];
+        for (std::size_t i = 0; i < numDof_; ++i) {
+            mirror[i] = DevicePrimaryVariables(solution[i]);
+        }
+        detail::gpuMemcpyHostToDeviceAsync(primaryVariablesBuffer_[timeIdx]->data(), mirror.data(),
+                                           numDof_, stream_.get());
+        primaryGeneration_[timeIdx] = ++generation_;
+        hostPrimaryGeneration_[timeIdx] = primaryGeneration_[timeIdx];
+        deviceIqValid_[timeIdx] = false;
+        iqGeneration_[timeIdx] = 0;
+        recordPrimaryReady_();
+        ++counters_.primaryVariableUploads;
+    }
+
+    void recordPrimaryReady_()
+    {
+        recordEvent(primaryReady_, stream_.get());
+    }
+
+    void zeroAsync_(void* destination, std::size_t bytes)
+    {
+        OPM_GPU_SAFE_CALL(cudaMemsetAsync(destination, 0, bytes, stream_.get()));
+    }
+
     void waitForLastWriter_() const
     {
-        synchronizeStreamNoThrow(stream_.get());
+        // Capture default-stream assembly readers as well as bridge writers
+        // before replacing owners. This is a lifetime boundary, not a stage
+        // transition, and does not synchronize unrelated device streams.
+        OPM_GPU_WARN_IF_ERROR(cudaEventRecord(solverReady_.get(), detail::DEFAULT_STREAM));
+        OPM_GPU_WARN_IF_ERROR(cudaStreamWaitEvent(stream_.get(), solverReady_.get(), 0));
+        OPM_GPU_WARN_IF_ERROR(cudaStreamSynchronize(stream_.get()));
     }
 
     void reset_()
@@ -474,12 +748,19 @@ private:
         sourceIqGathered_.reset();
         hostSourceIntensiveQuantities_.clear();
         sourceIqCapacity_ = 0;
+        scratchPrimaryVariables_.reset();
+        correction_.reset();
+        previousCorrection_.reset();
+        switchHistory_.reset();
+        scratchSwitchHistory_.reset();
+        updateStatus_.reset();
         for (unsigned timeIdx = 0; timeIdx < numTimeSlots; ++timeIdx) {
             primaryVariablesBuffer_[timeIdx].reset();
             intensiveQuantitiesBuffer_[timeIdx].reset();
             hostPrimaryVariables_[timeIdx].clear();
             hostIntensiveQuantities_[timeIdx].clear();
             deviceIqValid_[timeIdx] = false;
+            primaryGeneration_[timeIdx] = hostPrimaryGeneration_[timeIdx] = iqGeneration_[timeIdx] = 0;
         }
         volumesBuffer_.reset();
         problemBuffer_.reset();
@@ -492,10 +773,21 @@ private:
 
     // Construct the stream first so event-construction failure releases it.
     GPUStream stream_;
+    GPUEvent primaryReady_;
+    GPUEvent solverReady_;
     GPUEvent propertyReady_;
     mutable std::mutex counterMutex_;
     SourceTransferCounters sourceCounters_{};
     std::size_t numDof_{0};
+    TransferCounters counters_{};
+    std::array<std::uint32_t, 4> lastUpdateStatus_{};
+    bool updateStatusChecked_{false};
+    std::uint64_t generation_{0};
+    std::array<std::uint64_t, numTimeSlots> primaryGeneration_{}, hostPrimaryGeneration_{}, iqGeneration_{};
+    std::unique_ptr<gpuistl::GpuBuffer<DevicePrimaryVariables>> scratchPrimaryVariables_;
+    std::unique_ptr<gpuistl::GpuVector<Scalar>> correction_, previousCorrection_;
+    std::unique_ptr<gpuistl::GpuBuffer<std::uint8_t>> switchHistory_, scratchSwitchHistory_;
+    std::unique_ptr<gpuistl::GpuBuffer<std::uint32_t>> updateStatus_;
     std::array<std::unique_ptr<gpuistl::GpuBuffer<DevicePrimaryVariables>>, numTimeSlots>
         primaryVariablesBuffer_{};
     std::array<std::unique_ptr<gpuistl::GpuBuffer<DeviceIntensiveQuantities>>, numTimeSlots>

@@ -339,11 +339,23 @@ if(CUDA_FOUND OR hip_FOUND)
   ADD_CUDA_OR_HIP_FILE(MAIN_SOURCE_FILES opm/simulators/linalg FlexibleSolver_gpu_instantiate.cpp)
   ADD_CUDA_OR_HIP_FILE(MAIN_SOURCE_FILES opm/simulators/linalg PreconditionerFactory_gpu_instantiate.cpp)
   ADD_CUDA_OR_HIP_FILE(MAIN_SOURCE_FILES opm/simulators/linalg GpuBlackoilIntensiveQuantitiesDispatcher.cu)
+  ADD_CUDA_OR_HIP_FILE(MAIN_SOURCE_FILES opm/simulators/linalg GpuBlackoilNewtonUpdate.cu)
+  # Newton phase switching must round the same operation boundaries as the
+  # CPU reference. Restrict contraction control to its complete device call
+  # graph; property and assembly kernels keep their existing FP settings.
+  if(CUDA_FOUND)
+    set_property(SOURCE opm/simulators/linalg/gpuistl/GpuBlackoilNewtonUpdate.cu
+                 APPEND PROPERTY COMPILE_OPTIONS "--fmad=false" "--expt-relaxed-constexpr")
+  elseif(CONVERT_CUDA_TO_HIP)
+    set_property(SOURCE "${PROJECT_BINARY_DIR}/opm/simulators/linalg/gpuistl_hip/GpuBlackoilNewtonUpdate.hip"
+                 APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
 
 
   # HEADERS
   ADD_CUDA_OR_HIP_FILE(PUBLIC_HEADER_FILES opm/simulators/linalg GpuBlackoilIntensiveQuantitiesDispatcher.hpp)
   ADD_CUDA_OR_HIP_FILE(PUBLIC_HEADER_FILES opm/simulators/linalg GpuFlowBlackoilNohystTypeTag.hpp)
+  ADD_CUDA_OR_HIP_FILE(PUBLIC_HEADER_FILES opm/simulators/linalg GpuBlackoilNewtonUpdate.hpp)
   ADD_CUDA_OR_HIP_FILE(PUBLIC_HEADER_FILES opm/simulators/linalg GpuFlowGasWaterEnergyBridge.hpp)
   ADD_CUDA_OR_HIP_FILE(PUBLIC_HEADER_FILES opm/simulators/linalg GpuFlowGasWaterEnergyContract.hpp)
   ADD_CUDA_OR_HIP_FILE(PUBLIC_HEADER_FILES opm/simulators/linalg GpuFlowGasWaterEnergyTypeTags.hpp)
