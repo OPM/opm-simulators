@@ -134,6 +134,8 @@ void checkReservoirCouplingSchedule(const Schedule& schedule);
 /// checked for a run that is not coupled.
 ///
 /// \param coupled true for a reservoir coupling master or slave.
+/// \param adaptiveTimeStepping True if adaptive time stepping is enabled
+/// \param loadSavedState True to load a saved simulator state
 /// \throw std::runtime_error when one of these rules is broken.
 void checkReservoirCouplingRunOptions(bool coupled,
                                       bool adaptiveTimeStepping,
