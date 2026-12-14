@@ -2283,6 +2283,25 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    co2store_gw_tpsa
+  FILENAME
+    CO2STORE_GW_TPSA
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater_dissolution_tpsa
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    co2store
+  TEST_ARGS
+    --enable-opm-rst-file=1
+)
+
+add_test_compareECLFiles(
+  CASENAME
     co2store_energy
   FILENAME
     CO2STORE_ENERGY
