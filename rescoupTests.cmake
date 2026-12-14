@@ -91,6 +91,24 @@ if(MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 3)
                        PROCESSORS 3)
 endif()
 
+# Master started from a working directory other than the master deck's
+# directory. Verifies that a slave deck directory given relative to the master
+# deck (SLAVES item 4) is resolved against the master deck's directory, not
+# against the working directory.
+if(MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 2)
+  add_test(NAME rc_run_from_other_dir
+    COMMAND
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/rescoup/run_from_other_dir/run_ctest.sh
+      $<TARGET_FILE:${_rescoup_simulator}>
+      ${_rescoup_mpiexec}
+    WORKING_DIRECTORY
+      ${CMAKE_CURRENT_BINARY_DIR}/tests/rescoup/run_from_other_dir
+  )
+  set_tests_properties(rc_run_from_other_dir PROPERTIES
+                       TIMEOUT 40
+                       PROCESSORS 2)
+endif()
+
 # Regression tests comparing coupled runs with reference results.
 if(HAVE_OPM_TESTS)
   include(${CMAKE_CURRENT_SOURCE_DIR}/rescoupRegressionTests.cmake)
