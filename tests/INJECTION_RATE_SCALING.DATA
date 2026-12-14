@@ -51,7 +51,7 @@ START
 
 WELLDIMS
 -- max wells, max cons/well, max groups, max wells/group
-   20 5 12 5 /
+   20 5 15 6 /
 
 TABDIMS
 /
@@ -191,6 +191,9 @@ GRUPTREE
  'IGRP'  'FIELD' /
  'IMANI' 'IGRP'  /
  'ISUB'  'IGRP'  /
+ 'SGRP'  'FIELD' /
+ 'SMANI' 'SGRP'  /
+ 'SAT'   'SGRP'  /
 /
 
 WELSPECS
@@ -214,6 +217,7 @@ WELSPECS
  'TWINJ'   'TGRP'   1  3  2010       'WATER' /
  'TGINJ'   'TGRP'   3  4  2010       'GAS'   /
  'TWINJ2'  'TGRP'   2  1  2010       'WATER' /
+ 'SMWINJ'  'SMANI'  2  3  2010       'WATER' /
 /
 
 COMPDAT
@@ -237,6 +241,7 @@ COMPDAT
  'TWINJ'   1  3  3   3   'OPEN'  1*         1*            0.2  /
  'TGINJ'   3  4  1   1   'OPEN'  1*         1*            0.2  /
  'TWINJ2'  2  1  3   3   'OPEN'  1*         1*            0.2  /
+ 'SMWINJ'  2  3  3   3   'OPEN'  1*         1*            0.2  /
 /
 
 GEFAC
@@ -261,6 +266,7 @@ GCONINJE
  'TGRP'    'WATER'  'RATE'   1500       /
  'TGRP'    'GAS'    'RATE'   1.0E7      2550       /
  'IGRP'    'GAS'    'REIN'   1*         1*         1.0    /
+ 'SGRP'    'WATER'  'RATE'   1500       /
 /
 
 WCONPROD
@@ -288,6 +294,13 @@ WCONINJE
  'TWINJ'   'WATER'  'OPEN'  'GRUP'  1000       1*    400.0  /
  'TGINJ'   'GAS'    'OPEN'  'GRUP'  100000     1*    400.0  /
  'TWINJ2'  'WATER'  'OPEN'  'RATE'  400        1*    400.0  /
+ 'SMWINJ'  'WATER'  'OPEN'  'GRUP'  1000       1*    400.0  /
+/
+
+-- SAT is a satellite group: no wells, a fixed water injection.
+GSATINJE
+-- Group  Phase    Surf_rate
+ 'SAT'    'WATER'  500  /
 /
 
 TSTEP

@@ -43,7 +43,8 @@
  *
  * PLAT has RATE limits for water and gas. SUB has its own gas control, and
  * none for water. ISUB has a group efficiency factor of 0.5, and no control
- * of its own.
+ * of its own. SGRP (water RATE) below FIELD has the subgroups SMANI (well
+ * SMWINJ) and SAT, a satellite group injecting 500 of water (GSATINJE).
  */
 
 #define BOOST_TEST_MODULE InjectionRateScaling
@@ -626,6 +627,24 @@ BOOST_AUTO_TEST_CASE(TopupResvCheckSeesExactlyScaledWater)
     checkRatio(ratio("TWINJ"), 0.6875);
     checkRatio(ratio("TWINJ2"), 1.0);
     checkRatio(ratio("TGINJ"), 1.0);
+}
+
+//! \brief SGRP has a water RATE limit of 1500. SMWINJ injects 2000 under
+//!        group control, and the satellite group SAT 500: 2500 in all. SAT
+//!        is not scaled, so SMWINJ is scaled to 1500 - 500 = 1000, a
+//!        factor 0.5.
+BOOST_AUTO_TEST_CASE(RateSwitchLeavesOutSatelliteSubgroup)
+{
+    setInjector("SMWINJ", water_pos_, {.surface = 2000.0, .reservoir = 2100.0});
+    auto& gs = wellModel().groupState();
+    gs.injection_control("SGRP", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+    gs.injection_control("SMANI", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+    gs.injection_control("SAT", Opm::Phase::WATER, Opm::Group::InjectionCMode::FLD);
+
+    BOOST_CHECK(updateGroupControl("SGRP"));
+
+    BOOST_CHECK(gs.injection_control("SGRP", Opm::Phase::WATER) == Opm::Group::InjectionCMode::RATE);
+    checkRatio(ratio("SMWINJ"), 0.5);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
