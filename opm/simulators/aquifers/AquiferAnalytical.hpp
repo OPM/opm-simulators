@@ -42,6 +42,7 @@
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -63,6 +64,7 @@ public:
     using RateVector = GetPropType<TypeTag, Properties::RateVector>;
     using IntensiveQuantities = GetPropType<TypeTag, Properties::IntensiveQuantities>;
     using ElementMapper = GetPropType<TypeTag, Properties::ElementMapper>;
+    using MaterialLaw = GetPropType<TypeTag, Properties::MaterialLaw>;
 
     static constexpr EnergyModules energyModuleType = getPropValue<TypeTag, Properties::EnergyModuleType>();
     static constexpr bool enableBrine = getPropValue<TypeTag, Properties::EnableBrine>();
@@ -194,6 +196,13 @@ public:
         this->updateCellPressure(this->pressure_current_, idx, intQuants);
         this->calculateInflowRate(idx, this->simulator_);
 
+        // For flow into the aquifer the cell is upstream, so its relative
+        // permeability limits the rate.
+        if (this->Qai_[idx] < 0) {
+            this->Qai_[idx] *= this->relativePermeabilityFraction
+                (intQuants, cellIdx, this->connections_[idx].face_dir);
+        }
+
         // Qai_[idx] is Evaluation: must not pass through getValue() or Newton loses
         // pressure derivatives and the aquifer source becomes explicit.
         rates[BlackoilIndices::conti0EqIdx + this->activeCompIdx_]
@@ -268,6 +277,35 @@ protected:
         this->pressure_previous_.resize(this->size(), Scalar{0});
         this->pressure_current_.resize(this->size(), Scalar{0});
         this->Qai_.resize(this->size(), Scalar{0});
+    }
+
+    // Relative permeability of the aquifer's phase in a cell, divided by its
+    // value in a cell full of that phase. The inflow rate is that of a
+    // connection full of the phase, also if the cell's table ends below one.
+    Eval relativePermeabilityFraction(const IntensiveQuantities& intQuants,
+                                      const unsigned cellIdx,
+                                      const FaceDir::DirEnum faceDir) const
+    {
+        const unsigned aquiferPhase = this->phaseIdx_();
+
+        auto fs = intQuants.fluidState();
+        for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
+            if (FluidSystem::phaseIsActive(phaseIdx)) {
+                fs.setSaturation(phaseIdx, phaseIdx == aquiferPhase ? 1.0 : 0.0);
+            }
+        }
+
+        std::array<Scalar, FluidSystem::numPhases> krFull{};
+        MaterialLaw::relativePermeabilities
+            (krFull, this->simulator_.problem().materialLawParams(cellIdx, faceDir), fs);
+
+        if (krFull[aquiferPhase] <= 0) {
+            return 0.0;
+        }
+
+        return intQuants.mobility(aquiferPhase, faceDir)
+            * intQuants.fluidState().viscosity(aquiferPhase)
+            / krFull[aquiferPhase];
     }
 
     void updateCellPressure(std::vector<Eval>& pressure_water,
