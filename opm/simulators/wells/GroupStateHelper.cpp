@@ -66,6 +66,24 @@ bool injectsPhase(const Well& well, const Phase phase)
         || (phase == Phase::GAS && injector_type == InjectorType::GAS);
 }
 
+// True if updateWellRatesFromGroupTargetScale() scales the well's rates.
+// sumGrupControlledInjectionRates() uses it too, so the switch factor and the
+// scaling select the same wells.
+template <typename Scalar, typename IndexTraits>
+bool scaledByGroupTarget(const Well& well,
+                         const SingleWellState<Scalar, IndexTraits>& ws,
+                         const bool is_injector,
+                         const std::optional<Phase> injection_phase)
+{
+    if (well.isInjector() != is_injector || ws.status == Well::Status::SHUT)
+        return false;
+    if (!is_injector)
+        return ws.production_cmode == Well::ProducerCMode::GRUP;
+    if (injection_phase.has_value() && !injectsPhase(well, *injection_phase))
+        return false;
+    return ws.injection_cmode == Well::InjectorCMode::GRUP;
+}
+
 std::string phaseName(const Phase phase)
 {
     switch (phase) {
@@ -1846,39 +1864,21 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
 
     const int np = this->numPhases();
     for (const std::string& well_name : group.wells()) {
-        const auto& well_tmp = this->schedule_.getWell(well_name, this->report_step_);
-
-        if (well_tmp.isProducer() && is_injector)
-            continue;
-
-        if (well_tmp.isInjector() && !is_injector)
-            continue;
-
         const auto well_index = well_state.index(well_name);
         if (!well_index.has_value())
             continue;
 
         auto& ws = well_state.well(well_index.value());
-        if (ws.status == Well::Status::SHUT)
-            continue;
-
-        if (is_injector && injection_phase.has_value() && !injectsPhase(well_tmp, *injection_phase))
+        const auto& well_tmp = this->schedule_.getWell(well_name, this->report_step_);
+        if (!scaledByGroupTarget(well_tmp, ws, is_injector, injection_phase))
             continue;
 
         // For injectors, scale the reservoir rates too: the RESV and VREP
         // injection checks read them.
-        if (is_injector) {
-            if (ws.injection_cmode == Well::InjectorCMode::GRUP)
-                for (int phase = 0; phase < np; phase++) {
-                    ws.surface_rates[phase] *= scale;
-                    ws.reservoir_rates[phase] *= scale;
-                }
-        } else {
-            if (ws.production_cmode == Well::ProducerCMode::GRUP) {
-                for (int phase = 0; phase < np; phase++) {
-                    ws.surface_rates[phase] *= scale;
-                }
-            }
+        for (int phase = 0; phase < np; phase++) {
+            ws.surface_rates[phase] *= scale;
+            if (is_injector)
+                ws.reservoir_rates[phase] *= scale;
         }
     }
 }
@@ -1905,15 +1905,13 @@ GroupStateHelper<Scalar, IndexTraits>::sumGrupControlledInjectionRates(const Gro
     }
 
     for (const std::string& well_name : group.wells()) {
-        const auto& well_ecl = this->schedule_.getWell(well_name, this->report_step_);
-        if (!well_ecl.isInjector() || !injectsPhase(well_ecl, injection_phase))
-            continue;
-
         const auto well_index = this->wellState().index(well_name);
         if (!well_index.has_value())
             continue;
 
-        if (this->wellState().well(well_index.value()).injection_cmode != Well::InjectorCMode::GRUP)
+        const auto& well_ecl = this->schedule_.getWell(well_name, this->report_step_);
+        if (!scaledByGroupTarget(well_ecl, this->wellState().well(well_index.value()),
+                                 /*is_injector=*/true, std::optional<Phase>(injection_phase)))
             continue;
 
         rate += this->wellRateContributionToGroup(
