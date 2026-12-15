@@ -181,7 +181,9 @@ namespace mswellhelpers
     //!        the inner iterations of a well.
     //! \details The shortest period p from 2 to \p max_period for which each of the last
     //!          p values equals the value p entries before it, within the relative
-    //!          tolerance \p rel_tol. Zero if there is no such period.
+    //!          tolerance \p rel_tol, and the last p values vary by more than \p rel_tol,
+    //!          so stagnation and monotone progress are not cycles. Zero if there is no
+    //!          such period.
     template <typename Scalar>
     int cyclePeriod(const std::vector<Scalar>& history,
                     const int max_period,

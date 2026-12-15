@@ -61,9 +61,27 @@ BOOST_AUTO_TEST_CASE(Converging)
     BOOST_CHECK_EQUAL(cyclePeriod(history, 6, 0.05), 0);
 }
 
+BOOST_AUTO_TEST_CASE(SlowlyConverging)
+{
+    // Values two iterations apart differ by about 4%, within the tolerance, but the
+    // history decreases steadily and is not a cycle.
+    std::vector<double> history{1.0e6};
+    for (int i = 0; i < 20; ++i) {
+        history.push_back(0.98 * history.back());
+    }
+    BOOST_CHECK_EQUAL(cyclePeriod(history, 6, 0.05), 0);
+
+    std::vector<double> increasing(history.rbegin(), history.rend());
+    BOOST_CHECK_EQUAL(cyclePeriod(increasing, 6, 0.05), 0);
+}
+
 BOOST_AUTO_TEST_CASE(Stagnating)
 {
-    // A stagnating residual measure repeats with any period, the shortest is reported.
-    const std::vector<double> history(7, 3.0);
-    BOOST_CHECK_EQUAL(cyclePeriod(history, 6, 0.05), 2);
+    // A stagnating residual measure is left to the stagnation check, which first tries
+    // to regularize the equations, so it must not be taken as a cycle (which regularizes
+    // as well).
+    BOOST_CHECK_EQUAL(cyclePeriod(std::vector<double>(7, 3.0), 6, 0.05), 0);
+    BOOST_CHECK_EQUAL(cyclePeriod(std::vector<double>{100.0, 100.0, 102.0, 102.0, 102.0}, 6, 0.05), 0);
+    // Oscillation with an amplitude within the tolerance.
+    BOOST_CHECK_EQUAL(cyclePeriod(std::vector<double>{100.0, 101.0, 100.0, 101.0, 100.0, 101.0}, 6, 0.05), 0);
 }
