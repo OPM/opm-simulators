@@ -385,6 +385,7 @@ namespace Opm
                                  std::vector<EvalWell>& cq_s,
                                  EvalWell& water_flux_s,
                                  EvalWell& cq_s_zfrac_effective,
+                                 EvalWell& energy_rate_effective,
                                  DeferredLogger& deferred_logger) const;
 
         // check whether the well is operable under BHP limit with current reservoir condition
@@ -470,9 +471,9 @@ namespace Opm
                                 const SummaryState& summary_state) const;
 
     private:
-        Eval connectionRateEnergy(const std::vector<EvalWell>& cq_s,
-                                  const IntensiveQuantities& intQuants,
-                                  DeferredLogger& deferred_logger) const;
+        EvalWell connectionRateEnergy(const std::vector<EvalWell>& cq_s,
+                                      const IntensiveQuantities& intQuants,
+                                      DeferredLogger& deferred_logger) const;
 
         // density of the first perforation, might not be from this rank
         Scalar cachedRefDensity{0};
