@@ -2744,7 +2744,7 @@ namespace Opm
                 fs.setDensity(phaseIdx, rho);
                 const auto& h = FluidSystem::enthalpy(fs, paramCache, phaseIdx);
                 fs.setEnthalpy(phaseIdx, h);
-                cq_r_thermal *= this->extendEval(fs.enthalpy(phaseIdx)) * this->extendEval(fs.density(phaseIdx));
+                cq_r_thermal *= getValue(fs.enthalpy(phaseIdx)) * getValue(fs.density(phaseIdx));
                 result += cq_r_thermal;
             } else if (cq_r_thermal > 0.0) {
                 cq_r_thermal *= getValue(fs.enthalpy(phaseIdx)) * getValue(fs.density(phaseIdx));
