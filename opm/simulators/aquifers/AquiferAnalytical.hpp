@@ -219,21 +219,8 @@ public:
             += this->Qai_[idx] / model.dofTotalVolume(cellIdx);
 
         if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
-            auto fs = intQuants.fluidState();
-            if (this->Ta0_.has_value() && this->Qai_[idx] > 0)
-            {
-                fs.setTemperature(this->Ta0_.value());
-                typedef typename std::decay<decltype(fs)>::type::ValueType FsValueType;
-                typename FluidSystem::template ParameterCache<FsValueType> paramCache;
-                const unsigned pvtRegionIdx = intQuants.pvtRegionIndex();
-                paramCache.setPvtRegionIndex(pvtRegionIdx);
-                paramCache.updatePhase(fs, this->phaseIdx_());
-                const auto& h = FluidSystem::enthalpy(fs, paramCache, this->phaseIdx_());
-                fs.setEnthalpy(this->phaseIdx_(), h);
-            }
             rates[BlackoilIndices::contiEnergyEqIdx]
-            += this->Qai_[idx] * fs.enthalpy(this->phaseIdx_()) * FluidSystem::referenceDensity(this->phaseIdx_(), intQuants.pvtRegionIndex()) / model.dofTotalVolume(cellIdx);
-
+                += this->heatRate_(this->Qai_[idx], intQuants, this->Ta0_) / model.dofTotalVolume(cellIdx);
         }
     }
 
