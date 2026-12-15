@@ -863,6 +863,15 @@ public:
                 fluidState.checkDefined();
                 return fluidState;
             }
+
+            if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+                // RATE and THERMAL take only the temperature from the boundary.
+                if (bc.temperature && (bc.bctype == BCType::RATE || bc.bctype == BCType::THERMAL)) {
+                    auto fluidState = initialFluidStates_[globalDofIdx];
+                    fluidState.setTemperature(*bc.temperature);
+                    return fluidState;
+                }
+            }
         }
         return initialFluidStates_[globalDofIdx];
     }
@@ -1022,8 +1031,20 @@ public:
                 values.setThermalFlow(context, spaceIdx, timeIdx, this->boundaryFluidState(globalDofIdx, indexInInside));
             else if (type == BCType::FREE || type == BCType::DIRICHLET)
                 values.setFreeFlow(context, spaceIdx, timeIdx, this->boundaryFluidState(globalDofIdx, indexInInside));
-            else if (type == BCType::RATE)
+            else if (type == BCType::RATE) {
                 values.setMassRate(massrate, pvtRegionIdx);
+                if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+                    const auto& fs = context.intensiveQuantities(spaceIdx, timeIdx).fluidState();
+                    const auto temperature = this->boundaryFluidState(globalDofIdx, indexInInside)
+                        .temperature(/*phaseIdx=*/0);
+                    auto heatRate = BlackOilEnergyModule<TypeTag, energyModuleType>::
+                        boundaryMassRateHeat(massrate, fs, temperature, pvtRegionIdx);
+                    if (context.focusDofIndex() != interiorDofIdx) {
+                        heatRate = getValue(heatRate);
+                    }
+                    BlackOilEnergyModule<TypeTag, energyModuleType>::addHeatFlux(values, heatRate);
+                }
+            }
         }
     }
 

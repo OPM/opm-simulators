@@ -246,6 +246,41 @@ public:
     }
 
     /*!
+     * \brief Heat that a given mass rate carries through a boundary face.
+     *
+     * \param massRate Mass rate of each component per face area, positive out of the domain
+     * \param insideFluidState Fluid state of the cell
+     * \param boundaryTemperature Temperature of the fluid that enters the domain
+     */
+    template <class MassRate, class FluidState>
+    static Evaluation boundaryMassRateHeat(const MassRate& massRate,
+                                           const FluidState& insideFluidState,
+                                           const Scalar boundaryTemperature,
+                                           const unsigned pvtRegionIdx)
+    {
+        Evaluation heatRate = 0.0;
+        for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+            if (!FluidSystem::phaseIsActive(phaseIdx)) {
+                continue;
+            }
+
+            const unsigned compIdx =
+                FluidSystem::canonicalToActiveCompIdx(FluidSystem::solventComponentIndex(phaseIdx));
+            const Scalar rate = getValue(massRate[compIdx]);
+            if (rate == 0.0) {
+                continue;
+            }
+
+            auto fs = insideFluidState;
+            if (rate < 0.0) {
+                fs.setTemperature(boundaryTemperature);
+            }
+            heatRate += rate * FluidSystem::enthalpy(fs, phaseIdx, pvtRegionIdx);
+        }
+        return heatRate;
+    }
+
+    /*!
      * \brief Assign the energy specific primary variables to a PrimaryVariables object
      */
     template <class FluidState>

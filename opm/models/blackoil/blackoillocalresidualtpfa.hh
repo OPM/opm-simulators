@@ -674,9 +674,20 @@ public:
     }
 
     template <class BoundaryConditionData>
-    static void computeBoundaryFluxRate(RateVector& bdyFlux, const BoundaryConditionData& bdyInfo)
+    static void computeBoundaryFluxRate(RateVector& bdyFlux,
+                                        const BoundaryConditionData& bdyInfo,
+                                        const IntensiveQuantities& insideIntQuants)
     {
         bdyFlux.setMassRate(bdyInfo.massRate, bdyInfo.pvtRegionIdx);
+
+        if constexpr (enableFullyImplicitThermal) {
+            EnergyModule::addHeatFlux
+                (bdyFlux,
+                 EnergyModule::boundaryMassRateHeat(bdyInfo.massRate,
+                                                    insideIntQuants.fluidState(),
+                                                    bdyInfo.exFluidState.temperature(/*phaseIdx=*/0),
+                                                    bdyInfo.pvtRegionIdx));
+        }
     }
 
     template <class BoundaryConditionData>
@@ -853,7 +864,7 @@ public:
                 bdyFlux = 0.0;
                 break;
             case BCType::RATE:
-                computeBoundaryFluxRate(bdyFlux, bdyInfo);
+                computeBoundaryFluxRate(bdyFlux, bdyInfo, insideIntQuants);
                 break;
             case BCType::FREE:
             case BCType::DIRICHLET:

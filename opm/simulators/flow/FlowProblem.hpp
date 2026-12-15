@@ -1372,7 +1372,8 @@ public:
             throw std::logic_error("you need to specify the component when RATE type is set in BC");
             break;
         }
-        //TODO add support for enthalpy rate
+        // The heat of this rate depends on the state of the cell and is added
+        // with the boundary flux.
         return {bc.bctype, rate};
     }
 
