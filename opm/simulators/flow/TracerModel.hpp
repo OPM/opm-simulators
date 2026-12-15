@@ -664,28 +664,42 @@ protected:
         // Derivative matrix, as in the TPFA linearizer of the main simulator: this element (cell I) writes
         // d(residual_I)/d(c_I) into the diagonal and d(residual_J)/d(c_I) = -d(residual_I)/d(c_I) into the
         // entry (J, I), i.e. the row of the neighbor J and the column of I. The entry (J, I) is only
-        // written from this element, which makes the assembly thread safe. The coupling of the interior
-        // cell I to a neighboring cell J that is not interior is not assembled (the rows of those
-        // cells are Dirichlet rows), so the matrix is decoupled between the ranks.
+        // written from this element, which makes the assembly thread safe.
         // The flux is carried by the concentration of the upstream cell.
+        //
+        // A neighbor J that is not interior is owned by another rank and not assembled here. Its row is a
+        // Dirichlet row, so nothing is written into (J, I), and d(residual_I)/d(c_J) is written into (I, J)
+        // from this element. Without it, the tracer that leaves J during the time step would be missing in I.
+        const bool isInteriorJ = isInteriorCell_[J];
+        auto& coupling = isInteriorJ ? offDiag : tr.mat->istlMatrix()[I][J];
         if (isUpF) {
             diag[Free][Free] += fFlux.derivative(0);
-            offDiag[Free][Free] -= fFlux.derivative(0);
+            if (isInteriorJ) {
+                coupling[Free][Free] -= fFlux.derivative(0);
+            }
+        }
+        else if (!isInteriorJ) {
+            coupling[Free][Free] += fFlux.value();
         }
         if (isUpS) {
             diag[Solution][Solution] += sFlux.derivative(0);
-            offDiag[Solution][Solution] -= sFlux.derivative(0);
+            if (isInteriorJ) {
+                coupling[Solution][Solution] -= sFlux.derivative(0);
+            }
+        }
+        else if (!isInteriorJ) {
+            coupling[Solution][Solution] += sFlux.value();
         }
 
-        // Diffusion and dispersion: d(residual_I)/d(c_I) = +D and d(residual_J)/d(c_I) = -D,
+        // Diffusion and dispersion: d(residual_I)/d(c_I) = +D and d(residual_J)/d(c_I) = d(residual_I)/d(c_J) = -D,
         // for every face irrespective of the flow direction.
         if (hasFickianFree) {
             diag[Free][Free] += fickianFree.derivative(0);
-            offDiag[Free][Free] -= fickianFree.derivative(0);
+            coupling[Free][Free] -= fickianFree.derivative(0);
         }
         if (hasFickianSolution) {
             diag[Solution][Solution] += fickianSolution.derivative(0);
-            offDiag[Solution][Solution] -= fickianSolution.derivative(0);
+            coupling[Solution][Solution] -= fickianSolution.derivative(0);
         }
     }
 

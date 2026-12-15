@@ -726,6 +726,40 @@ add_test_compare_parallel_simulation(
     --tolerance-mb=1e-8
 )
 
+# Tracer that crosses the borders between the processes within a time step, for
+# both tracer solvers. The deck is in this repository.
+if(USE_DEV_SIMULATOR_IN_TESTS)
+  set(_tracer_simulator flow_onephase)
+else()
+  set(_tracer_simulator flow)
+endif()
+foreach(_tracer_solver istl reorder)
+  foreach(_tracer_procs 2 4)
+    if(MPIEXEC_MAX_NUMPROCS GREATER_EQUAL _tracer_procs)
+      set(_tracer_test ${_tracer_simulator}+TRACER_LINE_${_tracer_solver}_np${_tracer_procs})
+      opm_add_test(compareParallelSim_${_tracer_test}
+        EXE_TARGET
+          ${_tracer_simulator}
+        DRIVER_ARGS
+          -i ${PROJECT_SOURCE_DIR}/tests
+          -r ${BASE_RESULT_PATH}/parallel/${_tracer_test}
+          -f TRACER_LINE
+          -a ${abs_tol_parallel}
+          -t ${coarse_rel_tol_parallel}
+          -c $<TARGET_FILE:compareECL>
+          -n ${_tracer_procs}
+        TEST_ARGS
+          ${PROJECT_SOURCE_DIR}/tests/TRACER_LINE
+          --tracer-solver=${_tracer_solver}
+        PROCESSORS
+          ${_tracer_procs}
+      )
+    endif()
+  endforeach()
+endforeach()
+unset(_tracer_simulator)
+unset(_tracer_test)
+
 add_test_compare_parallel_simulation(
   CASENAME
     spe1_thermal_onephase

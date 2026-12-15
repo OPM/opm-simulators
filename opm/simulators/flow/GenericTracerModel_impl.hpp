@@ -422,7 +422,10 @@ linearSolveBatchwise_(const TracerMatrix& M, std::vector<TracerVector>& x, std::
         prm.put("maxiter", maxIter);
         prm.put("tol", tolerance);
         prm.put("verbosity", verbosity);
-        prm.put("solver", std::string("bicgstab"));
+        // For advection, ILU0 is nearly exact on every rank, and each iteration carries the tracer
+        // one rank further downstream. The Krylov solvers can break down on such a system, as the
+        // residual is zero on the ranks that the tracer has not reached yet.
+        prm.put("solver", std::string("loopsolver"));
         prm.put("preconditioner.type", std::string("paroverilu0"));
         auto [tracerOperator, solver] =
             createParallelFlexibleSolver<TracerVector>(gridView_.grid(), M, prm);
@@ -479,33 +482,72 @@ linearSolveReorder_(const TracerMatrix& M, std::vector<TracerVector>& x, std::ve
         v = 0.0;
     }
 
-    // A fallback to the ISTL solver communicates, so all ranks must agree on the result
-    bool solved = true;
-    try {
-        const auto statistics = solveReordered(M, b, x);
-        OpmLog::debug(fmt::format("Tracer reorder solver: {} components, {} loops, "
-                                  "largest component {} cells, {} Gauss-Seidel sweeps",
-                                  statistics.numComponents,
-                                  statistics.numLoops,
-                                  statistics.largestComponent,
-                                  statistics.maxIterations));
-    }
-    catch (const std::runtime_error& e) {
-        OpmLog::warning(fmt::format("Tracer reorder solver failed: {}", e.what()));
-        solved = false;
-    }
+    // The cells that another rank owns have Dirichlet rows. Their values are zero in the first pass,
+    // and then the solution of the rank that owns them. Each pass carries the tracer one rank further
+    // downstream, until these values do not change any more.
     const auto& comm = gridView_.comm();
-    if (comm.min(static_cast<int>(solved)) == 0) {
-        return false;
+    std::vector<std::size_t> overlapCells;
+    if (comm.size() > 1) {
+        for (const auto& elem : elements(gridView_)) {
+            if (elem.partitionType() != Dune::InteriorEntity) {
+                overlapCells.push_back(dofMapper_.index(elem));
+            }
+        }
+        for (auto& v : b) {
+            for (const auto cell : overlapCells) {
+                v[cell] = 0.0;
+            }
+        }
     }
 
-    // The overlap cells get the solution of the rank that owns them
-    if (comm.size() > 1) {
+    constexpr int maxPasses = 100;
+    for (int pass = 0; pass < maxPasses; ++pass) {
+        // A fallback to the ISTL solver communicates, so all ranks must agree on the result
+        bool solved = true;
+        try {
+            const auto statistics = solveReordered(M, b, x);
+            OpmLog::debug(fmt::format("Tracer reorder solver: {} components, {} loops, "
+                                      "largest component {} cells, {} Gauss-Seidel sweeps",
+                                      statistics.numComponents,
+                                      statistics.numLoops,
+                                      statistics.largestComponent,
+                                      statistics.maxIterations));
+        }
+        catch (const std::runtime_error& e) {
+            OpmLog::warning(fmt::format("Tracer reorder solver failed: {}", e.what()));
+            solved = false;
+        }
+        if (comm.min(static_cast<int>(solved)) == 0) {
+            return false;
+        }
+        if (comm.size() == 1) {
+            return true;
+        }
+
+        // The overlap cells get the solution of the rank that owns them
         auto handle = VectorVectorDataHandle<GridView, std::vector<TracerVector>>(x, gridView_);
         gridView_.communicate(handle, Dune::InteriorBorder_All_Interface,
                               Dune::ForwardCommunication);
+
+        Scalar change = 0.0;
+        Scalar largest = 0.0;
+        for (std::size_t q = 0; q < x.size(); ++q) {
+            largest = std::max(largest, static_cast<Scalar>(x[q].infinity_norm()));
+            for (const auto cell : overlapCells) {
+                b[q][cell] -= x[q][cell];
+                change = std::max(change, static_cast<Scalar>(b[q][cell].infinity_norm()));
+                b[q][cell] = x[q][cell];
+            }
+        }
+        constexpr Scalar tolerance = 1e-6;
+        if (comm.max(change) <= tolerance * comm.max(largest)) {
+            return true;
+        }
     }
-    return true;
+
+    OpmLog::warning(fmt::format("Tracer reorder solver failed: the ranks do not agree after {} passes",
+                                maxPasses));
+    return false;
 }
 
 } // namespace Opm
