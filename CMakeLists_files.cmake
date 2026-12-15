@@ -570,6 +570,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_SatfuncConsistencyChecks_parallel.cpp
   tests/test_NumericalAquiferEquilibrationCheck.cpp
   tests/test_SatfuncConsistencyCheckManager.cpp
+  tests/test_source_energy.cpp
   tests/test_standardwell_energy.cpp
   tests/test_stoppedwells.cpp
   tests/test_tarjan.cpp
@@ -763,6 +764,7 @@ list (APPEND TEST_DATA_FILES
   tests/include/comp_explicit_runspec.inc
   tests/include/comp_explicit_schedule.inc
   tests/include/comp_explicit_water.inc
+  tests/SOURCE_ENERGY.DATA
   tests/VFPPROD1
   tests/VFPPROD2
   tests/msw.data
