@@ -108,6 +108,9 @@ class GpuFlowGasWaterEnergyBridge
     static_assert(std::is_same_v<DeviceProblem, GpuProblemView>);
 
 public:
+    // Cumulative over the bridge lifetime. Each download counts one transfer
+    // regardless of batch size. Byte counts cover the IQ payload only.
+    // Totals include both bulk and source transfers.
     struct SourceTransferCounters {
         std::uint64_t intensiveQuantityDownloads{0}, intensiveQuantityDownloadBytes{0};
         std::uint64_t sourceIntensiveQuantityDownloads{0}, sourceIntensiveQuantityDownloadBytes{0};
@@ -252,7 +255,7 @@ public:
     {
         validateValidSlot_(timeIdx);
         if (globalIdx >= numDof_) {
-            OPM_THROW(std::out_of_range, "GPU source cell index is outside the IQ cache");
+            OPM_THROW(std::out_of_range, "GPU cell index is outside the IQ cache");
         }
         DeviceIntensiveQuantities value = *prototype_;
         // Property writers and this read share stream_. Keep the local staging
@@ -275,8 +278,11 @@ public:
             OPM_THROW(std::invalid_argument, "Invalid GPU source IQ gather arguments");
         }
         for (std::size_t i = 0; i < count; ++i) {
-            if (indices[i] >= numDof_ || destination[i] == nullptr) {
-                OPM_THROW(std::out_of_range, "Invalid GPU source IQ gather cell");
+            if (indices[i] >= numDof_) {
+                OPM_THROW(std::out_of_range, "GPU source cell index is outside the IQ cache");
+            }
+            if (destination[i] == nullptr) {
+                OPM_THROW(std::invalid_argument, "Null destination for GPU source IQ gather");
             }
         }
         if (sourceIqCapacity_ < count) {
@@ -445,7 +451,7 @@ private:
     void recordDownload_(std::size_t count, Download kind)
     {
         // Readers of different time slots can complete concurrently.
-        const auto bytes = count * sizeof(DeviceIntensiveQuantities);
+        const auto bytes = static_cast<std::uint64_t>(count) * sizeof(DeviceIntensiveQuantities);
         std::lock_guard lock(counterMutex_);
         ++sourceCounters_.intensiveQuantityDownloads;
         sourceCounters_.intensiveQuantityDownloadBytes += bytes;

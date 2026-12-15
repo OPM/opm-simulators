@@ -811,6 +811,12 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     BOOST_CHECK_EQUAL(dispatcher.bridge().sourceTransferCounters().sourceIntensiveQuantityDownloads, 2u);
     BOOST_CHECK_THROW(dispatcher.materializeHostIntensiveQuantity(0, numCells, intensiveQuantities[0]), std::out_of_range);
     BOOST_CHECK_THROW(dispatcher.materializeHostSourceIntensiveQuantities(0, nullptr, selectedDestinations, 2u), std::invalid_argument);
+    const unsigned invalidIndices[] = {0u, static_cast<unsigned>(numCells)};
+    BOOST_CHECK_THROW(dispatcher.materializeHostSourceIntensiveQuantities(0, invalidIndices, selectedDestinations, 2u),
+                      std::out_of_range);
+    IntensiveQuantities* nullDestination[] = {&intensiveQuantities[2], nullptr};
+    BOOST_CHECK_THROW(dispatcher.materializeHostSourceIntensiveQuantities(0, selected, nullDestination, 2u),
+                      std::invalid_argument);
 
     // The rejected current slot must not supply IQs to host reads or history.
     dispatcher.bridge().invalidateIntensiveQuantities(0);
