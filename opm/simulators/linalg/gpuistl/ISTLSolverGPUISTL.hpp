@@ -23,6 +23,8 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/grid/utility/ElementChunks.hpp>
 #include <opm/simulators/linalg/AbstractISTLSolver.hpp>
 #include <opm/simulators/linalg/getQuasiImpesWeights.hpp>
@@ -485,7 +487,17 @@ private:
             }
         }
 
-        // CPU properties supply host weights for the GPU solver.
+        // CPU weights are expected when properties are computed on the host.
+        if constexpr (requires { model.gpuIntensiveQuantitiesEnabled(); }) {
+            if (!m_warnedCpuTrueImpesWeights && model.gpuIntensiveQuantitiesEnabled()
+                && m_simulator.gridView().comm().rank() == 0) {
+                const auto name = method == Amg::TrueImpesMethod::Analytic ? "trueimpesanalytic" : "trueimpes";
+                OpmLog::warning(std::string{"GPU properties are enabled, but the model does not provide GPU "}
+                                + name + " weights. CPR will compute the weights on the CPU and upload them to the GPU.");
+                m_warnedCpuTrueImpesWeights = true;
+            }
+        }
+
         if (m_cpuWeights.size() != rows) {
             m_pinnedWeightsMemory.reset();
             m_cpuWeights.resize(rows);
@@ -575,6 +587,7 @@ private:
     std::unique_ptr<PinnedMemoryHolder<real_type>> m_pinnedXMemory;
 
     Vector m_cpuWeights;
+    bool m_warnedCpuTrueImpesWeights = false;
     std::unique_ptr<PinnedMemoryHolder<real_type>> m_pinnedWeightsMemory;
     std::optional<GPUVector> m_weights;
     std::optional<GPUVectorInt> m_diagonalIndices;
