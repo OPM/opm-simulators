@@ -60,8 +60,16 @@ protected:
     // components of the pressure drop to be included
     WellSegmentCompPressureDrop compPressureDrop() const;
 
-    /// Detect oscillation or stagnation based on the residual measure history
-    bool update_relaxation_factor(const std::vector<Scalar>& measure_history, Scalar& relaxation_factor, bool& regularize, DeferredLogger& deferred_logger) const;
+    /// Reduce the relaxation factor (by relaxation_reduction, down to
+    /// min_relaxation_factor) and regularize when the residual measure history ends in
+    /// a cycle of period 2 to max_cycle_period.
+    void update_relaxation_factor(const std::vector<Scalar>& measure_history,
+                                  const Scalar relaxation_reduction,
+                                  const Scalar min_relaxation_factor,
+                                  const int max_cycle_period,
+                                  Scalar& relaxation_factor,
+                                  bool& regularize,
+                                  DeferredLogger& deferred_logger) const;
     bool repeatedStagnation(const std::vector<Scalar>& measure_history, bool& regularize, DeferredLogger& deferred_logger) const;
 
     bool accelerationalPressureLossConsidered() const;

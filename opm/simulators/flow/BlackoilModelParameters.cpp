@@ -67,6 +67,9 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     strict_inner_iter_wells_ = Parameters::Get<Parameters::StrictInnerIterWells>();
     strict_outer_iter_wells_ = Parameters::Get<Parameters::StrictOuterIterWells>();
     regularization_factor_wells_ = Parameters::Get<Parameters::RegularizationFactorWells<Scalar>>();
+    relaxation_reduction_ms_wells_ = Parameters::Get<Parameters::RelaxationReductionMsWells<Scalar>>();
+    min_relaxation_factor_ms_wells_ = Parameters::Get<Parameters::MinRelaxationFactorMsWells<Scalar>>();
+    max_cycle_period_ms_wells_ = Parameters::Get<Parameters::MaxCyclePeriodMsWells>();
     max_niter_inner_well_iter_ = Parameters::Get<Parameters::MaxNewtonIterationsWithInnerWellIterations>();
     shut_unsolvable_wells_ = Parameters::Get<Parameters::ShutUnsolvableWells>();
     max_inner_iter_wells_ = Parameters::Get<Parameters::MaxInnerIterWells>();
@@ -226,6 +229,15 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Use alternative well rate initialization procedure");
     Parameters::Register<Parameters::RegularizationFactorWells<Scalar>>
         ("Regularization factor for wells");
+    Parameters::Register<Parameters::RelaxationReductionMsWells<Scalar>>
+        ("Factor by which the relaxation factor of the inner iterations of multisegment "
+         "wells is reduced each time the residual measure is found to cycle "
+         "(see MaxCyclePeriodMsWells)");
+    Parameters::Register<Parameters::MinRelaxationFactorMsWells<Scalar>>
+        ("Lower limit for the relaxation factor of the inner iterations of multisegment wells");
+    Parameters::Register<Parameters::MaxCyclePeriodMsWells>
+        ("Longest period of the cycles of the residual measure that are detected in the "
+         "inner iterations of multisegment wells (the shortest is 2)");
     Parameters::Register<Parameters::MaxSinglePrecisionDays<Scalar>>
         ("Maximum time step size where single precision floating point "
          "arithmetic can be used solving for the linear systems of equations");

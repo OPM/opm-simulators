@@ -395,6 +395,25 @@ using DiagMat = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar,M,N>>;
     invertWithUMFPack<DiagVec<T,Dim>,DiagMat<T,Dim>>(const int, const int,                                   \
                                              Opm::UMFPack<DiagMat<T,Dim>, DiagVec<T,Dim>, DiagVec<T,Dim>>&);
 
+template <typename Scalar>
+int cyclePeriod(const std::vector<Scalar>& history,
+                const int max_period,
+                const Scalar rel_tol)
+{
+    const auto n = static_cast<int>(history.size());
+    for (int period = 2; period <= max_period && 2 * period < n; ++period) {
+        bool cycle = true;
+        for (int j = 0; j < period && cycle; ++j) {
+            const Scalar value = history[n - 1 - j];
+            cycle = std::abs(value - history[n - 1 - j - period]) <= rel_tol * std::abs(value);
+        }
+        if (cycle) {
+            return period;
+        }
+    }
+    return 0;
+}
+
 #define INSTANTIATE_IMPL(T,...)                                    \
     template __VA_ARGS__                                           \
     frictionPressureLoss(const T,                                  \
@@ -421,6 +440,7 @@ using DiagMat = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar,M,N>>;
     INSTANTIATE_IMPL(T, DenseAd::Evaluation<T,Dim>)
 
 #define INSTANTIATE_TYPE(T) \
+    template int cyclePeriod(const std::vector<T>&, const int, const T); \
     INSTANTIATE_UMF(T,2)    \
     INSTANTIATE_UMF(T,3)    \
     INSTANTIATE_UMF(T,4)    \
