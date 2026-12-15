@@ -33,6 +33,7 @@
 #include <dune/istl/paamg/smoother.hh>
 
 #include <cstddef>
+#include <type_traits>
 
 namespace Opm {
 
@@ -64,6 +65,26 @@ public:
                                           const bool contract_d_diagonal) const = 0;
     virtual void addWellPressureEquationsStruct(PressureMatrix& jacobian) const = 0;
     virtual int getNumberOfExtraEquations() const = 0;
+
+    //! \brief Two-phase application: applyStart(x) may start communication (for distributed
+    //! wells), and must be followed by applyFinish(x, y) (same result as apply(x, y)) or
+    //! applyscaleaddFinish(alpha, x, y) (same result as applyscaleadd(alpha, x, y)). Work not
+    //! involving this operator (e.g. the reservoir matrix product) may be done in between.
+    //! The default does everything in the finishing call.
+    virtual void applyStart(const X& /*x*/) const {}
+    virtual void applyFinish(const X& x, Y& y) const { this->apply(x, y); }
+    virtual void applyscaleaddFinish(field_type alpha, const X& x, Y& y) const
+    {
+        this->applyscaleadd(alpha, x, y);
+    }
+};
+
+//! \brief Wells supporting the two-phase operator application.
+template<class Well, class V>
+concept TwoPhaseApplyWell = requires(const Well& well, const V& x, V& y)
+{
+    well.applyStart(x);
+    well.applyFinish(y);
 };
 
 template <class WellModel, class X, class Y>
@@ -85,15 +106,58 @@ public:
     void apply(const X& x, Y& y) const override
     {
         OPM_TIMEBLOCK(apply);
-        for (const auto& well : this->wellMod_) {
-            this->applySingleWell(x, y, well, well->cells());
-        }
+        applyStart(x);
+        applyFinish(x, y);
     }
 
     //! apply operator to x, scale and add:  \f$ y = y + \alpha A(x) \f$
     void applyscaleadd(field_type alpha, const X& x, Y& y) const override
     {
         OPM_TIMEBLOCK(applyscaleadd);
+        applyStart(x);
+        applyscaleaddFinish(alpha, x, y);
+    }
+
+    //! Computes the local B x of all wells and starts the reductions for distributed wells,
+    //! so that they can proceed concurrently and overlap with other work.
+    void applyStart(const X& x) const override
+    {
+        OPM_TIMEBLOCK(applyStart);
+        for (const auto& well : this->wellMod_) {
+            if constexpr (TwoPhaseApplyWell<std::remove_cvref_t<decltype(*well)>, X>) {
+                const auto& cells = well->cells();
+                x_local_.resize(cells.size());
+                for (std::size_t i = 0; i < cells.size(); ++i) {
+                    x_local_[i] = x[cells[i]];
+                }
+                well->applyStart(x_local_);
+            }
+        }
+    }
+
+    void applyFinish(const X& x, Y& y) const override
+    {
+        OPM_TIMEBLOCK(applyFinish);
+        for (const auto& well : this->wellMod_) {
+            if constexpr (TwoPhaseApplyWell<std::remove_cvref_t<decltype(*well)>, X>) {
+                const auto& cells = well->cells();
+                Ax_local_.resize(cells.size());
+                for (std::size_t i = 0; i < cells.size(); ++i) {
+                    Ax_local_[i] = y[cells[i]];
+                }
+                well->applyFinish(Ax_local_);
+                for (std::size_t i = 0; i < cells.size(); ++i) {
+                    y[cells[i]] = Ax_local_[i];
+                }
+            } else {
+                this->applySingleWell(x, y, well, well->cells());
+            }
+        }
+    }
+
+    void applyscaleaddFinish(field_type alpha, const X& x, Y& y) const override
+    {
+        OPM_TIMEBLOCK(applyscaleaddFinish);
         if (this->wellMod_.empty()) {
             return;
         }
@@ -104,7 +168,7 @@ public:
 
         scaleAddRes_ = 0.0;
         // scaleAddRes_  = - C D^-1 B x
-        apply(x, scaleAddRes_);
+        applyFinish(x, scaleAddRes_);
         // Ax = Ax + alpha * scaleAddRes_
         y.axpy(alpha, scaleAddRes_);
     }
@@ -195,6 +259,24 @@ public:
             }
             ++well_index;
         }
+    }
+
+    // Only the wells of the domain are applied, in one phase.
+    void applyStart(const X& /*x*/) const override {}
+
+    void applyFinish(const X& x, Y& y) const override
+    {
+        apply(x, y);
+    }
+
+    void applyscaleaddFinish(field_type alpha, const X& x, Y& y) const override
+    {
+        if (this->scaleAddRes_.size() != y.size()) {
+            this->scaleAddRes_.resize(y.size());
+        }
+        this->scaleAddRes_ = 0.0;
+        apply(x, this->scaleAddRes_);
+        y.axpy(alpha, this->scaleAddRes_);
     }
 
     void addWellPressureEquations(PressureMatrix& jacobian,
@@ -332,6 +414,9 @@ public:
     void apply(const X& x, Y& y) const override
     {
         OPM_TIMEBLOCK(apply);
+        // Start the well reductions first, so they overlap with the reservoir product
+        wellOper_.applyStart(x);
+
         for (auto row = A_.begin(); row.index() < interiorSize_; ++row)
         {
             y[row.index()]=0;
@@ -341,7 +426,7 @@ public:
         }
 
         // add well model modification to y
-        wellOper_.apply(x, y);
+        wellOper_.applyFinish(x, y);
 
         ghostLastProject(y);
     }
@@ -350,14 +435,13 @@ public:
     void applyscaleadd (field_type alpha, const X& x, Y& y) const override
     {
         OPM_TIMEBLOCK(applyscaleadd);
-        for (auto row = A_.begin(); row.index() < interiorSize_; ++row)
-        {
-            auto endc = (*row).end();
-            for (auto col = (*row).begin(); col != endc; ++col)
-                (*col).usmv(alpha, x[col.index()], y[row.index()]);
-        }
+        // Start the well reductions first, so they overlap with the reservoir product
+        wellOper_.applyStart(x);
+
+        reservoirScaleAdd(alpha, x, y);
+
         // add scaled well model modification to y
-        wellOper_.applyscaleadd(alpha, x, y);
+        wellOper_.applyscaleaddFinish(alpha, x, y);
 
         ghostLastProject(y);
     }
@@ -387,6 +471,16 @@ public:
     }
 
 protected:
+    void reservoirScaleAdd(field_type alpha, const X& x, Y& y) const
+    {
+        for (auto row = A_.begin(); row.index() < interiorSize_; ++row)
+        {
+            auto endc = (*row).end();
+            for (auto col = (*row).begin(); col != endc; ++col)
+                (*col).usmv(alpha, x[col.index()], y[row.index()]);
+        }
+    }
+
     void ghostLastProject(Y& y) const
     {
         std::size_t end = y.size();

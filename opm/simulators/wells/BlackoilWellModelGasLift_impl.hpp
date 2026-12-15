@@ -185,26 +185,43 @@ gasLiftOptimizationStage1(const Simulator& simulator,
     //    processes could take ownership of all the wells.  Then there
     //    would be no need for synchronization here..
     //
+    //  A distributed well (allow-distributed-wells) is in the well container of
+    //  all the processes sharing it, and computing its rates takes collective
+    //  calls over these processes. All of them therefore optimize it together,
+    //  in the round of its lowest rank (the owner of the well). They start from
+    //  the group rates of the owner, and then make the same decisions and the
+    //  same updates of the group rates; the owner sends its group rates to all
+    //  processes at the end of the round as for its other wells.
+    std::vector<int> round_of_well;
+    round_of_well.reserve(well_container.size());
+    for (const auto& well : well_container) {
+        round_of_well.push_back(this->stage1Round(*well, comm));
+    }
     for (int i = 0; i< num_procs; i++) {
         int num_rates_to_sync = 0;  // communication variable
         GLiftSyncGroups groups_to_sync;
-        if (comm.rank() ==  i) {
-            // Run stage1: Optimize single wells while also checking group limits
-            for (const auto& well : well_container) {
-                // NOTE: Only the wells in "group_info" needs to be optimized
-                if (group_info.hasWell(well->name())) {
-                    gasLiftOptimizationStage1SingleWell(well.get(),
-                                                        simulator,
-                                                        wellState,
-                                                        groupState,
-                                                        prod_wells,
-                                                        glift_wells,
-                                                        group_info,
-                                                        state_map,
-                                                        groups_to_sync,
-                                                        deferred_logger);
-                }
+        // Run stage1: Optimize single wells while also checking group limits
+        for (std::size_t w = 0; w < well_container.size(); ++w) {
+            const auto& well = well_container[w];
+            // NOTE: Only the wells in "group_info" needs to be optimized
+            if (round_of_well[w] != i || !group_info.hasWell(well->name())) {
+                continue;
             }
+            if (well->parallelWellInfo().communication().size() > 1) {
+                this->syncGroupRatesFromWellOwner(*well, group_info);
+            }
+            gasLiftOptimizationStage1SingleWell(well.get(),
+                                                simulator,
+                                                wellState,
+                                                groupState,
+                                                prod_wells,
+                                                glift_wells,
+                                                group_info,
+                                                state_map,
+                                                groups_to_sync,
+                                                deferred_logger);
+        }
+        if (comm.rank() == i) {
             num_rates_to_sync = groups_to_sync.size();
         }
         {

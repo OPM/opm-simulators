@@ -142,6 +142,8 @@ namespace Opm
 
         /// Ax = Ax - C D^-1 B x
         virtual void apply(const BVector& x, BVector& Ax) const override;
+        void applyStart(const BVector& x) const override;
+        void applyFinish(BVector& Ax) const override;
         /// r = r - C D^-1 Rw
         virtual void apply(BVector& r) const override;
 
@@ -382,6 +384,7 @@ namespace Opm
                                  const int perf,
                                  WellStateType& well_state,
                                  std::vector<RateVector>& connectionRates,
+                                 const bool allow_cf,
                                  std::vector<EvalWell>& cq_s,
                                  EvalWell& water_flux_s,
                                  EvalWell& cq_s_zfrac_effective,

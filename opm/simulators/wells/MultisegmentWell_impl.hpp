@@ -239,6 +239,30 @@ namespace Opm
         this->linSys_.apply(x, Ax);
     }
 
+    template <typename TypeTag>
+    void
+    MultisegmentWell<TypeTag>::
+    applyStart(const BVector& x) const
+    {
+        if ((!this->isOperableAndSolvable() && !this->wellIsStopped()) ||
+            this->param_.matrix_add_well_contributions_) {
+            return;
+        }
+        this->linSys_.applyStart(x);
+    }
+
+    template <typename TypeTag>
+    void
+    MultisegmentWell<TypeTag>::
+    applyFinish(BVector& Ax) const
+    {
+        if ((!this->isOperableAndSolvable() && !this->wellIsStopped()) ||
+            this->param_.matrix_add_well_contributions_) {
+            return;
+        }
+        this->linSys_.applyFinish(Ax);
+    }
+
 
 
 
@@ -920,8 +944,10 @@ namespace Opm
                              const bool contract_d_diagonal,
                              const WellStateType& well_state) const
     {
-        if (this->number_of_local_perforations_ == 0) {
+        if (this->number_of_local_perforations_ == 0 &&
+            this->parallel_well_info_.communication().size() == 1) {
             // If there are no open perforations on this process, there are no contributions the cpr pressure matrix.
+            // A distributed well must still take part in the reduction in extractCPRPressureMatrix().
             return;
         }
         // Add the pressure contribution to the cpr system for the well
@@ -1572,6 +1598,9 @@ namespace Opm
     {
         if (!this->isOperableAndSolvable() && !this->wellIsStopped()) return true;
 
+        // The reservoir state is fixed during the inner iterations
+        const typename Base::FrozenReservoirScope frozen_reservoir(*this);
+
         auto& deferred_logger = groupStateHelper.deferredLogger();
 
         const int max_iter_number = this->param_.max_inner_iter_ms_wells_;
@@ -1703,6 +1732,9 @@ namespace Opm
                              const bool fixed_status /*false*/,
                              const bool solving_with_zero_rate /*false*/)
     {
+        // The reservoir state is fixed during the inner iterations
+        const typename Base::FrozenReservoirScope frozen_reservoir(*this);
+
         auto& deferred_logger = groupStateHelper.deferredLogger();
 
         const int max_iter_number = this->param_.max_inner_iter_ms_wells_;
@@ -1792,7 +1824,8 @@ namespace Opm
             converged = report.converged();
             if (this->parallel_well_info_.communication().size() > 1 &&
                 this->parallel_well_info_.communication().max(converged) != this->parallel_well_info_.communication().min(converged)) {
-                OPM_THROW(std::runtime_error, fmt::format("Misalignment of the parallel simulation run in iterateWellEqWithSwitching - the well calculation for well {} succeeded some ranks but failed on other ranks.", this->name()));
+                // Thrown on all the well's ranks at once, and handled as a failed inner solve.
+                OPM_THROW_NOLOG(NumericalProblem, fmt::format("Misalignment of the parallel simulation run in iterateWellEqWithSwitching - the well calculation for well {} succeeded some ranks but failed on other ranks.", this->name()));
             }
             if (converged) {
                 // if equations are sufficiently linear they might converge in less than min_its_after_switch
@@ -1922,6 +1955,10 @@ namespace Opm
         const unsigned watCompIdx = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx) ?
             FluidSystem::canonicalToActiveCompIdx(FluidSystem::waterCompIdx) : 0;
 
+        // A perforation's failure is its rank's alone; the well's ranks fail together
+        // before the collectives below.
+        std::optional<std::string> perf_failure;
+        try {
         for (int seg = 0; seg < nseg; ++seg) {
             // calculating the perforation rate for each perforation that belongs to this segment
             const EvalWell seg_pressure = this->primary_variables_.getSegmentPressure(seg);
@@ -1984,13 +2021,19 @@ namespace Opm
                 }
             }
         }
-        if constexpr (has_energy) {
-            ws.energy_rate = this->parallel_well_info_.communication().sum(ws.energy_rate);
+        } catch (const NumericalProblem& e) {
+            perf_failure = e.what();
         }
-
+        this->throwNumericalProblemOnAllRanks(perf_failure);
         if (this->parallel_well_info_.communication().size() > 1) {
-            // accumulate resWell_ and duneD_ in parallel to get effects of all perforations (might be distributed)
-            this->linSys_.sumDistributed(this->parallel_well_info_.communication());
+            // accumulate resWell_ and duneD_ in parallel to get effects of all perforations (might be distributed),
+            // together with the energy rate in thermal runs
+            if constexpr (has_energy) {
+                this->linSys_.sumDistributed(this->parallel_well_info_.communication(),
+                                             std::span<Scalar>(&ws.energy_rate, 1));
+            } else {
+                this->linSys_.sumDistributed(this->parallel_well_info_.communication());
+            }
         }
 
         // Needed to construct the injector wellhead fluid state.

@@ -392,12 +392,18 @@ namespace Opm
 
         auto& perf_data = ws.perf_data;
         auto& perf_rates = perf_data.phase_rates;
+        // Once for the well: for a distributed well this is a decision of all its processes.
+        const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
+        // A perforation's failure is its rank's alone; the well's ranks fail together
+        // before the collectives below.
+        std::optional<std::string> perf_failure;
+        try {
         for (int perf = 0; perf < this->number_of_local_perforations_; ++perf) {
             // Calculate perforation quantities.
             std::vector<EvalWell> cq_s(this->num_conservation_quantities_, 0.0);
             EvalWell water_flux_s{0.0};
             EvalWell cq_s_zfrac_effective{0.0};
-            calculateSinglePerf(simulator, perf, well_state, connectionRates,
+            calculateSinglePerf(simulator, perf, well_state, connectionRates, allow_cf,
                                 cq_s, water_flux_s, cq_s_zfrac_effective, deferred_logger);
 
             // Equation assembly for this perforation.
@@ -438,6 +444,10 @@ namespace Opm
                                     this->linSys_);
             }
         }
+        } catch (const NumericalProblem& e) {
+            perf_failure = e.what();
+        }
+        this->throwNumericalProblemOnAllRanks(perf_failure);
         // Update the connection
         this->connectionRates_ = connectionRates;
 
@@ -504,12 +514,12 @@ namespace Opm
                         const int perf,
                         WellStateType& well_state,
                         std::vector<RateVector>& connectionRates,
+                        const bool allow_cf,
                         std::vector<EvalWell>& cq_s,
                         EvalWell& water_flux_s,
                         EvalWell& cq_s_zfrac_effective,
                         DeferredLogger& deferred_logger) const
     {
-        const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
         const EvalWell& bhp = this->primary_variables_.eval(Bhp);
         const int cell_idx = this->well_cells_[perf];
         const auto& intQuants = simulator.model().intensiveQuantities(cell_idx, /*timeIdx=*/ 0);
@@ -1462,6 +1472,30 @@ namespace Opm
         this->linSys_.apply(x, Ax);
     }
 
+    template<typename TypeTag>
+    void
+    StandardWell<TypeTag>::
+    applyStart(const BVector& x) const
+    {
+        if ((!this->isOperableAndSolvable() && !this->wellIsStopped()) ||
+            this->param_.matrix_add_well_contributions_) {
+            return;
+        }
+        this->linSys_.applyStart(x);
+    }
+
+    template<typename TypeTag>
+    void
+    StandardWell<TypeTag>::
+    applyFinish(BVector& Ax) const
+    {
+        if ((!this->isOperableAndSolvable() && !this->wellIsStopped()) ||
+            this->param_.matrix_add_well_contributions_) {
+            return;
+        }
+        this->linSys_.applyFinish(Ax);
+    }
+
 
 
 
@@ -1876,19 +1910,29 @@ namespace Opm
     StandardWell<TypeTag>::
     updatePrimaryVariables(const GroupStateHelperType& groupStateHelper)
     {
-        if (!this->isOperableAndSolvable() && !this->wellIsStopped()) return;
+        // A failure of the validation below on one process of a distributed well throws on all
+        // of them, so that they reach the collective operations that follow (e.g. the assembly,
+        // or the restoration of the well state after a failed solve) together. All processes of
+        // the well take part, also those that skip the update.
+        std::optional<std::string> failure;
+        if (this->isOperableAndSolvable() || this->wellIsStopped()) {
+            auto& deferred_logger = groupStateHelper.deferredLogger();
+            const auto& well_state = groupStateHelper.wellState();
+            const bool stop_or_zero_rate_target = this->stoppedOrZeroRateTarget(groupStateHelper);
+            this->primary_variables_.update(well_state, stop_or_zero_rate_target, deferred_logger);
 
-        auto& deferred_logger = groupStateHelper.deferredLogger();
-        const auto& well_state = groupStateHelper.wellState();
-        const bool stop_or_zero_rate_target = this->stoppedOrZeroRateTarget(groupStateHelper);
-        this->primary_variables_.update(well_state, stop_or_zero_rate_target, deferred_logger);
+            // other primary variables related to polymer injection
+            if constexpr (Base::has_polymermw) {
+                this->primary_variables_.updatePolyMW(well_state);
+            }
 
-        // other primary variables related to polymer injection
-        if constexpr (Base::has_polymermw) {
-            this->primary_variables_.updatePolyMW(well_state);
+            try {
+                this->primary_variables_.checkFinite(deferred_logger, "updating from well state");
+            } catch (const NumericalProblem& e) {
+                failure = e.what();
+            }
         }
-
-        this->primary_variables_.checkFinite(deferred_logger, "updating from well state");
+        this->throwNumericalProblemOnAllRanks(failure);
     }
 
 

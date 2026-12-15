@@ -563,6 +563,82 @@ add_test_compare_parallel_simulation(
     --allow-distributed-wells=true
 )
 
+# Gas lift optimization of distributed wells. The external partition puts
+# each layer and each half of the model in the I direction on its own
+# process, so every well is split over two processes, and stage 1 and
+# stage 2 of the optimization (group limits) both handle distributed wells.
+# The tight solver tolerances keep the oil in place of nearly water-filled
+# cells close in the serial and parallel runs.
+add_test_compare_parallel_simulation(
+  CASENAME
+    gaslift-03-distributed-wells
+  FILENAME
+    GASLIFT-03
+  POSTFIX
+    distributed_wells
+  DIR
+    gaslift
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${coarse_rel_tol_parallel}
+  MPI_PROCS
+    4
+  TEST_ARGS
+    --allow-distributed-wells=true
+    --external-partition=${OPM_TESTS_ROOT}/gaslift/GASLIFT-03_SPLIT_WELLS.partition
+    --linear-solver-reduction=1e-7
+    --tolerance-cnv=5e-6
+    --tolerance-mb=1e-8
+)
+
+# Distributed wells whose perforations on one process are all closed at run time
+# (CECON workovers), while the well still flows on the other process. The external
+# partition puts the three top layers on process 0 and the rest on process 1. The
+# coarse well unknown of CPRW on process 1 is then decoupled, and must not get a
+# zero row. Run for standard wells and, converted, for multisegment wells. The
+# report steps are not chopped, so that the economic limits are checked at the same
+# times in the serial and the parallel run.
+foreach(well_type standard multisegment)
+  if(well_type STREQUAL "multisegment")
+    set(msw_arg --convert-to-multisegment-well=per-connection)
+  else()
+    set(msw_arg)
+  endif()
+  add_test_compare_parallel_simulation(
+    CASENAME
+      cecon-02-closed-distributed-${well_type}-wells
+    FILENAME
+      CECON-02
+    POSTFIX
+      closed_distributed_${well_type}_wells
+    DIR
+      cecon
+    SIMULATOR
+      flow
+    DEV_SIMULATOR
+      flow_blackoil
+    ABS_TOL
+      ${abs_tol_parallel}
+    REL_TOL
+      ${coarse_rel_tol_parallel}
+    MPI_PROCS
+      2
+    TEST_ARGS
+      --allow-distributed-wells=true
+      --external-partition=${OPM_TESTS_ROOT}/cecon/CECON-02_SPLIT_LAYERS.partition
+      --enable-adaptive-time-stepping=false
+      --linear-solver-reduction=1e-7
+      --tolerance-cnv=5e-6
+      --tolerance-mb=1e-8
+      ${msw_arg}
+  )
+endforeach()
+
 add_test_compare_parallel_simulation(
   CASENAME
     spe9group

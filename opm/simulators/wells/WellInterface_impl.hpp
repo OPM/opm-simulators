@@ -524,6 +524,14 @@ namespace Opm
 
         deferred_logger.info(fmt::format("Well {} is being tested {}.", this->name(), when));
 
+        // The processes of a distributed well take each decision of the test together;
+        // one that branches alone pairs its collectives with the wrong ones.
+        const auto& well_comm = this->parallel_well_info_.communication();
+        const auto onAll = [&well_comm](const bool b)
+        { return well_comm.size() < 2 ? b : well_comm.min(b ? 1 : 0) == 1; };
+        const auto onAny = [&well_comm](const bool b)
+        { return well_comm.size() < 2 ? b : well_comm.max(b ? 1 : 0) == 1; };
+
         GroupStateHelperType groupStateHelper_copy = groupStateHelper;
         WellStateType well_state_copy = well_state;
         // Ensure that groupStateHelper uses well_state_copy as WellState for the well testing
@@ -582,7 +590,7 @@ namespace Opm
         // untill the number of closed completions do not increase anymore.
         while (testWell) {
             const std::size_t original_number_closed_completions = welltest_state_temp.num_closed_completions();
-            bool converged = solveWellForTesting(simulator, groupStateHelper_copy, well_state_copy);
+            bool converged = onAll(solveWellForTesting(simulator, groupStateHelper_copy, well_state_copy));
             if (!converged) {
                 notReopened("the well equations could not be solved");
                 return;
@@ -590,15 +598,21 @@ namespace Opm
 
 
             updateWellOperability(simulator, well_state_copy, groupStateHelper_copy);
-            if ( !this->isOperableAndSolvable() ) {
+            if (!onAll(this->isOperableAndSolvable())) {
                 notReopened("the well is not operable");
                 return;
             }
             std::vector<Scalar> potentials;
+            std::string potentials_failure;
             try {
                 computeWellPotentials(simulator, well_state_copy, groupStateHelper_copy, potentials);
             } catch (const std::exception& e) {
-                notReopened(fmt::format("computing the well potentials failed: {}", e.what()));
+                potentials_failure = e.what();
+            }
+            if (!onAll(potentials_failure.empty())) {
+                notReopened(fmt::format("computing the well potentials failed: {}",
+                                        potentials_failure.empty() ? "on another of its processes"
+                                                                   : potentials_failure));
                 return;
             }
             const int np = well_state_copy.numPhases();
@@ -622,14 +636,14 @@ namespace Opm
             // Also check if number of completions has increased. If the number of closed completions do not increased
             // we stop the testing.
             // TODO: it can be tricky here, if the well is shut/closed due to other reasons
-            if ( welltest_state_temp.num_closed_wells() > 0 ||
-                (original_number_closed_completions == welltest_state_temp.num_closed_completions()) ) {
+            if (onAny(welltest_state_temp.num_closed_wells() > 0 ||
+                      (original_number_closed_completions == welltest_state_temp.num_closed_completions()))) {
                     testWell = false; // this terminates the while loop
             }
         }
 
         // update wellTestState if the well test succeeds
-        if (!welltest_state_temp.well_is_closed(this->name())) {
+        if (onAll(!welltest_state_temp.well_is_closed(this->name()))) {
             well_test_state.open_well(this->name());
 
             const std::string& sep = economicLimitMessageSeparator();
@@ -693,7 +707,10 @@ namespace Opm
             }
 
         } catch (NumericalProblem& e ) {
-            const std::string msg = "Inner well iterations failed for well " + this->name() + " Treat the well as unconverged. ";
+            const std::string msg = fmt::format("Inner well iterations failed for well {} (rank {} of {} sharing it: {}) "
+                                                "Treat the well as unconverged. ", this->name(),
+                                                this->parallel_well_info_.communication().rank(),
+                                                this->parallel_well_info_.communication().size(), e.what());
             deferred_logger.warning("INNER_ITERATION_FAILED", msg);
             converged = false;
             solve_threw = true;
@@ -702,7 +719,13 @@ namespace Opm
         // otherwise be the starting point for the next solve of the well. This is also checked when the solve
         // reports convergence, as the convergence check might not detect non-finite residuals.
         // Unconverged solves with a finite state keep their (partial) progress.
-        if (well_state.well(this->indexOfWell()).restoreIfDiverged(ws_before_solve, solve_threw)) {
+        // The ranks sharing the well restore and re-assemble together.
+        bool restore = well_state.well(this->indexOfWell()).restoreIfDiverged(ws_before_solve, solve_threw);
+        if (this->parallel_well_info_.communication().size() > 1
+            && this->parallel_well_info_.communication().max(restore ? 1 : 0) > 0 && !restore) {
+            restore = well_state.well(this->indexOfWell()).restoreIfDiverged(ws_before_solve, /*solve_threw=*/true);
+        }
+        if (restore) {
             converged = false;
             // The primary variables used by the assembly, and the cached well equations whose residuals
             // are checked at the start of the next solve, are still from the failed iterate.
@@ -890,7 +913,8 @@ namespace Opm
         bool converged = true;
         auto& ws = well_state.well(this->index_of_well_);
         // if well is stopped, check if we can reopen with explicit fraction
-        if (this->wellIsStopped()) {
+        // (the ranks of a distributed well take the branches holding collectives together)
+        if (this->onAnyRank(this->wellIsStopped())) {
             this->openWell();
             const bool use_vfpexplicit = this->operability_status_.use_vfpexplicit;
             this->operability_status_.use_vfpexplicit = true;
@@ -924,7 +948,7 @@ namespace Opm
 
         const bool isThp = ws.production_cmode == Well::ProducerCMode::THP;
         // check stability of solution under thp-control
-        if (converged && !stoppedOrZeroRateTarget(groupStateHelper) && isThp) {
+        if (!this->onAnyRank(!(converged && !stoppedOrZeroRateTarget(groupStateHelper) && isThp))) {
             auto rates = well_state.well(this->index_of_well_).surface_rates;
             this->adaptRatesForVFP(rates);
             this->updateIPRImplicit(simulator, groupStateHelper, well_state);
@@ -1007,7 +1031,7 @@ namespace Opm
             const bool converged = solveWellWithBhp(
                 simulator, dt, bhp_limit, groupStateHelper, well_state
             );
-            if (!converged || this->wellIsStopped()) {
+            if (this->onAnyRank(!converged || this->wellIsStopped())) {
                 return std::nullopt;
             }
 
@@ -1021,7 +1045,7 @@ namespace Opm
         const bool converged = solveWellWithBhp(
             simulator, dt, bhp_min, groupStateHelper, well_state
         );
-        if (!converged || this->wellIsStopped()) {
+        if (this->onAnyRank(!converged || this->wellIsStopped())) {
             return std::nullopt;
         }
         this->updateIPRImplicit(simulator, groupStateHelper, well_state);
@@ -2734,6 +2758,13 @@ namespace Opm
     typename WellInterface<TypeTag>::FSInfo
     WellInterface<TypeTag>::getFirstPerfCellConditions(const Simulator& simulator) const
     {
+        const bool distributed = this->parallel_well_info_.communication().size() > 1;
+        // All processes of the well call this in the same sequence, so the cache state
+        // (and thereby the decision whether to broadcast) is the same on all of them.
+        if (distributed && first_perf_cell_cache_.value.has_value()) {
+            return *first_perf_cell_cache_.value;
+        }
+
         FSInfo info{};
 
         // If this process does not contain active perforations, this->well_cells_ is empty.
@@ -2749,12 +2780,18 @@ namespace Opm
             info.saltConcentration = getValue(fs.saltConcentration());
         }
 
+        if (!distributed) {
+            return info;
+        }
+
         // Broadcast from the process holding the first open connection of the well
         // (ParallelWellInfo::communicateFirstPerforation), so that all processes use the
         // conditions of the same cell.
-        return this->parallel_well_info_.communication().size() == 1
-            ? info
-            : this->parallel_well_info_.broadcastFirstPerforationValue(info);
+        info = this->parallel_well_info_.broadcastFirstPerforationValue(info);
+        if (first_perf_conditions_constant || first_perf_cell_cache_.frozen_depth > 0) {
+            first_perf_cell_cache_.value = info;
+        }
+        return info;
     }
 
 } // namespace Opm

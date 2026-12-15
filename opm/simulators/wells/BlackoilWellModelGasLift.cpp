@@ -22,16 +22,27 @@
 
 #include <config.h>
 
+#include <opm/common/ErrorMacros.hpp>
+
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
 
 #include <opm/simulators/utils/DeferredLogger.hpp>
 
 #include <opm/simulators/wells/BlackoilWellModelGasLift.hpp>
 #include <opm/simulators/wells/GasLiftStage2.hpp>
+#include <opm/simulators/wells/ParallelWellInfo.hpp>
 #include <opm/simulators/wells/WellInterfaceGeneric.hpp>
 #include <opm/simulators/wells/WellState.hpp>
 
+#if HAVE_MPI
+#include <mpi.h>
+#endif
+
 #include <fmt/format.h>
+
+#include <stdexcept>
+#include <tuple>
+#include <vector>
 
 namespace Opm {
 
@@ -102,6 +113,63 @@ gasLiftOptimizationStage2(const Parallel::Communication& comm,
                          this->glift_debug
     };
     glift.runOptimize();
+}
+
+template<typename Scalar, typename IndexTraits>
+int BlackoilWellModelGasLiftGeneric<Scalar, IndexTraits>::
+stage1Round(const WellInterfaceGeneric<Scalar, IndexTraits>& well,
+            const Parallel::Communication& comm)
+{
+#if HAVE_MPI
+    const auto& well_comm = well.parallelWellInfo().communication();
+    if (well_comm.size() > 1) {
+        // Rank 0 of the well's communicator is its owner. The translation is local.
+        MPI_Group well_group;
+        MPI_Group group;
+        MPI_Comm_group(static_cast<MPI_Comm>(well_comm), &well_group);
+        MPI_Comm_group(static_cast<MPI_Comm>(comm), &group);
+        const int owner_well_rank = 0;
+        int owner_rank = MPI_UNDEFINED;
+        MPI_Group_translate_ranks(well_group, 1, &owner_well_rank, group, &owner_rank);
+        MPI_Group_free(&well_group);
+        MPI_Group_free(&group);
+        if (owner_rank == MPI_UNDEFINED) {
+            OPM_THROW(std::logic_error,
+                      fmt::format("The owner of the distributed well {} is not in "
+                                  "the communicator of the gas lift optimization", well.name()));
+        }
+        return owner_rank;
+    }
+#else
+    static_cast<void>(well);
+#endif
+    return comm.rank();
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelGasLiftGeneric<Scalar, IndexTraits>::
+syncGroupRatesFromWellOwner(const WellInterfaceGeneric<Scalar, IndexTraits>& well,
+                            GasLiftGroupInfo<Scalar, IndexTraits>& group_info)
+{
+    const auto& well_comm = well.parallelWellInfo().communication();
+    if (well_comm.size() == 1) {
+        return;
+    }
+    const int num_groups = group_info.numGroups();
+    std::vector<Scalar> rates(4 * num_groups);
+    if (well_comm.rank() == 0) {
+        for (int idx = 0; idx < num_groups; ++idx) {
+            std::tie(rates[4 * idx], rates[4 * idx + 1], rates[4 * idx + 2], rates[4 * idx + 3])
+                = group_info.getRates(idx);
+        }
+    }
+    well_comm.broadcast(rates.data(), rates.size(), 0);
+    if (well_comm.rank() != 0) {
+        for (int idx = 0; idx < num_groups; ++idx) {
+            group_info.updateRate(idx, rates[4 * idx], rates[4 * idx + 1],
+                                  rates[4 * idx + 2], rates[4 * idx + 3]);
+        }
+    }
 }
 
 template class BlackoilWellModelGasLiftGeneric<double, BlackOilDefaultFluidSystemIndices>;

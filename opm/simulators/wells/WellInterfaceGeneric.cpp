@@ -1140,6 +1140,29 @@ updateGroupTargetFallbackFlag(WellState<Scalar, IndexTraits>& well_state,
     ws.use_group_target_fallback = (cmode_frac < fraction_tolerance);
 }
 
+template<typename Scalar, typename IndexTraits>
+void WellInterfaceGeneric<Scalar, IndexTraits>::
+throwNumericalProblemOnAllRanks(const std::optional<std::string>& failure) const
+{
+    const auto& comm = parallel_well_info_.communication();
+    const bool any = comm.size() > 1 ? comm.max(failure.has_value() ? 1 : 0) > 0 : failure.has_value();
+    if (!any) {
+        return;
+    }
+    const std::string msg = failure.has_value()
+        ? *failure
+        : fmt::format("Well {} failed on another rank sharing it", name());
+    OPM_THROW_NOLOG(NumericalProblem, msg);
+}
+
+template<typename Scalar, typename IndexTraits>
+bool WellInterfaceGeneric<Scalar, IndexTraits>::
+onAnyRank(const bool b) const
+{
+    const auto& comm = parallel_well_info_.communication();
+    return comm.size() > 1 ? comm.max(b ? 1 : 0) == 1 : b;
+}
+
 template class WellInterfaceGeneric<double, BlackOilDefaultFluidSystemIndices>;
 
 #if FLOW_INSTANTIATE_FLOAT

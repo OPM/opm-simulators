@@ -85,6 +85,16 @@ protected:
                                    const int episodeIndex,
                                    DeferredLogger& deferred_logger);
 
+    //! \brief The round of stage 1 in which a well is optimized: the rank in \p comm of
+    //! the owner of the well (its lowest rank), or this rank for a well that is not distributed.
+    static int stage1Round(const WellInterfaceGeneric<Scalar, IndexTraits>& well,
+                           const Parallel::Communication& comm);
+
+    //! \brief Give all processes of a distributed well the group rates of its owner.
+    //! Collective over the processes of the well.
+    static void syncGroupRatesFromWellOwner(const WellInterfaceGeneric<Scalar, IndexTraits>& well,
+                                            GasLiftGroupInfo<Scalar, IndexTraits>& group_info);
+
     bool terminal_output_;
     double last_glift_opt_time_ = -1.0;
 };

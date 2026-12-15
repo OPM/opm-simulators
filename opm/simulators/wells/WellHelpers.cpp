@@ -34,6 +34,10 @@
 
 #include <dune/istl/bvector.hh>
 
+#if HAVE_MPI
+#include <dune/common/parallel/mpitraits.hh>
+#endif
+
 #include <fmt/format.h>
 
 #include <cstddef>
@@ -41,6 +45,32 @@
 
 namespace Opm {
 namespace wellhelpers {
+
+template<typename Scalar>
+void NonBlockingWellSum<Scalar>::
+start([[maybe_unused]] Scalar* data,
+      [[maybe_unused]] std::size_t size,
+      [[maybe_unused]] const Parallel::Communication& comm)
+{
+#if HAVE_MPI
+    wait();
+    if (comm.size() > 1 && size > 0) {
+        MPI_Iallreduce(MPI_IN_PLACE, data, static_cast<int>(size),
+                       Dune::MPITraits<Scalar>::getType(), MPI_SUM,
+                       static_cast<MPI_Comm>(comm), &request_);
+    }
+#endif
+}
+
+template<typename Scalar>
+void NonBlockingWellSum<Scalar>::wait()
+{
+#if HAVE_MPI
+    if (request_ != MPI_REQUEST_NULL) {
+        MPI_Wait(&request_, MPI_STATUS_IGNORE);
+    }
+#endif
+}
 
 template<typename Scalar>
 ParallelStandardWellB<Scalar>::
@@ -218,6 +248,32 @@ bool rateControlWithZeroInjTarget(const WellInjectionControls& controls,
     }
 }
 
+std::vector<LocalWellStatus>
+agreeDistributedWellStatus(const std::vector<std::pair<std::size_t, LocalWellStatus>>& status,
+                           const std::size_t num_wells,
+                           const Parallel::Communication& comm)
+{
+    // By the index of the well in the schedule, one above the most open status
+    // from the processes that do not hold the well as distributed.
+    constexpr int not_here = static_cast<int>(LocalWellStatus::Open) + 1;
+    std::vector<int> agreed(num_wells, not_here);
+    for (const auto& [seq, st] : status) {
+        if (seq < num_wells) {
+            agreed[seq] = static_cast<int>(st);
+        }
+    }
+    if (comm.size() > 1 && num_wells > 0) {
+        comm.min(agreed.data(), static_cast<int>(agreed.size()));
+    }
+
+    std::vector<LocalWellStatus> result;
+    result.reserve(status.size());
+    for (const auto& [seq, st] : status) {
+        result.push_back(seq < num_wells ? static_cast<LocalWellStatus>(agreed[seq]) : st);
+    }
+    return result;
+}
+
 template<class Scalar, int Dim>
 using Vec = Opm::BlockVector<Dune::FieldVector<Scalar,Dim>>;
 template<class Scalar>
@@ -238,6 +294,7 @@ using Comm = Parallel::Communication;
                                             const Comm& comm);
 
 #define INSTANTIATE_TYPE(T)                                                     \
+    template class NonBlockingWellSum<T>;                                       \
     template class ParallelStandardWellB<T>;                                    \
     template void sumDistributedWellEntries(Dune::DynamicMatrix<T>& mat,        \
                                             Dune::DynamicVector<T>& vec,        \
