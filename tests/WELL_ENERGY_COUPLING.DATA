@@ -1,0 +1,113 @@
+-- This deck is used by test_standardwell_energy.cpp.
+-- Water and heat, two columns of two layers. The layers have different
+-- pressures, temperatures and permeabilities, so that a bottom hole pressure
+-- between the two layer pressures gives a producer with one producing and one
+-- injecting connection.
+RUNSPEC
+
+DIMENS
+ 2 1 2 /
+
+WATER
+THERMAL
+METRIC
+
+TABDIMS
+/
+
+WELLDIMS
+ 2 2 1 2 /
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 4*10 /
+DY
+ 4*10 /
+DZ
+ 4*5 /
+TOPS
+ 2*1000 /
+PORO
+ 4*0.3 /
+PERMX
+ 2*1000 2*200 /
+PERMY
+ 2*1000 2*200 /
+PERMZ
+ 4*100 /
+THCROCK
+ 4*250 /
+THCWATER
+ 4*50 /
+
+PROPS
+
+PVTW
+ 100 1.0 4.0E-5 1.0 0.0 /
+
+VISCREF
+ 100 /
+
+WATVISCT
+ 10  1.3
+ 50  0.55
+ 90  0.31 /
+
+WATDENT
+ 293.15 2.5E-4 2.7E-6 /
+
+SPECHEAT
+ 0    2.0 4.18 1.0
+ 100  2.0 4.22 1.0 /
+
+SPECROCK
+ 0    2300
+ 100  2300 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 100 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 2*100 2*120 /
+SWAT
+ 4*1 /
+TEMPI
+ 40 30 20 60 /
+
+SCHEDULE
+
+WELSPECS
+ 'PROD' 'G' 1 1 1* 'WATER' /
+ 'INJ'  'G' 2 1 1* 'WATER' /
+/
+
+COMPDAT
+ 'PROD' 1 1 1 2 'OPEN' 1* 1* 0.2 /
+ 'INJ'  2 1 1 2 'OPEN' 1* 1* 0.2 /
+/
+
+WCONPROD
+ 'PROD' 'OPEN' 'BHP' 5* 90 /
+/
+
+WCONINJE
+ 'INJ' 'WATER' 'OPEN' 'BHP' 2* 130 /
+/
+
+WTEMP
+ 'INJ' 15 /
+/
+
+TSTEP
+ 1 /
+
+END
