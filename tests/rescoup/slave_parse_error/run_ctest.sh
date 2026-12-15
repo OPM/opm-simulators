@@ -67,7 +67,9 @@ echo "Working dir:  $(pwd)"
 echo ""
 
 # Run with a timeout as a safety net in case of regression (master hanging).
-timeout 10 \
+# A passing run takes a few seconds; the margin is for loaded CI hosts.
+rm -f RES-1.*.log
+timeout 30 \
     "$MPI_LAUNCHER" -np 1 "$FLOW_BINARY" \
     RC_MASTER.DATA \
     --output-dir=. \
@@ -87,6 +89,11 @@ if [ $EXIT_CODE -eq 1 ]; then
     exit 0
 elif [ $EXIT_CODE -eq 0 ]; then
     echo "FAIL: Master completed successfully — unexpected for slave parse error"
+    exit 1
+elif [ $EXIT_CODE -eq 124 ]; then
+    echo "FAIL: Master did not finish within the time limit"
+    echo "--- Slave log ---"
+    cat RES-1.*.log 2>/dev/null || echo "(no slave log)"
     exit 1
 else
     echo "FAIL: Unexpected exit code $EXIT_CODE (expected 1)"

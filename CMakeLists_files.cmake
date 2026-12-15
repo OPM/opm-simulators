@@ -855,6 +855,9 @@ list (APPEND TEST_DATA_FILES
   tests/rescoup/slave_parse_error/RC_MASTER.DATA
   tests/rescoup/slave_parse_error/run_test.sh
   tests/rescoup/slave_parse_error/slave/RC_SLAVE.DATA
+  tests/rescoup/slave_parse_error_2slaves/RC_MASTER.DATA
+  tests/rescoup/slave_parse_error_2slaves/slave1/RC_SLAVE.DATA
+  tests/rescoup/slave_parse_error_2slaves/slave2/RC_SLAVE.DATA
   tests/test10.partition
   tests/parametersystem.ini
   tests/data/co2injection.dgf
