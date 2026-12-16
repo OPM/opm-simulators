@@ -623,6 +623,66 @@ extern const double reference[];
 
 
 /**
+ * The table starts at 200 m3/day of liquid, and its bhp depends on the water cut.
+ * The explicit water cut (0.8) differs from the one of the rates (0.5), as it does
+ * when the water cut of a well has changed since the last time step.
+ */
+BOOST_AUTO_TEST_CASE(LowRatesUsePresentFractions)
+{
+    const std::string table_str = R"(
+VFPPROD
+ 1 2000 LIQ WCT GOR THP ' ' METRIC BHP /
+ 200 1000 /
+ 10 100 /
+ 0 1 /
+ 100 /
+ 0 /
+ 1 1 1 1 50 60 /
+ 2 1 1 1 140 150 /
+ 1 2 1 1 150 160 /
+ 2 2 1 1 240 250 /
+)";
+    const auto deck = Opm::Parser{}.parseString(table_str);
+    const auto units = Opm::UnitSystem::newMETRIC();
+    const Opm::VFPProdTable table(deck["VFPPROD"].front(), /*gaslift_active=*/ false, units);
+    Opm::VFPProdProperties<double> properties;
+    properties.addTable(table);
+
+    const double thp = units.to_si(Opm::UnitSystem::measure::pressure, 50.0);
+    const double explicit_wct = 0.8;
+    const double gor = 100.0;
+
+    // bhp of a well that produces this liquid rate with a water cut of 0.5
+    auto bhp = [&](const double liquid_rate)
+    {
+        const double half = units.to_si(Opm::UnitSystem::measure::liquid_surface_rate, 0.5 * liquid_rate);
+        return units.from_si(Opm::UnitSystem::measure::pressure,
+                             properties.bhp(1, -half, -half, -gor * half, thp, 0.0,
+                                            explicit_wct, gor, false));
+    };
+    // the thp that belongs to this bhp
+    auto thp_back = [&](const double liquid_rate)
+    {
+        const double half = units.to_si(Opm::UnitSystem::measure::liquid_surface_rate, 0.5 * liquid_rate);
+        const double bhp_si = units.to_si(Opm::UnitSystem::measure::pressure, bhp(liquid_rate));
+        return properties.thp(1, -half, -half, -gor * half, bhp_si, 0.0, explicit_wct, gor, false);
+    };
+
+    // at the first rate: 90 bar without water, 100 bar more for water alone
+    BOOST_CHECK_CLOSE(bhp(200.0), 140.0, 1e-8);
+
+    // no jump at the first rate, and the present fractions also below it
+    BOOST_CHECK_CLOSE(bhp(200.0 * (1.0 - 1e-9)), bhp(200.0), 1e-6);
+    BOOST_CHECK_CLOSE(bhp(100.0), 138.75, 1e-8);
+    BOOST_CHECK_CLOSE(thp_back(100.0), thp, 1e-8);
+
+    // explicit fractions only at zero rate
+    BOOST_CHECK_CLOSE(bhp(10.0), 137.625, 1e-8);
+    BOOST_CHECK_CLOSE(bhp(0.0), 167.5, 1e-8);
+}
+
+
+/**
  * Uses a VFP table that should be linear in THP vs BHP,
  * so that
  *   bhp(aqua, liquid, vapour, thp, alq) == 0.0 for thp == 0.0,
