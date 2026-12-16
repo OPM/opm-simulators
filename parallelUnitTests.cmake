@@ -75,6 +75,118 @@ opm_add_test(test_wellsolverecovery
     2
 )
 
+opm_add_test(test_parallel_exception_sync
+  DEPENDS
+    opmsimulators
+  LIBRARIES
+    opmsimulators
+    Boost::unit_test_framework
+  SOURCES
+    tests/test_parallel_exception_sync.cpp
+  DRIVER_ARGS
+    -n 4
+  PROCESSORS
+    4
+)
+
+# The cases below must abort the run, so each runs alone and passes on its
+# abort message, whatever the exit code. FAIL_REGULAR_EXPRESSION catches a
+# rank that returned from its wait, TIMEOUT a rank that hangs.
+opm_add_test(test_parallel_exception_sync_abort
+  EXE_TARGET
+    test_parallel_exception_sync
+  DRIVER_ARGS
+    -n 4
+  TEST_ARGS
+    --run_test=LoneFailureAborts
+  PROCESSORS
+    4
+)
+set_tests_properties(parallel_exception_sync_abort
+  PROPERTIES
+  TIMEOUT 60
+  PASS_REGULAR_EXPRESSION
+    "had an exception and waited 1 s"
+  FAIL_REGULAR_EXPRESSION
+    "The run should have been aborted"
+)
+
+opm_add_test(test_parallel_exception_sync_barrier_vs_region
+  EXE_TARGET
+    test_parallel_exception_sync
+  DRIVER_ARGS
+    -n 4
+  TEST_ARGS
+    --run_test=BarrierMeetsRegionEnd
+  PROCESSORS
+    4
+)
+set_tests_properties(parallel_exception_sync_barrier_vs_region
+  PROPERTIES
+  TIMEOUT 60
+  PASS_REGULAR_EXPRESSION
+    "waited 1 s .when a time step failed"
+  FAIL_REGULAR_EXPRESSION
+    "The run should have been aborted"
+)
+
+opm_add_test(test_parallel_exception_sync_region_end
+  EXE_TARGET
+    test_parallel_exception_sync
+  DRIVER_ARGS
+    -n 4
+  TEST_ARGS
+    --run_test=RegionEndFailureAborts
+  PROCESSORS
+    4
+)
+set_tests_properties(parallel_exception_sync_region_end
+  PROPERTIES
+  TIMEOUT 60
+  PASS_REGULAR_EXPRESSION
+    "waited 1 s .at the end of a parallel try-catch region[^\n]*\nThe exception on rank 0 was: region: failure on rank 0 only"
+  FAIL_REGULAR_EXPRESSION
+    "The run should have been aborted"
+)
+
+opm_add_test(test_parallel_exception_sync_last_rank
+  EXE_TARGET
+    test_parallel_exception_sync
+  DRIVER_ARGS
+    -n 4
+  TEST_ARGS
+    --run_test=LoneFailureOnLastRankAborts
+  PROCESSORS
+    4
+)
+set_tests_properties(parallel_exception_sync_last_rank
+  PROPERTIES
+  TIMEOUT 60
+  PASS_REGULAR_EXPRESSION
+    "waited 1 s .when the run ended with an exception[^\n]*\nThe exception on rank 3 was: failure on the last rank only"
+  FAIL_REGULAR_EXPRESSION
+    "The run should have been aborted"
+)
+
+opm_add_test(test_parallel_exception_sync_barrier_vs_run_end
+  EXE_TARGET
+    test_parallel_exception_sync
+  DRIVER_ARGS
+    -n 4
+  TEST_ARGS
+    --run_test=BarrierMeetsRunEnd
+  PROCESSORS
+    4
+)
+set_tests_properties(parallel_exception_sync_barrier_vs_run_end
+  PROPERTIES
+  TIMEOUT 60
+  PASS_REGULAR_EXPRESSION
+    "waited 1 s .when (the run ended with an exception|a time step failed)"
+  FAIL_REGULAR_EXPRESSION
+    "The run should have been aborted"
+)
+
 opm_add_test(test_parallelwellinfo_mpi
   EXE_TARGET
     test_parallelwellinfo
