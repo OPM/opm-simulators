@@ -20,6 +20,7 @@
 #include <config.h>
 #include <opm/simulators/wells/GroupStateHelper.hpp>
 #include <opm/simulators/wells/GroupControlRetention.hpp>
+#include <opm/simulators/wells/SlaveInjectionTarget.hpp>
 
 #include <opm/common/TimingMacros.hpp>
 #include <opm/input/eclipse/Schedule/GasLiftOpt.hpp>
@@ -526,27 +527,27 @@ getInjectionGroupTarget(
     {
         auto [master_target, master_cmode] =
             this->reservoirCouplingSlave().masterInjectionTarget(group.name(), injection_phase);
-        auto filter = this->getInjectionFilterFlag_(group.name(), injection_phase);
-        using FilterFlag = ReservoirCoupling::GrupSlav::FilterFlag;
-        if (filter == FilterFlag::MAST) {
+        // Without a control of its own for this phase and control mode, the
+        // slave's GCONINJE must not take part in the minimum under BOTH: its item
+        // is zero when defaulted, and without a GCONINJE record for the phase there
+        // is no target to read at all. SALE of a GCONSALE group is its own mode.
+        const bool is_sale_mode = injection_phase == Phase::GAS
+            && cmode == Group::InjectionCMode::SALE
+            && this->schedule_[this->report_step_].gconsale().has(group.name());
+        using GroupStateHelpers::InjectionTargetSource;
+        switch (GroupStateHelpers::injectionTargetSource(
+                    this->getInjectionFilterFlag_(group.name(), injection_phase),
+                    is_sale_mode || group.has_control(injection_phase, cmode)))
+        {
+        case InjectionTargetSource::Master:
             return master_target;
+        case InjectionTargetSource::MinOfBoth:
+            return std::min(master_target,
+                            this->getInjectionGroupTargetForMode_(
+                                group, injection_phase, resv_coeff, cmode));
+        case InjectionTargetSource::Own:
+            break;
         }
-        if (filter == FilterFlag::BOTH) {
-            // Without a control of its own for this phase and control mode, the
-            // slave's GCONINJE must not take part in the minimum: its item is zero
-            // when defaulted, and without a GCONINJE record for the phase there is
-            // no target to read at all. SALE of a GCONSALE group is its own mode.
-            const bool is_sale_mode = injection_phase == Phase::GAS
-                && cmode == Group::InjectionCMode::SALE
-                && this->schedule_[this->report_step_].gconsale().has(group.name());
-            if (!is_sale_mode && !group.has_control(injection_phase, cmode)) {
-                return master_target;
-            }
-            Scalar slave_target = this->getInjectionGroupTargetForMode_(
-                group, injection_phase, resv_coeff, cmode);
-            return std::min(master_target, slave_target);
-        }
-        // FilterFlag::SLAV: fall through to non-reservoir coupling logic below
     }
 #endif
 
@@ -583,8 +584,9 @@ injectsAtMasterTargetOnly([[maybe_unused]] const Group& group,
 #ifdef RESERVOIR_COUPLING_ENABLED
     return this->isReservoirCouplingSlave()
         && this->reservoirCouplingSlave().hasMasterInjectionTarget(group.name(), injection_phase)
-        && this->getInjectionFilterFlag_(group.name(), injection_phase)
-               == ReservoirCoupling::GrupSlav::FilterFlag::MAST;
+        && GroupStateHelpers::injectionTargetSource(
+               this->getInjectionFilterFlag_(group.name(), injection_phase),
+               /*has_own_control=*/true) == GroupStateHelpers::InjectionTargetSource::Master;
 #else
     return false;
 #endif
