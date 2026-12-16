@@ -1,0 +1,110 @@
+-- This deck is used by test_msw_far_pressure.cpp.
+-- A multisegment water injector that cannot reach its rate: 5000 m3/d would
+-- need about 2500 bar above the pressure of the cell. The well has to inject at
+-- its bottom hole pressure limit, 220 bar above the pressure of the cell.
+RUNSPEC
+
+DIMENS
+ 1 1 1 /
+
+OIL
+GAS
+WATER
+METRIC
+
+TABDIMS
+/
+
+WELLDIMS
+ 1 1 1 1 /
+
+WSEGDIMS
+ 1 4 1 /
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 100 /
+DY
+ 100 /
+DZ
+ 10 /
+TOPS
+ 2000 /
+PORO
+ 0.3 /
+PERMX
+ 1000 /
+PERMY
+ 1000 /
+PERMZ
+ 100 /
+
+PROPS
+
+SWOF
+ 0.2 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+
+SGOF
+ 0.0 0.0 1.0 0.0
+ 0.8 1.0 0.0 0.0 /
+
+PVTW
+ 200 1.0 4.0E-5 0.5 0.0 /
+
+PVDO
+ 100 1.10 1.0
+ 300 1.05 1.1 /
+
+PVDG
+ 100 0.0110 0.015
+ 300 0.0040 0.025 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 200 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 200 /
+SWAT
+ 1.0 /
+SGAS
+ 0.0 /
+
+SCHEDULE
+
+WELSPECS
+ 'INJ' 'G' 1 1 2000 'WATER' /
+/
+
+-- connection factor 1.0 and water viscosity 0.5: 2 m3/d per bar
+COMPDAT
+ 'INJ' 1 1 1 1 'OPEN' 1* 1.0 0.2 /
+/
+
+WELSEGS
+ 'INJ' 1990 1990 1.0E-5 'ABS' 'HF-' 'HO' /
+ 2 4 1 1 2005 2005 0.15 0.0001 /
+/
+
+COMPSEGS
+ 'INJ' /
+ 1 1 1 1 2000 2010 /
+/
+
+WCONINJE
+ 'INJ' 'WATER' 'OPEN' 'RATE' 5000 1* 420 /
+/
+
+TSTEP
+ 1 /
+
+END
