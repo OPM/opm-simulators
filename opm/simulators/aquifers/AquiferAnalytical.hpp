@@ -48,6 +48,7 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Opm
@@ -267,6 +268,18 @@ protected:
     virtual void calculateAquiferCondition() = 0;
     virtual void calculateAquiferConstants() = 0;
     virtual Scalar aquiferDepth() const = 0;
+
+    /// Surface volume rate that addToSource() stored in the last flow Newton
+    /// iteration, positive into the cell, and the temperature of the aquifer if it
+    /// has one.
+    ///
+    /// \param[in] cellIdx Cell.
+    /// \return Rate and temperature.
+    std::pair<Scalar, std::optional<Scalar>>
+    cachedConnectionInflow_(const unsigned cellIdx) const override
+    {
+        return {this->cachedConnectionInfluxRate(cellIdx), this->Ta0_};
+    }
 
     Scalar gravity_() const
     {
