@@ -148,12 +148,14 @@ public:
             fluidState_.setSaturation(phaseIdx, st.saturation(phaseIdx));
             fluidState_.setPressure(phaseIdx, p);
             fluidState_.setTemperature(phaseIdx, st.temperature());
-            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                massFraction_[phaseIdx][compIdx] = st.massFraction(phaseIdx, compIdx);
+            if constexpr (numComponents > 1) {
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    massFraction_[phaseIdx][compIdx] = st.massFraction(phaseIdx, compIdx);
+                }
             }
         }
 
-        // capillary pressure: the primary pressure is the pressure of the reference phase of the flash (oil)
+        // capillary pressure: the primary pressure is the pressure of the reference phase of the flash (oil, or the liquid water)
         const MaterialLawParams& materialParams = problem.materialLawParams(elemCtx, dofIdx, timeIdx);
         // (a system of two phases has no capillary pressure: all phases are at the primary pressure)
         if constexpr (numPhases > 2) {
@@ -210,9 +212,17 @@ public:
 
     const FluidState& fluidState() const { return fluidState_; }
 
-    //! mass fraction of a component in a phase
+    //! mass fraction of a component in a phase (always one for a single component)
     const Evaluation& massFraction(unsigned phaseIdx, unsigned compIdx) const
-    { return massFraction_[phaseIdx][compIdx]; }
+    {
+        if constexpr (numComponents > 1) {
+            return massFraction_[phaseIdx][compIdx];
+        }
+        else {
+            static const Evaluation one(1.0);
+            return one;
+        }
+    }
 
     //! density of a phase in the basis of the component equations (kg/m3, or mol/m3 for a molar flash)
     const Evaluation& basisDensity(unsigned phaseIdx) const
@@ -271,7 +281,7 @@ private:
     Scalar rockFraction_{0};
     std::array<Evaluation, numPhases> relativePermeability_;
     std::array<Evaluation, numPhases> mobility_;
-    std::array<std::array<Evaluation, numComponents>, numPhases> massFraction_;
+    std::array<std::array<Evaluation, (numComponents > 1 ? numComponents : 0)>, numPhases> massFraction_;
     // only for a molar flash
     std::array<Evaluation, Flash::molarBasis ? numPhases : 0> basisDensity_;
     std::array<std::array<Evaluation, Flash::molarBasis ? numComponents : 0>, Flash::molarBasis ? numPhases : 0> basisFraction_;

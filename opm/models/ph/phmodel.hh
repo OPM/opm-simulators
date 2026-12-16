@@ -47,6 +47,7 @@
 #include <opm/models/ph/phnewtonmethod.hh>
 #include <opm/models/ph/phprimaryvariables.hh>
 #include <opm/models/ph/phratevector.hh>
+#include <opm/models/ph/steamflash.hh>
 
 #include <string>
 
@@ -155,7 +156,7 @@ public:
     std::string primaryVarName(unsigned pvIdx) const
     {
         if (pvIdx == static_cast<unsigned>(Indices::pressure0Idx)) {
-            return "pressure";
+            return Flash::numComponents == 1 ? "pressure_liquid" : "pressure";
         }
         if (pvIdx == static_cast<unsigned>(Indices::enthalpy0Idx)) {
             return "enthalpy";
@@ -167,6 +168,9 @@ public:
     {
         if (eqIdx == static_cast<unsigned>(Indices::contiEnergyEqIdx)) {
             return "energy";
+        }
+        if (Flash::numComponents == 1) {
+            return "continuity^H2O";
         }
         return "continuity^" + std::to_string(eqIdx - static_cast<unsigned>(Indices::conti0EqIdx));
     }

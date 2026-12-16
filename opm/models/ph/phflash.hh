@@ -26,9 +26,10 @@
  * the energy. Everything that depends on the fluid is behind the "flash" class selected by the property
  * PhFlashKind:
  *
+ *   PhFlashType::Steam, SteamRaw        pure water (N = 1), IAPWS-IF97 tabulated or raw
  *   PhFlashType::Cubic                  oil and gas of N >= 2 components, a cubic EOS flash (property PhNumComponents)
  *
- * A flash class F provides (see CubicFlash):
+ * A flash class F provides (see CubicFlash and SteamFlash):
  *   F::FluidSystem, F::numComponents, F::numSwitchVariables (= N - 1)
  *   F::minPressure(), maxPressure(), minEnthalpy(p), maxEnthalpy(p), maxEnthalpyStep(p)
  *   F::SwitchVector<T>            std::array<T, numSwitchVariables>: the switched variables s, in the order of the primary variables
@@ -62,12 +63,12 @@
 
 namespace Opm {
 
-enum class PhFlashType { Cubic };
+enum class PhFlashType { Steam, SteamRaw, Cubic };
 
 //! The hint of a flash without one (see F::hasHint)
 struct PhNoHint {};
 
-//! The flash class of a flash type; the specialisation is in cubicflash.hh
+//! The flash class of a flash type; the specialisations are in steamflash.hh and cubicflash.hh
 //! (the number of components is used by the cubic flash only)
 template <PhFlashType kind, class Scalar, int numComponents>
 struct PhFlashSelector;

@@ -519,6 +519,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_dualporosity_keywords.cpp
   tests/test_dualporosity_trans.cpp
   tests/test_numaquifer_equilibration.cpp
+  tests/test_enthalpynewtonlimits.cpp
   tests/test_equil.cpp
   tests/test_explicitinitialsaturations.cpp
   tests/test_extbocontainer.cpp
@@ -572,6 +573,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_NumericalAquiferEquilibrationCheck.cpp
   tests/test_SatfuncConsistencyCheckManager.cpp
   tests/test_standardwell_energy.cpp
+  tests/test_steamflash.cpp
   tests/test_stoppedwells.cpp
   tests/test_tarjan.cpp
   tests/test_ThreePointHorizontalSatfuncConsistencyChecks.cpp
@@ -942,6 +944,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/models/common/directionalmobility.hh
   opm/models/common/energymodule.hh
   opm/models/common/enthalpyenergyterms.hh
+  opm/models/common/enthalpynewtonlimits.hh
   opm/models/common/flux.hh
   opm/models/common/forchheimerfluxmodule.hh
   opm/models/common/multiphasebaseextensivequantities.hh
@@ -1089,6 +1092,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/models/ph/phnewtonmethod.hh
   opm/models/ph/phprimaryvariables.hh
   opm/models/ph/phratevector.hh
+  opm/models/ph/steamflash.hh
   opm/models/ptflash/flashcompositionstep.hh
   opm/models/ptflash/flashindices.hh
   opm/models/ptflash/flashintensivequantities.hh

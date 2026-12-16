@@ -78,6 +78,51 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    ph_steam_depressurisation
+  FILENAME
+    STEAM_DEPRESS1D
+  SIMULATOR
+    flow_ph_steam
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ph-steam
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    ph_steam_hotwater
+  FILENAME
+    STEAM_HOTWATER1D
+  SIMULATOR
+    flow_ph_steam
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ph-steam
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    ph_steam_boiling2d
+  FILENAME
+    STEAM_BOILING2D
+  SIMULATOR
+    flow_ph_steam
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ph-steam
+)
+
+add_test_compareECLFiles(
+  CASENAME
     ph_cubic_injection
   FILENAME
     PH_CUBIC_INJ1D
