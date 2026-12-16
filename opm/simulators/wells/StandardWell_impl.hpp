@@ -397,8 +397,10 @@ namespace Opm
             std::vector<EvalWell> cq_s(this->num_conservation_quantities_, 0.0);
             EvalWell water_flux_s{0.0};
             EvalWell cq_s_zfrac_effective{0.0};
+            EvalWell energy_rate_effective{0.0};
             calculateSinglePerf(simulator, perf, well_state, connectionRates,
-                                cq_s, water_flux_s, cq_s_zfrac_effective, deferred_logger);
+                                cq_s, water_flux_s, cq_s_zfrac_effective,
+                                energy_rate_effective, deferred_logger);
 
             // Equation assembly for this perforation.
             if constexpr (has_polymer && Base::has_polymermw) {
@@ -436,6 +438,16 @@ namespace Opm
                                     perf,
                                     this->primary_variables_.numWellEq(),
                                     this->linSys_);
+            }
+
+            if constexpr (has_energy) {
+                // The same scaling as for the energy source term of the reservoir.
+                constexpr Scalar scaling = getPropValue<TypeTag, Properties::BlackOilEnergyScalingFactor>();
+                StandardWellAssemble<FluidSystem,Indices>(*this).
+                    assembleEnergyEq(scaling * energy_rate_effective,
+                                     perf,
+                                     this->primary_variables_.numWellEq(),
+                                     this->linSys_);
             }
         }
         // Update the connection
@@ -507,6 +519,7 @@ namespace Opm
                         std::vector<EvalWell>& cq_s,
                         EvalWell& water_flux_s,
                         EvalWell& cq_s_zfrac_effective,
+                        EvalWell& energy_rate_effective,
                         DeferredLogger& deferred_logger) const
     {
         const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
@@ -548,9 +561,9 @@ namespace Opm
         }
 
         if constexpr (has_energy) {
-            connectionRates[perf][Indices::contiEnergyEqIdx] =
-                connectionRateEnergy(cq_s, intQuants, deferred_logger);
-            ws.energy_rate += getValue(connectionRates[perf][Indices::contiEnergyEqIdx]);
+            energy_rate_effective = connectionRateEnergy(cq_s, intQuants, deferred_logger);
+            connectionRates[perf][Indices::contiEnergyEqIdx] = Base::restrictEval(energy_rate_effective);
+            ws.energy_rate += getValue(energy_rate_effective);
         }
 
         if constexpr (has_polymer) {
@@ -2666,14 +2679,14 @@ namespace Opm
 
 
     template <typename TypeTag>
-    typename StandardWell<TypeTag>::Eval
+    typename StandardWell<TypeTag>::EvalWell
     StandardWell<TypeTag>::
     connectionRateEnergy(const std::vector<EvalWell>& cq_s,
                          const IntensiveQuantities& intQuants,
                          DeferredLogger& deferred_logger) const
     {
         auto fs = intQuants.fluidState();
-        Eval result = 0;
+        EvalWell result{0.0};
         for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
             if (!FluidSystem::phaseIsActive(phaseIdx)) {
                 continue;
@@ -2731,15 +2744,15 @@ namespace Opm
                 fs.setDensity(phaseIdx, rho);
                 const auto& h = FluidSystem::enthalpy(fs, paramCache, phaseIdx);
                 fs.setEnthalpy(phaseIdx, h);
-                cq_r_thermal *= this->extendEval(fs.enthalpy(phaseIdx)) * this->extendEval(fs.density(phaseIdx));
-                result += getValue(cq_r_thermal);
+                cq_r_thermal *= getValue(fs.enthalpy(phaseIdx)) * getValue(fs.density(phaseIdx));
+                result += cq_r_thermal;
             } else if (cq_r_thermal > 0.0) {
                 cq_r_thermal *= getValue(fs.enthalpy(phaseIdx)) * getValue(fs.density(phaseIdx));
-                result += Base::restrictEval(cq_r_thermal);
+                result += cq_r_thermal;
             } else {
                 // compute the thermal flux
                 cq_r_thermal *= this->extendEval(fs.enthalpy(phaseIdx)) * this->extendEval(fs.density(phaseIdx));
-                result += Base::restrictEval(cq_r_thermal);
+                result += cq_r_thermal;
             }
         }
 
