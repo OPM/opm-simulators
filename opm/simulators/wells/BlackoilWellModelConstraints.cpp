@@ -221,7 +221,11 @@ checkSaleConstraint(const Opm::Group& group,
                     const Opm::Group::InjectionCMode currentControl,
                     const Opm::BlackoilWellModelGeneric<Scalar,IndexTraits>& wellModel)
 {
-    if (currentControl == Opm::Group::InjectionCMode::SALE) {
+    // A slave group under GRUPSLAV MAST injects at the master's target, so its
+    // sales target does not limit it.
+    if (currentControl == Opm::Group::InjectionCMode::SALE ||
+        wellModel.groupStateHelper().injectsAtMasterTargetOnly(group, Opm::Phase::GAS))
+    {
         return std::nullopt;
     }
 

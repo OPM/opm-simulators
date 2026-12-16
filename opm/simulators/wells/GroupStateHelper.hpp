@@ -283,6 +283,14 @@ public:
     ///         when gas is not an active phase.
     Scalar getSalesInjectionTarget(const Group& group) const;
 
+    /// @brief Whether a reservoir coupling slave group injects a phase at the
+    ///        master's target alone (GRUPSLAV filter MAST), ignoring its own limits.
+    /// @param group The group to check.
+    /// @param injection_phase The injected phase.
+    /// @return True if the master's target alone sets the group's injection
+    ///         of the phase; always false without reservoir coupling.
+    bool injectsAtMasterTargetOnly(const Group& group, Phase injection_phase) const;
+
     /// @brief Get the guide rate target mode for an injection phase
     /// @param injection_phase The injection phase (WATER, OIL, or GAS)
     /// @return The corresponding GuideRateModel::Target for the injection phase

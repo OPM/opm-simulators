@@ -575,6 +575,22 @@ getSalesInjectionTarget(const Group& group) const
 }
 
 template <typename Scalar, typename IndexTraits>
+bool
+GroupStateHelper<Scalar, IndexTraits>::
+injectsAtMasterTargetOnly([[maybe_unused]] const Group& group,
+                          [[maybe_unused]] const Phase injection_phase) const
+{
+#ifdef RESERVOIR_COUPLING_ENABLED
+    return this->isReservoirCouplingSlave()
+        && this->reservoirCouplingSlave().hasMasterInjectionTarget(group.name(), injection_phase)
+        && this->getInjectionFilterFlag_(group.name(), injection_phase)
+               == ReservoirCoupling::GrupSlav::FilterFlag::MAST;
+#else
+    return false;
+#endif
+}
+
+template <typename Scalar, typename IndexTraits>
 GuideRate::RateVector
 GroupStateHelper<Scalar, IndexTraits>::getProductionGroupRateVector(const std::string& group_name) const
 {
