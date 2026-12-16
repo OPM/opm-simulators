@@ -646,6 +646,9 @@ public:
                 const Scalar tmpdiffusivity = diffusivity / faceArea;
                 DiffusionModule::addDiffusiveFlux(
                     flux, intQuantsIn, intQuantsEx, tmpdiffusivity, effectiveDiffusionCoefficient);
+                if constexpr (enableSolvent) {
+                    SolventModule::addDiffusiveFlux(flux, intQuantsIn, intQuantsEx, tmpdiffusivity);
+                }
             }
         }
 
