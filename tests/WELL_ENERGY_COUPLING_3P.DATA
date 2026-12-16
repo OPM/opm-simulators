@@ -33,8 +33,11 @@ DY
  4*10 /
 DZ
  4*5 /
+BOX
+ 1 2 1 1 1 1 /
 TOPS
  2*1000 /
+ENDBOX
 PORO
  4*0.3 /
 PERMX
