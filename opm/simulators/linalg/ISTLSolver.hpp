@@ -219,7 +219,9 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
               matrix_(nullptr)
         {
             parameters_.resize(1);
-            parameters_[0].init(simulator_.vanguard().eclState().getSimulationConfig().useCPR());
+            const auto& eclState = simulator_.vanguard().eclState();
+            parameters_[0].init(eclState.getSimulationConfig().useCPR(),
+                                eclState.runspec().cprTrueImpesAnalytic());
             initialize();
         }
 

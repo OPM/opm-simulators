@@ -27,8 +27,13 @@
 #include <opm/input/eclipse/Schedule/Action/State.hpp>
 #include <opm/input/eclipse/Schedule/UDQ/UDQState.hpp>
 
+#include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+
 #include <opm/simulators/flow/Banners.hpp>
+#include <opm/simulators/linalg/FlowLinearSolverParameters.hpp>
 #include <opm/simulators/utils/readDeck.hpp>
+
+#include <fmt/format.h>
 
 #if HAVE_DAMARIS
 #include <Damaris.h>
@@ -371,6 +376,12 @@ void Main::readDeck(const std::string& deckFilename,
                   slaveMode);
 
     verifyValidCellGeometry(FlowGenericVanguard::comm(), *this->eclipseState_);
+
+    if (outputCout_ && this->eclipseState_->runspec().cprTrueImpesAnalytic()) {
+        OpmLog::note(fmt::format("Parameters overridden by deck keywords:\n"
+                                 "LinearSolver=\"cpr_trueimpesanalytic\" # default: \"{}\"\n",
+                                 Parameters::LinearSolver::value));
+    }
 
     outputFiles_ = (omode != FileOutputMode::OUTPUT_NONE);
 }

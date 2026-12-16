@@ -116,7 +116,8 @@ public:
 #else
         m_comm = std::make_shared<CommunicationType>(simulator.gridView().comm());
 #endif
-        m_parameters.init(simulator.vanguard().eclState().getSimulationConfig().useCPR());
+        m_parameters.init(simulator.vanguard().eclState().getSimulationConfig().useCPR(),
+                          simulator.vanguard().eclState().runspec().cprTrueImpesAnalytic());
         m_propertyTree = setupPropertyTree(m_parameters,
                                            Parameters::IsSet<Parameters::LinearSolverMaxIter>(),
                                            Parameters::IsSet<Parameters::LinearSolverReduction>());

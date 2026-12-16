@@ -127,7 +127,11 @@ struct FlowLinearSolverParameters
 
     FlowLinearSolverParameters() { reset(); }
 
-    void init(bool cprRequestedInDataFile);
+    /// \param cprTrueImpesAnalyticInDataFile True if the CPRTIA keyword is
+    ///        present in RUNSPEC. Selects "cpr_trueimpesanalytic" and takes
+    ///        precedence over --linear-solver (not for NLDD local solvers).
+    void init(bool cprRequestedInDataFile,
+              bool cprTrueImpesAnalyticInDataFile = false);
 
     static void registerParameters();
 

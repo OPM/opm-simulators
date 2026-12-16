@@ -28,13 +28,17 @@
 #include <opm/models/utils/parametersystem.hpp>
 
 #include <opm/common/ErrorMacros.hpp>
+#include <opm/common/OpmLog/OpmLog.hpp>
+
+#include <fmt/format.h>
 
 #include <stdexcept>
 #include <string>
 
 namespace Opm {
 
-void FlowLinearSolverParameters::init(bool cprRequestedInDataFile)
+void FlowLinearSolverParameters::init(bool cprRequestedInDataFile,
+                                      bool cprTrueImpesAnalyticInDataFile)
 {
     // TODO: these parameters have undocumented non-trivial dependencies
     relaxed_linear_solver_reduction_ = Parameters::Get<Parameters::RelaxedLinearSolverReduction>();
@@ -100,6 +104,20 @@ void FlowLinearSolverParameters::init(bool cprRequestedInDataFile)
         }
     }
 
+    if (cprTrueImpesAnalyticInDataFile && !is_nldd_local_solver_) {
+        const std::string tia = "cpr_trueimpesanalytic";
+        if (Parameters::IsSet<Parameters::LinearSolver>() &&
+            Parameters::Get<Parameters::LinearSolver>() != tia)
+        {
+            OpmLog::warning(fmt::format("Keyword CPRTIA in RUNSPEC overrides "
+                                        "--linear-solver={}. Using --linear-solver={}.",
+                                        Parameters::Get<Parameters::LinearSolver>(), tia));
+        }
+        else {
+            OpmLog::note(fmt::format("Keyword CPRTIA in RUNSPEC: using --linear-solver={}.", tia));
+        }
+        linsolver_ = tia;
+    }
 }
 
 void FlowLinearSolverParameters::registerParameters()
