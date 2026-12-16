@@ -385,6 +385,8 @@ namespace Opm
                                  std::vector<EvalWell>& cq_s,
                                  EvalWell& water_flux_s,
                                  EvalWell& cq_s_zfrac_effective,
+                                 EvalWell& cq_s_poly_effective,
+                                 EvalWell& cq_s_polymw_effective,
                                  DeferredLogger& deferred_logger) const;
 
         // check whether the well is operable under BHP limit with current reservoir condition
@@ -456,6 +458,7 @@ namespace Opm
                                         const WellStateType& well_state,
                                         const int perf,
                                         std::vector<RateVector>& connectionRates,
+                                        EvalWell& cq_s_polymw_effective,
                                         DeferredLogger& deferred_logger) const;
 
         std::optional<Scalar>
