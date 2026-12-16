@@ -27,10 +27,18 @@
 #include <opm/simulators/utils/MPISerializer.hpp>
 #endif
 
+#include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
+
+#include <opm/io/eclipse/EclIOdata.hpp>
+#include <opm/io/eclipse/ERst.hpp>
 #include <opm/output/eclipse/EclipseIO.hpp>
 #include <opm/input/eclipse/EclipseState/Util/OrderedMap.hpp>
 #include <opm/output/eclipse/RestartValue.hpp>
 #include <opm/input/eclipse/Schedule/SummaryState.hpp>
+
+#include <cassert>
+#include <filesystem>
+#include <string>
 
 namespace Opm {
 
@@ -80,5 +88,65 @@ data::Solution loadParallelRestartSolution(const EclipseIO* eclIO,
 #endif
 }
 
+RestartSaturationPrecision restartSaturationPrecision(const std::string& filename,
+                                                      const int step)
+{
+    // Separate restart files exist only for the report steps written.
+    if (!std::filesystem::exists(filename)) {
+        return RestartSaturationPrecision::Single;
+    }
+
+    EclIO::ERst rstFile(filename);
+    if (!rstFile.hasReportStepNumber(step)) {
+        return RestartSaturationPrecision::Single;
+    }
+
+    // The oil saturation is computed as 1 - SWAT - SGAS - SSOLVENT, so all
+    // of these must be in double precision.  SSOL is an older name of
+    // SSOLVENT.
+    bool anySaturation = false;
+    bool allDouble = true;
+    for (const auto& [name, type, size] : rstFile.listOfRstArrays(step)) {
+        if ((name == "SWAT") || (name == "SGAS")) {
+            anySaturation = true;
+        }
+        if ((name == "SWAT") || (name == "SGAS") || (name == "SSOLVENT") || (name == "SSOL")) {
+            allDouble = allDouble && (type == EclIO::DOUB);
+        }
+    }
+
+    if (!anySaturation || !allDouble) {
+        return RestartSaturationPrecision::Single;
+    }
+
+    // Formatted files write double-precision values with 14 significant
+    // digits, so 1 - SWAT - SGAS has a rounding error of about 1e-14, well
+    // above that of unformatted double-precision values.
+    return rstFile.formattedInput()
+        ? RestartSaturationPrecision::FormattedDouble
+        : RestartSaturationPrecision::Double;
+}
+
+RestartSaturationPrecision restartSaturationPrecision(const bool isIORank,
+                                                      const std::string& filename,
+                                                      Parallel::Communication comm,
+                                                      const int step)
+{
+    assert(isIORank == (comm.rank() == 0));
+
+    auto precision = static_cast<int>(RestartSaturationPrecision::Single);
+
+    OPM_BEGIN_PARALLEL_TRY_CATCH();
+    if (isIORank) {
+        precision = static_cast<int>(restartSaturationPrecision(filename, step));
+    }
+    OPM_END_PARALLEL_TRY_CATCH("Reading the precision of restart file " + filename + ": ", comm);
+
+#if HAVE_MPI
+    comm.broadcast(&precision, 1, 0);
+#endif
+
+    return static_cast<RestartSaturationPrecision>(precision);
+}
 
 } // end namespace Opm
