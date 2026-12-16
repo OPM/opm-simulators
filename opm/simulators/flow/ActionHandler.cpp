@@ -48,6 +48,11 @@
 #include <opm/simulators/utils/ParallelCommunication.hpp>
 #include <opm/simulators/utils/ParallelSerialization.hpp>
 #include <opm/simulators/utils/PrePostTimings.hpp>
+#include <opm/simulators/utils/ScheduleDistributor.hpp>
+
+#if HAVE_MPI
+#include <opm/simulators/utils/MPISerializer.hpp>
+#endif
 
 #include <chrono>
 #include <cstddef>
@@ -204,7 +209,13 @@ applyActions(const int reportStep,
     const auto ts  = formatActionDate(now, reportStep);
 
 
+    // If the schedule is held in full by rank 0 only, rank 0 alone runs the
+    // Python code and changes the schedule, and then sends the result.
+    const bool distributed = ScheduleDistributor::instance().active();
+    const bool applyHere = !distributed || (this->comm_.rank() == 0);
+
     SimulatorUpdate sim_update;
+    bool python_ran = false;
     for (const auto& pyaction : actions.pending_python(actionState_)) {
         // The std::unordered_map<std::string, Scalar> wellpi contains the well production indices from the last
         // timestep. This map is needed for the keyword WELPI. For a PyAction, we do not know which wells are
@@ -213,6 +224,10 @@ applyActions(const int reportStep,
         std::optional<PrePostTimings::Scope> scope;
         scope.emplace(PrePostTimings::ActWellPI);
         const auto wellpi = fetchWellPI<Scalar>(this->wellModel_, wellpi_wells, this->comm_);
+        python_ran = true;
+        if (!applyHere) {
+            continue;
+        }
         scope.emplace(PrePostTimings::ActPython);
         auto sim_update_current = schedule_.runPyAction(reportStep, *pyaction, actionState_,
                                                 ecl_state_, summaryState_, wellpi);
@@ -231,37 +246,68 @@ applyActions(const int reportStep,
         sim_update.append(sim_update_current);
     }
 
+    if (distributed && python_ran) {
+        // The Python code may have changed the summary state, and its
+        // results are in the action state.
+        this->broadcastFromRoot(this->actionState_);
+        this->appendFromRoot(this->summaryState_);
+    }
+
     auto non_triggered = 0;
+    bool triggered = false;
     // Not from 'now': that is rounded down to whole seconds for display,
     // while an action's start time keeps its fraction of a second.
     const auto simTime = TimeService::advance(schedule_.getStartTime(), sim_time);
     for (const auto& action : actions.pending(this->actionState_, simTime)) {
-        const auto actionResult = action->eval(context);
-        if (! actionResult.conditionSatisfied()) {
+        // With the schedule held in full by rank 0 only, rank 0's
+        // evaluation decides for every rank.
+        std::optional<Action::Result> actionResult;
+        int satisfied = 0;
+        // The std::unordered_map<std::string, Scalar> wellpi contains the well production indices from the last
+        // timestep. This map is needed for the keyword WELPI. For an ActionX, we know which wells are affected by
+        // the ActionX, thus fetch the well production indices only for the affected wells.
+        std::vector<std::string> wellpi_wells;
+        if (applyHere) {
+            actionResult.emplace(action->eval(context));
+            satisfied = actionResult->conditionSatisfied() ? 1 : 0;
+            if (satisfied) {
+                wellpi_wells = action->wellpi_wells(schedule_.wellMatcher(reportStep),
+                                                    actionResult->matches());
+            }
+        }
+        if (distributed) {
+            this->broadcastFromRoot(satisfied, wellpi_wells);
+        }
+
+        if (! satisfied) {
             ++non_triggered;
             logInactiveAction(action->name(), ts);
             continue;
         }
 
-        const auto& matches = actionResult.matches();
-
-        logActiveAction(action->name(), matches.wells(), ts);
-
-        // The std::unordered_map<std::string, Scalar> wellpi contains the well production indices from the last
-        // timestep. This map is needed for the keyword WELPI. For an ActionX, we know which wells are affected by
-        // the ActionX, thus fetch the well production indices only for the affected wells.
-        const std::vector<std::string> wellpi_wells = action->wellpi_wells(schedule_.wellMatcher(reportStep), matches);
         const auto wellpi = fetchWellPI<Scalar>(this->wellModel_, wellpi_wells, this->comm_);
 
-        const auto sim_update_current = this->schedule_
-            .applyAction(reportStep, *action, matches, wellpi, true);
+        triggered = true;
+        if (applyHere) {
+            const auto& matches = actionResult->matches();
+            logActiveAction(action->name(), matches.wells(), ts);
 
-        sim_update.append(sim_update_current);
-        this->actionState_.add_run(*action, simTime, actionResult);
+            const auto sim_update_current = this->schedule_
+                .applyAction(reportStep, *action, matches, wellpi, true);
+
+            sim_update.append(sim_update_current);
+            this->actionState_.add_run(*action, simTime, *actionResult);
+        }
     }
 
     if (non_triggered > 0) {
         logInactiveActions(non_triggered, ts);
+    }
+
+    if (distributed && (python_ran || triggered)) {
+        // Actions change the schedule from the current report step on.
+        this->broadcastFromRoot(this->actionState_, sim_update);
+        ScheduleDistributor::instance().sendChangesFrom(this->schedule_, reportStep);
     }
 
     bool commit_wellstate = false;
@@ -301,6 +347,28 @@ applySimulatorUpdate(const int report_step,
         // re-compute transmissibility
         updateTrans(true);
     }
+}
+
+template<typename Scalar, typename IndexTraits>
+template<class... T>
+void ActionHandler<Scalar, IndexTraits>::
+broadcastFromRoot([[maybe_unused]] T&... data) const
+{
+#if HAVE_MPI
+    Parallel::MpiSerializer ser(this->comm_);
+    ser.broadcast(Parallel::RootRank{0}, data...);
+#endif
+}
+
+template<typename Scalar, typename IndexTraits>
+template<class T>
+void ActionHandler<Scalar, IndexTraits>::
+appendFromRoot([[maybe_unused]] T& data) const
+{
+#if HAVE_MPI
+    Parallel::MemBcastSerializer ser(this->comm_);
+    ser.append(data);
+#endif
 }
 
 template<typename Scalar, typename IndexTraits>

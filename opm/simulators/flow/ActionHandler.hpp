@@ -125,6 +125,14 @@ public:
                               bool& commit_wellstate);
 
 private:
+    /// Sends \p data from rank 0 to the other ranks.
+    template<class... T>
+    void broadcastFromRoot(T&... data) const;
+
+    /// Adds \p data of rank 0 to \p data on the other ranks.
+    template<class T>
+    void appendFromRoot(T& data) const;
+
     /// Static properties such as permeability and transmissibility.
     EclipseState& ecl_state_;
 

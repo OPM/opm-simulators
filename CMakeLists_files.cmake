@@ -211,6 +211,7 @@ list (APPEND MAIN_SOURCE_FILES
   opm/simulators/utils/compressPartition.cpp
   opm/simulators/utils/gatherDeferredLogger.cpp
   opm/simulators/utils/readDeck.cpp
+  opm/simulators/utils/ScheduleDistributor.cpp
   opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.cpp
   opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.cpp
   opm/simulators/utils/satfunc/PhaseCheckBase.cpp
@@ -1404,6 +1405,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/utils/ParallelSerialization.hpp
   opm/simulators/utils/PrePostTimings.hpp
   opm/simulators/utils/readDeck.hpp
+  opm/simulators/utils/ScheduleDistributor.hpp
   opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.hpp
   opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.hpp
   opm/simulators/utils/satfunc/PhaseCheckBase.hpp
