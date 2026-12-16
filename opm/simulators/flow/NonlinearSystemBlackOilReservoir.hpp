@@ -306,6 +306,8 @@ protected:
 
     std::unique_ptr<NonlinearSystemNldd<TypeTag>> nlddSolver_; //!< Non-linear DD solver
     BlackoilModelConvergenceMonitor<Scalar> conv_monitor_;
+    //! Wells were shut when the iterations converged, so the next iteration must update the solution.
+    bool wells_shut_at_convergence_ = false;
 
 private:
     Scalar dpMaxRel() const { return this->param_.dp_max_rel_; }

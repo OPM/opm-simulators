@@ -284,13 +284,17 @@ private:
         // Which wells are on pressure control.  Asking this is the outer
         // layer's job; below here it is just a flag per well.  The
         // pressureControlled array is in the same order as the locally present
-        // wells in the BlackoilWellModel, which addBCDMatrix also follows.
+        // wells in the BlackoilWellModel, which addBCDMatrix also follows,
+        // leaving out the shut wells as it does.
         wellLayout_.pressureControlled.clear();
         if (wellLayout_.identityOnPressureControl) {
             const auto& wellModel = this->simulator_.problem().wellModel();
             const auto& wellState = wellModel.wellState();
             wellLayout_.pressureControlled.reserve(wellDMatrices_.size());
             for (const auto& well : wellModel) {
+                if (well->wellIsShut()) {
+                    continue;
+                }
                 wellLayout_.pressureControlled.push_back(
                     well->isPressureControlled(wellState) ? 1 : 0);
             }

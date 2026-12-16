@@ -958,8 +958,8 @@ computeWellPotentials(std::vector<Scalar>& well_potentials,
     const int np = this->number_of_phases_;
     well_potentials.resize(np, 0.0);
 
-    // Stopped wells have zero potential.
-    if (this->wellIsStopped()) {
+    // Stopped and shut wells have zero potential.
+    if (this->wellIsStopped() || this->wellIsShut()) {
         return {false, false};
     }
     this->operability_status_.has_negative_potentials = false;

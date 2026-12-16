@@ -402,6 +402,22 @@ public:
                                       const GroupStateHelperType& groupStateHelper,
                                       WellStateType& well_state);
 
+    //! \brief Whether an open well that can not operate is to be shut, rather than stopped.
+    //!
+    //! As when the well is closed at the end of the time step: shut if it is to be shut
+    //! automatically (WELSPECS item 9) or crossflow is not allowed (WELSPECS item 10).
+    bool shutInsteadOfStop(const WellStateType& well_state) const;
+
+    //! \brief Shut a stopped well with crossflow if it can not operate and is to be shut.
+    //!
+    //! Used when the nonlinear iterations have converged, with the operability check used at the
+    //! end of the time step. A shut well is isolated from the reservoir for the rest of the time
+    //! step: its rates and connection rates are zero and it is not part of the reservoir or well
+    //! equations. Returns whether the well was shut.
+    bool shutIfStoppedWithCrossflow(const Simulator& simulator,
+                                    const GroupStateHelperType& groupStateHelper,
+                                    WellStateType& well_state);
+
     //! \brief Make a stopped well consistent after the solve with zero rate failed.
     //!
     //! Sets the surface, segment and reservoir rates of the well to zero, updates the primary variables from the well

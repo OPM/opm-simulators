@@ -1295,6 +1295,11 @@ namespace Opm
         auto& deferred_logger = groupStateHelper.deferredLogger();
         const bool old_well_operable = this->operability_status_.isOperableAndSolvable();
 
+        // a well shut at convergence stays shut for the rest of the time step
+        if (this->wellIsShut()) {
+            return;
+        }
+
         if (this->param_.check_well_operability_iter_)
             checkWellOperability(simulator, well_state, groupStateHelper);
 
@@ -1442,6 +1447,68 @@ namespace Opm
     }
 
     template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    shutInsteadOfStop(const WellStateType& well_state) const
+    {
+        return well_state.well(this->indexOfWell()).status == WellStatus::OPEN
+            && (this->well_ecl_.getAutomaticShutIn() || !this->getAllowCrossFlow());
+    }
+
+    template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    shutIfStoppedWithCrossflow(const Simulator& simulator,
+                               const GroupStateHelperType& groupStateHelper,
+                               WellStateType& well_state)
+    {
+        if (!this->wellIsStopped() || !this->shutInsteadOfStop(well_state)) {
+            return false;
+        }
+        auto& ws = well_state.well(this->indexOfWell());
+        // Crossflow is flow both into and out of the well. A net flow through the connections of a
+        // stopped well is only the residual of its zero rate solution.
+        Scalar inflow = 0.0;
+        Scalar outflow = 0.0;
+        for (const auto rate : ws.perf_data.phase_rates) {
+            (rate > 0.0 ? inflow : outflow) += std::abs(rate);
+        }
+        const auto& comm = this->parallelWellInfo().communication();
+        inflow = comm.sum(inflow);
+        outflow = comm.sum(outflow);
+        // in surface volume per second, i.e. about 1e-3 m3/day
+        constexpr Scalar crossflow_tolerance = 1.0e-8;
+        if (std::min(inflow, outflow) <= crossflow_tolerance) {
+            return false;
+        }
+        // the same check that closes the well at the end of the time step
+        this->checkWellOperability(simulator, well_state, groupStateHelper);
+        if (this->isOperableAndSolvable()) {
+            return false;
+        }
+
+        this->shutWell();
+        std::ranges::fill(ws.surface_rates, Scalar{0.0});
+        std::ranges::fill(ws.reservoir_rates, Scalar{0.0});
+        std::ranges::fill(ws.segments.rates, Scalar{0.0});
+        ws.energy_rate = 0.0;
+        auto& perf_data = ws.perf_data;
+        for (auto* rates : {&perf_data.rates, &perf_data.phase_rates, &perf_data.solvent_rates,
+                            &perf_data.polymer_rates, &perf_data.brine_rates, &perf_data.microbial_rates,
+                            &perf_data.oxygen_rates, &perf_data.urea_rates, &perf_data.gas_mass_rates,
+                            &perf_data.wat_mass_rates}) {
+            std::ranges::fill(*rates, Scalar{0.0});
+        }
+        std::ranges::fill(perf_data.phase_mixing_rates, std::array<Scalar, 4>{});
+        for (auto& rates : this->connectionRates_) {
+            rates = 0.0;
+        }
+        groupStateHelper.deferredLogger().debug(fmt::format(" well {} can not operate and is SHUT to remove "
+                                                            "crossflow in its connections", this->name()));
+        return true;
+    }
+
+    template<typename TypeTag>
     void
     WellInterface<TypeTag>::
     resetStoppedWell(const Simulator& simulator,
@@ -1522,7 +1589,7 @@ namespace Opm
             return;
         }
 
-        if (this->wellIsStopped() && !changed_to_stopped_this_step_) {
+        if ((this->wellIsStopped() && !changed_to_stopped_this_step_) || this->wellIsShut()) {
             return;
         }
 
@@ -1688,7 +1755,7 @@ namespace Opm
         // may not be anywhere near the old one.
         ws.primaryvar.resize(0);
 
-        if (this->wellIsStopped()) {
+        if (this->wellIsStopped() || this->wellIsShut()) {
             for (int p = 0; p<np; ++p) {
                 ws.surface_rates[p] = 0;
             }
@@ -2088,7 +2155,7 @@ namespace Opm
     {
         // Check if well is stopped or under zero rate control, either
         // directly or from group.
-        return this->wellIsStopped()
+        return this->wellIsStopped() || this->wellIsShut()
             || this->wellUnderZeroRateTarget(groupStateHelper);
     }
 

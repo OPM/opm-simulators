@@ -197,7 +197,7 @@ getWellConvergence(const Domain& domain,
                     report += well->getWellConvergence(wellModel_.groupStateHelper(),
                                                        B_avg,
                                                        relax_tolerance);
-                } else {
+                } else if (!well->wellIsShut()) {
                     ConvergenceReport xreport;
                     using CR = ConvergenceReport;
                     xreport.setWellFailed({CR::WellFailure::Type::Unsolvable,

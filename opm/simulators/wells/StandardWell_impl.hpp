@@ -1976,6 +1976,10 @@ namespace Opm
     void
     StandardWell<TypeTag>::addWellContributions(SparseMatrixAdapter& jacobian) const
     {
+        // a well shut at convergence is left out of the equations for the rest of the time step
+        if (this->wellIsShut()) {
+            return;
+        }
         this->linSys_.extract(jacobian);
     }
 

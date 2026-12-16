@@ -902,6 +902,10 @@ namespace Opm
     MultisegmentWell<TypeTag>::
     addWellContributions(SparseMatrixAdapter& jacobian) const
     {
+        // a well shut at convergence is left out of the equations for the rest of the time step
+        if (this->wellIsShut()) {
+            return;
+        }
         if (this->number_of_local_perforations_ == 0) {
             // If there are no open perforations on this process, there are no contributions to the jacobian.
             return;

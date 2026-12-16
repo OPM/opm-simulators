@@ -1,0 +1,133 @@
+-- Stopped producers with crossflow: four layers without vertical communication,
+-- alternating between 200 and 250 bar, and producers on a BHP target above the
+-- pressure of all layers, so that they can not produce. Used by test_wellmodel.
+RUNSPEC
+
+DIMENS
+ 5 1 4 /
+
+OIL
+WATER
+GAS
+
+METRIC
+
+START
+ 1 'JAN' 2020 /
+
+WELLDIMS
+ 5 4 1 5 /
+
+WSEGDIMS
+ 1 10 1 /
+
+UNIFOUT
+
+GRID
+
+DX
+ 20*50 /
+DY
+ 20*50 /
+DZ
+ 20*5 /
+
+BOX
+ 1 5 1 1 1 1 /
+TOPS
+ 5*2000 /
+ENDBOX
+
+PORO
+ 20*0.25 /
+PERMX
+ 20*100 /
+PERMY
+ 20*100 /
+PERMZ
+ 20*0 /
+
+PROPS
+
+PVTW
+ 200 1.0 4.0E-5 0.5 0 /
+
+PVDO
+ 100 1.02 1.0
+ 300 1.00 1.0
+ 500 0.98 1.0 /
+
+PVDG
+ 100 0.010 0.02
+ 300 0.004 0.03
+ 500 0.003 0.04 /
+
+SWOF
+ 0.2 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+
+SGOF
+ 0.0 0.0 1.0 0.0
+ 0.7 1.0 0.0 0.0 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 200 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 5*200 5*250 5*200 5*250 /
+
+SWAT
+ 20*0.2 /
+
+SGAS
+ 20*0.0 /
+
+SCHEDULE
+
+-- Item 9: shut or stop a well that can not operate. Item 10: crossflow.
+WELSPECS
+ 'STD'    'G' 1 1 2000 'OIL' 0.0 'STD' 'SHUT' 'YES' /
+ 'MSW'    'G' 2 1 2000 'OIL' 0.0 'STD' 'SHUT' 'YES' /
+ 'STOPXF' 'G' 3 1 2000 'OIL' 0.0 'STD' 'STOP' 'YES' /
+ 'NOXF'   'G' 4 1 2000 'OIL' 0.0 'STD' 'SHUT' 'YES' /
+ 'REV'    'G' 5 1 2000 'OIL' 0.0 'STD' 'SHUT' 'YES' /
+/
+
+COMPDAT
+ 'STD'    1 1 1 4 'OPEN' 2* 0.2 /
+ 'MSW'    2 1 1 4 'OPEN' 2* 0.2 /
+ 'STOPXF' 3 1 1 4 'OPEN' 2* 0.2 /
+ 'NOXF'   4 1 2 2 'OPEN' 2* 0.2 /
+ 'REV'    5 1 1 4 'OPEN' 2* 0.2 /
+/
+
+WELSEGS
+ 'MSW' 2000 0 1* 'INC' 'H--' /
+ 2 5 1 1 5 5 0.1 1.0E-4 /
+/
+
+COMPSEGS
+ 'MSW' /
+ 2 1 1 1  0  5 /
+ 2 1 2 1  5 10 /
+ 2 1 3 1 10 15 /
+ 2 1 4 1 15 20 /
+/
+
+WCONPROD
+ 'STD'    'OPEN' 'BHP' 5* 400 /
+ 'MSW'    'OPEN' 'BHP' 5* 400 /
+ 'STOPXF' 'OPEN' 'BHP' 5* 400 /
+ 'NOXF'   'OPEN' 'BHP' 5* 400 /
+ 'REV'    'OPEN' 'BHP' 5* 400 /
+/
+
+TSTEP
+ 1 /
+
+END

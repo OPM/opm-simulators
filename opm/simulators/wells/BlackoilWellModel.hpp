@@ -263,6 +263,10 @@ template<class Scalar> class WellContributions;
             // Check if well equations is converged.
             ConvergenceReport getWellConvergence(const std::vector<Scalar>& B_avg, const bool checkWellGroupControlsAndNetwork = false) const;
 
+            //! Shut wells that are stopped as they can not operate, are to be shut and have crossflow.
+            //! Returns true on all processes if any well was shut, then the solution must be iterated further.
+            bool shutStoppedWellsWithCrossflow();
+
             const SimulatorReportSingle& lastReport() const;
 
             void addWellContributions(SparseMatrixAdapter& jacobian) const;
