@@ -223,8 +223,11 @@ DY
  54*100 /
 DZ
  54*10 /
+BOX
+ 1 3 1 3 1 1 /
 TOPS
  9*2000 /
+ENDBOX
 PORO
  54*0.25 /
 PERMX
