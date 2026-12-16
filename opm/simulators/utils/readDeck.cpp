@@ -27,6 +27,9 @@
 #endif
 
 #include <opm/simulators/utils/readDeck.hpp>
+#include <opm/simulators/utils/SphystConfig.hpp>
+
+#include <opm/material/fluidmatrixinteractions/EclSphystGlobal.hpp>
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/TimingMacros.hpp>
@@ -381,6 +384,62 @@ namespace {
                                        parser, *parseContext,
                                        treatCriticalAsNonCritical,
                                        errorGuard);
+
+        // -------------------------------------------------------
+        // SPHYST integration: read SPHYST keyword and set globals
+        // -------------------------------------------------------
+        {
+            auto sph = readSphyst(deck);
+
+            // Clamp ranges to the keyword constraints
+            if (sph.present) {
+                if (sph.alphaSP < 0.0) sph.alphaSP = 0.0;
+                if (sph.alphaSP > 1.0) sph.alphaSP = 1.0;
+
+                if (sph.betaSP < 0.0) sph.betaSP = 0.0;
+
+                if (sph.gammaSP < -2.0) sph.gammaSP = -2.0;
+                if (sph.gammaSP >  3.0) sph.gammaSP =  3.0;
+
+                if (sph.shiftSP < 0.0)    sph.shiftSP = 0.0;
+                if (sph.shiftSP > 1000.0) sph.shiftSP = 1000.0;
+
+                // REMOB_FAC must be positive; typical range is 1-2
+                if (sph.remobFac <= 0.0) {
+                    throw std::invalid_argument(
+                        "SPHYST: REMOB_FAC (item 5) must be greater than 0, got "
+                        + std::to_string(sph.remobFac));
+                }
+                if (sph.remobFac < 1.0 || sph.remobFac > 2.0) {
+                    Opm::OpmLog::warning(fmt::format(
+                        "SPHYST: REMOB_FAC = {} is outside the typical range 1-2"
+                        " (values below 1 increase trapping).", sph.remobFac));
+                }
+
+                // AlphaSP = 1 with BetaSP = 0 makes the gamma formula 0/0
+                if (sph.shiftSP == 0.0 && sph.alphaSP >= 1.0 && sph.betaSP <= 0.0) {
+                    throw std::invalid_argument(
+                        "SPHYST: AlphaSP = 1 with BetaSP = 0 is not allowed for the Spiteri model");
+                }
+            }
+
+            // Write to global SPHYST storage
+            Opm::EclSphystGlobal::enabled  = sph.present;
+            Opm::EclSphystGlobal::alphaSP  = sph.alphaSP;
+            Opm::EclSphystGlobal::betaSP   = sph.betaSP;
+            Opm::EclSphystGlobal::gammaSP  = sph.gammaSP;
+            Opm::EclSphystGlobal::shiftSP  = sph.shiftSP;
+            Opm::EclSphystGlobal::remobFac = sph.remobFac;
+
+            if (sph.present) {
+                Opm::OpmLog::info(fmt::format(
+                    "SPHYST: AlphaSP = {}, BetaSP = {}, GammaSP = {}, ShiftSP = {},"
+                    " REMOB_FAC = {} (effective BetaSP = {})",
+                    sph.alphaSP, sph.betaSP, sph.gammaSP, sph.shiftSP,
+                    sph.remobFac, sph.betaSP * sph.remobFac));
+            }
+        }
+        // -------------------------------------------------------
 
         if (eclipseState == nullptr) {
             OPM_TIMEBLOCK(createEclState);
@@ -854,6 +913,41 @@ void Opm::readDeck(Opm::Parallel::Communication    comm,
         defineStateObjectsOnNonIORank(comm, std::move(python), eclipseState,
                                       schedule, udqState, actionState, wtestState,
                                       summaryConfig);
+    }
+
+    // --------------------------------------------------------------
+    // Broadcast SPHYST globals from I/O rank (0) to all other ranks
+    // --------------------------------------------------------------
+    {
+        // Pack the enabled flag and the 5 SPHYST values into one array
+        constexpr int nSphyst = 6;
+        double sphyst_buf[nSphyst];
+
+        if (comm.rank() == 0) {
+            sphyst_buf[0] = Opm::EclSphystGlobal::enabled ? 1.0 : 0.0;
+            sphyst_buf[1] = Opm::EclSphystGlobal::alphaSP;
+            sphyst_buf[2] = Opm::EclSphystGlobal::betaSP;
+            sphyst_buf[3] = Opm::EclSphystGlobal::gammaSP;
+            sphyst_buf[4] = Opm::EclSphystGlobal::shiftSP;
+            sphyst_buf[5] = Opm::EclSphystGlobal::remobFac;
+        }
+
+        const auto status = comm.broadcast(sphyst_buf, nSphyst, 0);
+        if (status != MPI_SUCCESS) {
+            throw std::runtime_error(
+                "Unable to broadcast SPHYST parameters across MPI ranks"
+            );
+        }
+
+        // Unpack on all ranks (including rank 0)
+        const bool enabled = (sphyst_buf[0] != 0.0);
+
+        Opm::EclSphystGlobal::enabled  = enabled;
+        Opm::EclSphystGlobal::alphaSP  = sphyst_buf[1];
+        Opm::EclSphystGlobal::betaSP   = sphyst_buf[2];
+        Opm::EclSphystGlobal::gammaSP  = sphyst_buf[3];
+        Opm::EclSphystGlobal::shiftSP  = sphyst_buf[4];
+        Opm::EclSphystGlobal::remobFac = sphyst_buf[5];
     }
 
     // In case of parse errors eclipseState/schedule might be null and
