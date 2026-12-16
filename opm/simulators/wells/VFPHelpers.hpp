@@ -148,6 +148,17 @@ public:
                                                      const std::vector<double>& values);
 
     /**
+     * Whether the explicit water and gas fractions replace those of the present rates
+     *  @param table Table that is used
+     *  @param flo Rate in the type of the table, negative for producers
+     *  @param use_vfpexplicit Whether explicit fractions are asked for
+     *  @return True if asked for, and at rates so low that the present fractions are inaccurate
+     */
+    static bool useExplicitFractions(const VFPProdTable& table,
+                                     const Scalar flo,
+                                     const bool use_vfpexplicit);
+
+    /**
      * Helper function which interpolates data using the indices etc. given in the inputs.
      */
     static detail::VFPEvaluation<Scalar> interpolate(const VFPProdTable& table,

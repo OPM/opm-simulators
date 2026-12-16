@@ -146,6 +146,18 @@ detail::InterpData<Scalar> VFPHelpers<Scalar>::findInterpData(const Scalar value
 }
 
 template<class Scalar>
+bool VFPHelpers<Scalar>::useExplicitFractions(const VFPProdTable& table,
+                                              const Scalar flo,
+                                              const bool use_vfpexplicit)
+{
+    // Below the first rate of the table the present fractions are still
+    // accurate. With explicit ones the bhp would jump there, and the rate
+    // could oscillate from one time step to the next.
+    constexpr Scalar low_rate_factor = 0.1;
+    return use_vfpexplicit || -flo < low_rate_factor * table.getFloAxis().front();
+}
+
+template<class Scalar>
 detail::VFPEvaluation<Scalar> VFPHelpers<Scalar>::
 interpolate(const VFPProdTable& table,
             const detail::InterpData<Scalar>& flo_i,
@@ -325,7 +337,7 @@ bhp(const VFPProdTable& table,
     Scalar flo = detail::getFlo(table, aqua, liquid, vapour);
     Scalar wfr = detail::getWFR(table, aqua, liquid, vapour);
     Scalar gfr = detail::getGFR(table, aqua, liquid, vapour);
-    if (use_vfpexplicit || -flo < table.getFloAxis().front()) {
+    if (useExplicitFractions(table, flo, use_vfpexplicit)) {
         wfr = explicit_wfr;
         gfr = explicit_gfr;
     }
