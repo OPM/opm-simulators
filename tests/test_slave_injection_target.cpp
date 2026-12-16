@@ -36,7 +36,8 @@ using FilterFlag = Opm::ReservoirCoupling::GrupSlav::FilterFlag;
 // A group without a target from a master uses its own limit.
 BOOST_AUTO_TEST_CASE(no_master_target_uses_own_limit)
 {
-    BOOST_CHECK(injectionTargetSource(std::nullopt, /*has_own_control=*/true)
+    BOOST_CHECK(injectionTargetSource(std::nullopt, /*has_inje_control=*/true,
+                                      /*sale_mode=*/false)
                 == InjectionTargetSource::Own);
 }
 
@@ -44,25 +45,40 @@ BOOST_AUTO_TEST_CASE(no_master_target_uses_own_limit)
 // sales check of a GCONSALE group must not switch it to SALE.
 BOOST_AUTO_TEST_CASE(mast_uses_master_target)
 {
-    for (const bool has_own_control : {false, true}) {
-        BOOST_CHECK(injectionTargetSource(FilterFlag::MAST, has_own_control)
-                    == InjectionTargetSource::Master);
+    for (const bool has_inje_control : {false, true}) {
+        for (const bool sale_mode : {false, true}) {
+            BOOST_CHECK(injectionTargetSource(FilterFlag::MAST, has_inje_control, sale_mode)
+                        == InjectionTargetSource::Master);
+        }
     }
 }
 
-// Under BOTH the smaller target applies when the group has a limit of its own in its
-// mode, such as the sales target in SALE; otherwise the master's.
-BOOST_AUTO_TEST_CASE(both_uses_smaller_target_with_own_control)
+// Under BOTH the smaller target applies when the group has a GCONINJE limit in its
+// mode; otherwise the master's.
+BOOST_AUTO_TEST_CASE(both_uses_smaller_target_with_gconinje_limit)
 {
-    BOOST_CHECK(injectionTargetSource(FilterFlag::BOTH, /*has_own_control=*/true)
+    BOOST_CHECK(injectionTargetSource(FilterFlag::BOTH, /*has_inje_control=*/true,
+                                      /*sale_mode=*/false)
                 == InjectionTargetSource::MinOfBoth);
-    BOOST_CHECK(injectionTargetSource(FilterFlag::BOTH, /*has_own_control=*/false)
+    BOOST_CHECK(injectionTargetSource(FilterFlag::BOTH, /*has_inje_control=*/false,
+                                      /*sale_mode=*/false)
                 == InjectionTargetSource::Master);
+}
+
+// Under BOTH a group in SALE has its sales target as a limit of its own, also
+// without a GCONINJE item for SALE, so the smaller target applies.
+BOOST_AUTO_TEST_CASE(both_uses_smaller_target_in_sale)
+{
+    BOOST_CHECK(injectionTargetSource(FilterFlag::BOTH, /*has_inje_control=*/false,
+                                      /*sale_mode=*/true)
+                == InjectionTargetSource::MinOfBoth);
 }
 
 // Under SLAV the group's own limit applies.
 BOOST_AUTO_TEST_CASE(slav_uses_own_limit)
 {
-    BOOST_CHECK(injectionTargetSource(FilterFlag::SLAV, /*has_own_control=*/true)
-                == InjectionTargetSource::Own);
+    for (const bool sale_mode : {false, true}) {
+        BOOST_CHECK(injectionTargetSource(FilterFlag::SLAV, /*has_inje_control=*/true, sale_mode)
+                    == InjectionTargetSource::Own);
+    }
 }

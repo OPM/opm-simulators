@@ -37,12 +37,15 @@ enum class InjectionTargetSource {
 ///
 /// @param master_target_filter Set when the group is a reservoir coupling slave group with a
 ///   target from the master for the phase: the GRUPSLAV flag for that phase.
-/// @param has_own_control The group has a limit of its own in its control mode: a GCONINJE
-///   item for the mode, or, in SALE, a sales target (GCONSALE). Without one, the master's
-///   target is used also under BOTH.
+/// @param has_inje_control The group has a GCONINJE limit for its control mode.
+/// @param sale_mode The group is in SALE with a sales target (GCONSALE), which is a limit of
+///   its own without a GCONINJE item.
+///
+/// Under BOTH, a group without a limit of its own in its mode uses the master's target.
 inline InjectionTargetSource injectionTargetSource(
     const std::optional<ReservoirCoupling::GrupSlav::FilterFlag> master_target_filter,
-    const bool has_own_control)
+    const bool has_inje_control,
+    const bool sale_mode)
 {
     using FilterFlag = ReservoirCoupling::GrupSlav::FilterFlag;
     if (!master_target_filter.has_value()) {
@@ -52,8 +55,8 @@ inline InjectionTargetSource injectionTargetSource(
     case FilterFlag::MAST:
         return InjectionTargetSource::Master;
     case FilterFlag::BOTH:
-        return has_own_control ? InjectionTargetSource::MinOfBoth
-                               : InjectionTargetSource::Master;
+        return (has_inje_control || sale_mode) ? InjectionTargetSource::MinOfBoth
+                                               : InjectionTargetSource::Master;
     case FilterFlag::SLAV:
         break;
     }
