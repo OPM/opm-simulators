@@ -284,7 +284,6 @@ public:
             DiffusionModule::addDiffusiveFlux(flux, elemCtx, scvfIdx, timeIdx);
             if constexpr (enableSolvent) {
                 if (FluidSystem::enableDiffusion()) {
-                    const auto& extQuants = elemCtx.extensiveQuantities(scvfIdx, timeIdx);
                     SolventModule::addDiffusiveFlux(
                         flux,
                         elemCtx.intensiveQuantities(extQuants.interiorIndex(), timeIdx),
