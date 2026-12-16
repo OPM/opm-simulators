@@ -221,6 +221,28 @@ namespace Opm
         const int nupcol = schedule[episodeIdx].nupcol();
         const bool oscillating =
             std::ranges::count(this->well_control_log_, from) >= this->param_.max_number_of_well_switches_;
+        // When the group target of a producer has been zero, the well has no flow, and its THP is that of
+        // a well without flow. Limits that look broken in this state say nothing about the present
+        // target, so solve the well with the present target before its limits are checked.
+        if (is_grup && iog == IndividualOrGroup::Individual && this->isProducer()
+            && this->param_.local_well_solver_control_switching_ && ws.group_target.has_value()
+            && iterCtx.shouldRunInnerWellIterations(this->param_.max_niter_inner_well_iter_))
+        {
+            constexpr Scalar smallest_rate {1e-12}; // m3/s, sum of the phases, far below any real rate
+            const bool no_flow = -std::accumulate(ws.surface_rates.begin(), ws.surface_rates.end(), Scalar{0}) <= smallest_rate;
+            auto ws_check = ws; // the check changes the control in its argument
+            if (no_flow && this->checkIndividualConstraints(ws_check, summaryState, deferred_logger)) {
+                this->iterateWellEquations(simulator, simulator.timeStepSize(), groupStateHelper, well_state);
+                // The solve can change the control and can stop the well. If it converged, it has
+                // logged a change of control itself.
+                if (ws.production_cmode != Well::ProducerCMode::GRUP) {
+                    return true;
+                }
+                if (stoppedOrZeroRateTarget(groupStateHelper)) {
+                    return false;
+                }
+            }
+        }
         if (oscillating && !is_grup) { // we would like to avoid ending up as GRUP
             // only output first time
             const bool output =
