@@ -1411,7 +1411,7 @@ namespace Opm
                 Scalar trans_mult(0.0);
                 getTransMult(trans_mult, simulator, cell_idx);
                 const auto& wellstate_nupcol = simulator.problem().wellModel().nupcolWellState().well(this->index_of_well_);
-                std::vector<Scalar> tw_perf(this->num_conservation_quantities_, this->well_index_[perf] * trans_mult);
+                std::vector<Scalar> tw_perf(this->num_conservation_quantities_, this->well_index_[local_perf_index] * trans_mult);
                 this->getTw(tw_perf, local_perf_index, int_quantities, trans_mult, wellstate_nupcol);
                 std::vector<Scalar> ipr_a_perf(this->ipr_a_.size());
                 std::vector<Scalar> ipr_b_perf(this->ipr_b_.size());
