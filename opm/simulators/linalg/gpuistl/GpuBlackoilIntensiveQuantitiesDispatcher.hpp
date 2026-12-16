@@ -128,6 +128,14 @@ public:
 
     void advanceTimeLevel();
 
+    void materializeHostIntensiveQuantity(unsigned timeIdx, unsigned globalIdx,
+                                         IntensiveQuantities& destination);
+
+    void materializeHostSourceIntensiveQuantities(unsigned timeIdx,
+                                                  const unsigned* indices,
+                                                  IntensiveQuantities* const* destination,
+                                                  std::size_t count);
+
     bool hasDeviceModelView() const;
     const Bridge& bridge() const;
     Bridge& bridge();

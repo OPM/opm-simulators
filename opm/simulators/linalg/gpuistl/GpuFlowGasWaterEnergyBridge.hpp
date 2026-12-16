@@ -31,7 +31,9 @@
 #include <opm/simulators/linalg/gpuistl/gpu_resources.hpp>
 
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <optional>
 #include <stdexcept>
@@ -39,6 +41,23 @@
 #include <vector>
 
 namespace Opm::gpuistl {
+
+#if OPM_IS_COMPILING_WITH_GPU_COMPILER
+template <class T>
+__global__ void gatherSourceIntensiveQuantitiesKernel(const T* source,
+                                                       const unsigned* indices,
+                                                       T* gathered,
+                                                       std::size_t count)
+{
+    const auto i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        gathered[i] = source[indices[i]];
+    }
+}
+
+#endif
+
+
 
 /*!
  * \brief Owns the persistent, typed device state shared by GPU IQ evaluation
@@ -90,6 +109,19 @@ class GpuFlowGasWaterEnergyBridge
     static_assert(std::is_same_v<DeviceProblem, GpuProblemView>);
 
 public:
+    // Cumulative over the bridge lifetime. Each download counts one transfer
+    // regardless of batch size. Byte counts cover the IQ payload only.
+    // Totals include both bulk and source transfers.
+    struct SourceTransferCounters {
+        std::uint64_t intensiveQuantityDownloads{0}, intensiveQuantityDownloadBytes{0};
+        std::uint64_t sourceIntensiveQuantityDownloads{0}, sourceIntensiveQuantityDownloadBytes{0};
+    };
+    SourceTransferCounters sourceTransferCounters() const
+    {
+        std::lock_guard lock(counterMutex_);
+        return sourceCounters_;
+    }
+
     using DeviceTypeTagPublic = DeviceTypeTag;
     using DeviceIntensiveQuantitiesView = gpuistl::GpuView<DeviceIntensiveQuantities>;
     using DevicePrimaryVariablesView = gpuistl::GpuView<const DevicePrimaryVariables>;
@@ -219,6 +251,66 @@ public:
     /*!
      * \brief Explicit CPU-boundary materialization of one IQ time slot.
      */
+    void materializeHostIntensiveQuantity(unsigned timeIdx, unsigned globalIdx,
+                                         HostIntensiveQuantities& destination)
+    {
+        validateValidSlot_(timeIdx);
+        if (globalIdx >= numDof_) {
+            OPM_THROW(std::out_of_range, "GPU cell index is outside the IQ cache");
+        }
+        DeviceIntensiveQuantities value = *prototype_;
+        // Property writers and this read share stream_. Keep the local staging
+        // object alive until the copy completes, then publish the CPU fields.
+        detail::gpuMemcpyDeviceToHostAsync(&value, intensiveQuantitiesBuffer_[timeIdx]->data() + globalIdx,
+                                           1, stream_.get());
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        recordDownload_(1, Download::Source);
+        destination.overlayBlackOilFieldsFrom(value);
+    }
+
+#if OPM_IS_COMPILING_WITH_GPU_COMPILER
+    void materializeHostSourceIntensiveQuantities(
+        unsigned timeIdx, const unsigned* indices,
+        HostIntensiveQuantities* const* destination, std::size_t count)
+    {
+        validateValidSlot_(timeIdx);
+        if (count == 0) { return; }
+        if (!indices || !destination) {
+            OPM_THROW(std::invalid_argument, "Invalid GPU source IQ gather arguments");
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            if (indices[i] >= numDof_) {
+                OPM_THROW(std::out_of_range, "GPU source cell index is outside the IQ cache");
+            }
+            if (destination[i] == nullptr) {
+                OPM_THROW(std::invalid_argument, "Null destination for GPU source IQ gather");
+            }
+        }
+        if (sourceIqCapacity_ < count) {
+            sourceIqIndices_ = std::make_unique<gpuistl::GpuBuffer<unsigned>>(count);
+            sourceIqGathered_ = std::make_unique<gpuistl::GpuBuffer<DeviceIntensiveQuantities>>(count);
+            sourceIqCapacity_ = count;
+        }
+        hostSourceIntensiveQuantities_.resize(count, *prototype_);
+        sourceIqIndices_->copyFromHostAsync(indices, count, stream_.get());
+        constexpr unsigned blockSize = 128;
+        gatherSourceIntensiveQuantitiesKernel<<<(count + blockSize - 1) / blockSize,
+                                                blockSize, 0, stream_.get()>>>(
+            intensiveQuantitiesBuffer_[timeIdx]->data(), sourceIqIndices_->data(),
+            sourceIqGathered_->data(), count);
+        OPM_GPU_SAFE_CALL(cudaGetLastError());
+        // The allocated gather buffer can be larger than the current batch.
+        detail::gpuMemcpyDeviceToHostAsync(hostSourceIntensiveQuantities_.data(),
+                                           sourceIqGathered_->data(), count, stream_.get());
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        recordDownload_(count, Download::Source);
+        for (std::size_t i = 0; i < count; ++i) {
+            destination[i]->overlayBlackOilFieldsFrom(hostSourceIntensiveQuantities_[i]);
+        }
+    }
+
+#endif
+
     void materializeHostIntensiveQuantities(unsigned timeIdx,
                                             std::span<HostIntensiveQuantities> destination)
     {
@@ -235,6 +327,7 @@ public:
             staging.assign(numDof_, *prototype_);
         }
         intensiveQuantitiesBuffer_[timeIdx]->copyToHost(staging);
+        recordDownload_(numDof_, Download::Bulk);
         for (std::size_t i = 0; i < numDof_; ++i) {
             destination[i].overlayBlackOilFieldsFrom(staging[i]);
         }
@@ -355,6 +448,21 @@ private:
         }
     }
 
+    enum class Download { Source, Bulk };
+
+    void recordDownload_(std::size_t count, Download kind)
+    {
+        // Readers of different time slots can complete concurrently.
+        const auto bytes = static_cast<std::uint64_t>(count) * sizeof(DeviceIntensiveQuantities);
+        std::lock_guard lock(counterMutex_);
+        ++sourceCounters_.intensiveQuantityDownloads;
+        sourceCounters_.intensiveQuantityDownloadBytes += bytes;
+        if (kind == Download::Source) {
+            ++sourceCounters_.sourceIntensiveQuantityDownloads;
+            sourceCounters_.sourceIntensiveQuantityDownloadBytes += bytes;
+        }
+    }
+
     void waitForLastWriter_() const
     {
         synchronizeStreamNoThrow(stream_.get());
@@ -362,6 +470,10 @@ private:
 
     void reset_()
     {
+        sourceIqIndices_.reset();
+        sourceIqGathered_.reset();
+        hostSourceIntensiveQuantities_.clear();
+        sourceIqCapacity_ = 0;
         for (unsigned timeIdx = 0; timeIdx < numTimeSlots; ++timeIdx) {
             primaryVariablesBuffer_[timeIdx].reset();
             intensiveQuantitiesBuffer_[timeIdx].reset();
@@ -381,6 +493,8 @@ private:
     // Construct the stream first so event-construction failure releases it.
     GPUStream stream_;
     GPUEvent propertyReady_;
+    mutable std::mutex counterMutex_;
+    SourceTransferCounters sourceCounters_{};
     std::size_t numDof_{0};
     std::array<std::unique_ptr<gpuistl::GpuBuffer<DevicePrimaryVariables>>, numTimeSlots>
         primaryVariablesBuffer_{};
@@ -388,6 +502,11 @@ private:
         intensiveQuantitiesBuffer_{};
     std::array<std::vector<DevicePrimaryVariables>, numTimeSlots> hostPrimaryVariables_{};
     std::array<std::vector<DeviceIntensiveQuantities>, numTimeSlots> hostIntensiveQuantities_{};
+    std::unique_ptr<gpuistl::GpuBuffer<unsigned>> sourceIqIndices_;
+    std::unique_ptr<gpuistl::GpuBuffer<DeviceIntensiveQuantities>> sourceIqGathered_;
+    std::vector<DeviceIntensiveQuantities> hostSourceIntensiveQuantities_{};
+    std::size_t sourceIqCapacity_{0};
+
     std::optional<DeviceIntensiveQuantities> prototype_;
     std::unique_ptr<gpuistl::GpuBuffer<Scalar>> volumesBuffer_;
     std::unique_ptr<FluidSystemBuffer> fluidSystemBuffer_;

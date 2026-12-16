@@ -110,6 +110,11 @@ RTEMPVD
 0 36.12
 1000 70 /
 SCHEDULE
+SOURCE
+2 1 1 WATER 10 /
+3 1 1 WATER 20 100 /
+3 1 1 GAS 10 50 /
+/
 BCPROP
 1 THERMAL /
 /
@@ -301,7 +306,20 @@ BOOST_FIXTURE_TEST_CASE(ProductionHandoffAcrossTimeLevels, Fixture)
 
     // B/A: nonzero accumulation and flux, with different per-cell states.
     changeCurrentState(*this, 0.01);
+    const auto& model = gpu->model();
+    const auto& bridge = model.gpuPropertyAssemblyBridge();
+    const auto before = bridge.sourceTransferCounters();
     const auto beforeAdvance = checkAssembly(*this);
+
+    // Only the second cell needs IQs. The third supplies HRATE for both phases.
+    const auto& cache = static_cast<const Opm::FvBaseDiscretization<TypeTag>&>(model);
+    BOOST_CHECK(cache.cachedIntensiveQuantities(0, 0) == nullptr);
+    BOOST_CHECK(cache.cachedIntensiveQuantities(1, 0) != nullptr);
+    BOOST_CHECK(cache.cachedIntensiveQuantities(2, 0) == nullptr);
+    const auto after = bridge.sourceTransferCounters();
+    BOOST_CHECK_EQUAL(after.intensiveQuantityDownloads, before.intensiveQuantityDownloads + 1);
+    BOOST_CHECK_EQUAL(after.sourceIntensiveQuantityDownloads, before.sourceIntensiveQuantityDownloads + 1);
+
     BOOST_REQUIRE_GT(beforeAdvance.two_norm(), 1e-6);
 
     // Advance through the model hook (rather than calling the dispatcher directly).

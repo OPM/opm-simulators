@@ -228,6 +228,27 @@ void GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::update(
 }
 
 template <class CpuTypeTag>
+void GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::materializeHostIntensiveQuantity(
+    unsigned timeIdx, unsigned globalIdx, IntensiveQuantities& destination)
+{
+    if (!impl_->bridge) {
+        OPM_THROW(std::logic_error, "GPU intensive-quantities bridge has not been initialized");
+    }
+    impl_->bridge->materializeHostIntensiveQuantity(timeIdx, globalIdx, destination);
+}
+
+template <class CpuTypeTag>
+void GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::materializeHostSourceIntensiveQuantities(
+    unsigned timeIdx, const unsigned* indices, IntensiveQuantities* const* destination,
+    std::size_t count)
+{
+    if (!impl_->bridge) {
+        OPM_THROW(std::logic_error, "GPU intensive-quantities bridge has not been initialized");
+    }
+    impl_->bridge->materializeHostSourceIntensiveQuantities(timeIdx, indices, destination, count);
+}
+
+template <class CpuTypeTag>
 void GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::materializeHostIntensiveQuantities(
     unsigned timeIdx,
     std::span<IntensiveQuantities> destination)
