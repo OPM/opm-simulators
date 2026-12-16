@@ -667,6 +667,29 @@ macro(opm-simulators_tests_hook)
           -f drsdt_initial_rs
           -r ${PROJECT_BINARY_DIR}/tests/results/drsdt_initial_rs
     )
+
+    if(TARGET summary)
+      set(eff_cpu_summary $<TARGET_FILE:summary>)
+    else()
+      find_program(EFF_TCPU_SUMMARY_EXECUTABLE NAMES summary
+        HINTS ${opm-common_DIR}/bin ${opm-common_PREFIX}/bin)
+      set(eff_cpu_summary ${EFF_TCPU_SUMMARY_EXECUTABLE})
+    endif()
+    if(eff_cpu_summary)
+      # Standalone EFF_TCPU must equal TCPU at every reporting point.
+      add_test(
+        NAME
+          eff_cpu_standalone_equals_tcpu
+        COMMAND
+          ${PROJECT_SOURCE_DIR}/tests/run-eff-cpu-test.sh
+            -e $<TARGET_FILE:${drsdt_simulator}>
+            -s ${eff_cpu_summary}
+            -i ${PROJECT_SOURCE_DIR}/tests
+            -f drsdt_initial_rs
+            -r ${PROJECT_BINARY_DIR}/tests/results/eff_cpu_standalone
+      )
+      set_tests_properties(eff_cpu_standalone_equals_tcpu PROPERTIES PROCESSORS 2)
+    endif()
   endif()
 
   if("3" IN_LIST OPM_COMPILE_COMPONENTS)

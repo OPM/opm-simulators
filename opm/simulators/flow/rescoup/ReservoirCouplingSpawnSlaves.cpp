@@ -231,6 +231,7 @@ void
 ReservoirCouplingSpawnSlaves<Scalar>::
 receiveActivationDateFromSlaves_()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     // Currently, we only use the activation date to check that no slave process
     // starts before the master process.
     auto num_slaves = this->master_.numSlavesStarted();
@@ -273,6 +274,7 @@ void
 ReservoirCouplingSpawnSlaves<Scalar>::
 receiveSlaveStatus_()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     auto num_slaves = this->master_.numSlavesStarted();
     if (this->comm_.rank() == 0) {
         // Step 1: receive the init status from every slave that finished spawning.
@@ -356,6 +358,7 @@ void
 ReservoirCouplingSpawnSlaves<Scalar>::
 receiveSimulationStartDateFromSlaves_()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     auto num_slaves = this->master_.numSlavesStarted();
     if (this->comm_.rank() == 0) {
         for (unsigned int i = 0; i < num_slaves; i++) {
@@ -392,6 +395,7 @@ void
 ReservoirCouplingSpawnSlaves<Scalar>::
 sendMasterGroupNamesToSlaves_()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     if (this->comm_.rank() == 0) {
         auto num_slaves = this->master_.numSlavesStarted();
         for (unsigned int slave_idx = 0; slave_idx < num_slaves; slave_idx++) {
@@ -433,6 +437,7 @@ void
 ReservoirCouplingSpawnSlaves<Scalar>::
 sendSlaveNamesToSlaves_()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     if (this->comm_.rank() == 0) {
         auto num_slaves = this->master_.numSlavesStarted();
         for (unsigned int i = 0; i < num_slaves; i++) {
@@ -469,6 +474,7 @@ void
 ReservoirCouplingSpawnSlaves<Scalar>::
 spawnSlaveProcesses_()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     char *flow_program_name = this->master_.getArgv(0);
     for (const auto& [slave_name, slave] : this->rescoup_.slaves()) {
         MPI_Comm master_slave_comm = MPI_COMM_NULL;
