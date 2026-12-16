@@ -187,7 +187,8 @@ protected:
                      const InterRegFlowMap&                               interRegFlows,
                      SummaryState&                                        summaryState,
                      UDQState&                                            udqState,
-                     const data::ReservoirCouplingGroupRates*             rcGroupRates = nullptr);
+                     const data::ReservoirCouplingGroupRates*             rcGroupRates = nullptr,
+                     bool                                                 restartOnlyVectors = true);
 
     CollectDataOnIORankType collectOnIORank_;
     const Grid& grid_;
@@ -204,6 +205,8 @@ protected:
     const EquilGrid* equilGrid_;
     SimulatorReportSingle sub_step_report_;
     SimulatorReport simulation_report_;
+    // --lazy-restart-summary-vectors
+    bool lazyRestartSummaryVectors_{false};
 
     // Regular NNCs per grid: internal to a grid.
     // Both cells belong to the same level grid, either the main grid or a level/local grid.
