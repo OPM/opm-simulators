@@ -1,0 +1,101 @@
+-- This deck is used by test_boundary_heat.cpp.
+-- Water and heat, four cells with different pressures and temperatures. Cell 1
+-- gets water at a given temperature, cell 2 gets water without one, cell 3
+-- loses water, and cell 4 has a boundary of type THERMAL.
+RUNSPEC
+
+DIMENS
+ 4 1 1 /
+
+WATER
+THERMAL
+METRIC
+
+TABDIMS
+/
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 4*10 /
+DY
+ 4*10 /
+DZ
+ 4*5 /
+TOPS
+ 4*1000 /
+PORO
+ 4*0.3 /
+PERMX
+ 4*1000 /
+PERMY
+ 4*1000 /
+PERMZ
+ 4*100 /
+THCROCK
+ 4*250 /
+THCWATER
+ 4*50 /
+
+BCCON
+ 1 1 1 1 1 1 1 'X-' /
+ 2 2 2 1 1 1 1 'Y-' /
+ 3 3 3 1 1 1 1 'Y-' /
+ 4 4 4 1 1 1 1 'X' /
+/
+
+PROPS
+
+PVTW
+ 100 1.0 4.0E-5 1.0 0.0 /
+
+VISCREF
+ 100 /
+
+WATVISCT
+ 10  1.3
+ 50  0.55
+ 90  0.31 /
+
+WATDENT
+ 293.15 2.5E-4 2.7E-6 /
+
+SPECHEAT
+ 0    2.0 4.18 1.0
+ 100  2.0 4.22 1.0 /
+
+SPECROCK
+ 0    2300
+ 100  2300 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 100 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 100 110 120 130 /
+SWAT
+ 4*1 /
+TEMPI
+ 60 40 20 50 /
+
+SCHEDULE
+
+BCPROP
+ 1 RATE    WATER -20 1* 80 /
+ 2 RATE    WATER -20 /
+ 3 RATE    WATER  20 1* 80 /
+ 4 THERMAL 1*    1*  1* 80 /
+/
+
+TSTEP
+ 1 /
+
+END
