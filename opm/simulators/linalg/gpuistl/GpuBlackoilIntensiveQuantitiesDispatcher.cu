@@ -168,6 +168,43 @@ dispatcherUpdateAllCellsKernel(GpuProblem problem,
     iq.updateEnergyQuantities_(problem, static_cast<unsigned>(i), 0u);
 }
 
+template <class DeviceTypeTag, class IntensiveQuantitiesT, class Record>
+__global__ void compactFipCellsKernel(
+    Opm::gpuistl::GpuView<IntensiveQuantitiesT> intensiveQuantities,
+    Opm::gpuistl::GpuView<Record> output,
+    std::size_t numCells)
+{
+    using FluidSystem = GetPropType<DeviceTypeTag, Properties::FluidSystem>;
+    using Indices = GetPropType<DeviceTypeTag, Properties::Indices>;
+    static_assert(!Indices::oilEnabled && Indices::waterEnabled && Indices::gasEnabled,
+                  "Compact FIP records require the gas-water GPU bridge");
+    static_assert(FluidSystem::waterPhaseIdx == 0 && FluidSystem::oilPhaseIdx == 1
+                  && FluidSystem::gasPhaseIdx == 2,
+                  "Compact FIP phase slots require canonical black-oil ordering");
+    const std::size_t cell = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (cell >= numCells) return;
+    const auto& iq = intensiveQuantities[cell];
+    const auto& fs = iq.fluidState();
+    Record r{};
+    r.porosityScalar = iq.porosity().value();
+    r.referencePorosityScalar = iq.referencePorosity();
+    r.saltConcentration = fs.saltConcentration().value();
+    r.rsw = fs.Rsw().value();
+    r.rvw = fs.Rvw().value();
+    r.pvtRegionIndex = fs.pvtRegionIndex();
+    const auto& fluidSystem = fs.fluidSystem();
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        const unsigned phase = slot == 0 ? FluidSystem::waterPhaseIdx : FluidSystem::gasPhaseIdx;
+        r.saturation[slot] = fs.saturation(phase).value();
+        r.invB[slot] = fs.invB(phase).value();
+        r.pressure[slot] = fs.pressure(phase).value();
+        r.density[slot] = fs.density(phase).value();
+    }
+    if (fluidSystem.phaseIsActive(FluidSystem::gasPhaseIdx))
+        r.gasRelativePermeability = iq.relativePermeability(FluidSystem::gasPhaseIdx).value();
+    output[cell] = r;
+}
+
 } // namespace
 
 // =============================================================================
@@ -276,6 +313,34 @@ GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::bridge()
         OPM_THROW(std::logic_error, "GPU intensive-quantities bridge has not been initialized");
     }
     return *impl_->bridge;
+}
+
+template <class CpuTypeTag>
+std::vector<typename GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::Bridge::FipCellRecord>
+GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::compactFipCells()
+{
+    using DeviceTypeTag = typename Bridge::DeviceTypeTagPublic;
+    auto& state = bridge();
+    const auto numCells = state.numDof();
+    constexpr unsigned blockSize = 128;
+    compactFipCellsKernel<DeviceTypeTag>
+        <<<(numCells + blockSize - 1) / blockSize, blockSize, 0, state.stream()>>>(
+            state.intensiveQuantitiesView(0), state.compactFipView(), numCells);
+    OPM_GPU_SAFE_CALL(cudaGetLastError());
+    return state.downloadCompactFip();
+}
+
+template <class CpuTypeTag>
+void GpuBlackoilIntensiveQuantitiesDispatcher<CpuTypeTag>::materializeHostBlockState(
+    unsigned timeIdx, const unsigned* indices,
+    PrimaryVariables* const* primaryDestination,
+    IntensiveQuantities* const* intensiveDestination, std::size_t count)
+{
+    if (!impl_->bridge) {
+        OPM_THROW(std::logic_error, "GPU intensive-quantities bridge has not been initialized");
+    }
+    impl_->bridge->materializeHostBlockState(
+        timeIdx, indices, primaryDestination, intensiveDestination, count);
 }
 
 // =============================================================================

@@ -103,6 +103,7 @@
 #include <string_view>
 #include <sstream>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace Opm {
@@ -730,6 +731,46 @@ static void runProductionDispatcherTest(const std::string& deckPath)
     BOOST_CHECK(dispatcher.bridge().hasIntensiveQuantities(/*timeIdx=*/0));
     dispatcher.materializeHostIntensiveQuantities(/*timeIdx=*/0, intensiveQuantities);
 
+    // Compact records must carry the same physical values as a full IQ copy.
+    const auto records = dispatcher.compactFipCells();
+    BOOST_REQUIRE_EQUAL(records.size(), numCells);
+    for (std::size_t i = 0; i < numCells; ++i) {
+        const auto& full = intensiveQuantities[i];
+        const auto compact = records[i].fluidState();
+        BOOST_CHECK_CLOSE(records[i].porosity().value(), asDouble(full.porosity()), 1e-6);
+        BOOST_CHECK_CLOSE(records[i].referencePorosity(), full.referencePorosity(), 1e-6);
+        for (const unsigned phase : activePhases) {
+            BOOST_CHECK_CLOSE(compact.saturation(phase), asDouble(full.fluidState().saturation(phase)), 1e-6);
+            BOOST_CHECK_CLOSE(compact.pressure(phase), asDouble(full.fluidState().pressure(phase)), 1e-6);
+            BOOST_CHECK_CLOSE(compact.density(phase), asDouble(full.fluidState().density(phase)), 1e-6);
+            BOOST_CHECK_CLOSE(compact.invB(phase), asDouble(full.fluidState().invB(phase)), 1e-6);
+        }
+    }
+    BOOST_CHECK_EQUAL(dispatcher.bridge().outputTransferCounters().compactFipDownloads, 1u);
+    BOOST_CHECK_EQUAL(dispatcher.bridge().outputTransferCounters().compactFipDownloadBytes,
+                      numCells * sizeof(records.front()));
+
+    // Request sparse cells in reversed order to check explicit gather indexing.
+    BOOST_REQUIRE_GT(numCells, 2u);
+    const unsigned blockCells[] = {static_cast<unsigned>(numCells - 1), 0u};
+    using PrimaryVariables = Opm::GetPropType<ProductionTypeTag, Opm::Properties::PrimaryVariables>;
+    std::vector<PrimaryVariables> blockPrimary(2);
+    std::vector<IntensiveQuantities> blockIntensive(2, intensiveQuantities[0]);
+    PrimaryVariables* primaryDestinations[] = {&blockPrimary[0], &blockPrimary[1]};
+    IntensiveQuantities* intensiveDestinations[] = {&blockIntensive[0], &blockIntensive[1]};
+    dispatcher.materializeHostBlockState(0, blockCells, primaryDestinations,
+                                         intensiveDestinations, 2);
+    for (unsigned i = 0; i < 2; ++i) {
+        for (unsigned pv = 0; pv < blockPrimary[i].size(); ++pv) {
+            BOOST_CHECK_EQUAL(asDouble(blockPrimary[i][pv]), asDouble(solution[blockCells[i]][pv]));
+        }
+        BOOST_CHECK_CLOSE(asDouble(blockIntensive[i].fluidState().density(FluidSystem::waterPhaseIdx)),
+                          waterDensityBefore[blockCells[i]], 1e-6);
+    }
+    BOOST_CHECK_EQUAL(dispatcher.bridge().outputTransferCounters().blockStateDownloads, 1u);
+    BOOST_CHECK_THROW(dispatcher.materializeHostBlockState(0, nullptr, primaryDestinations,
+                                                           intensiveDestinations, 1), std::invalid_argument);
+
     // Compare two distinct states so slot aliasing or overwriting history fails.
     auto changedSolution = solution;
     using Indices = Opm::GetPropType<ProductionTypeTag, Opm::Properties::Indices>;
@@ -1192,7 +1233,17 @@ BOOST_AUTO_TEST_CASE(TestModelOwnedGpuIntensiveQuantities)
 
     changePressure(model, 1.1);
     BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(0, 0) == nullptr);
-    model.prepareHostIntensiveQuantities(0);
+    bool visited = false;
+    model.withHostStateForOutput(0, [&] {
+        visited = true;
+        BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(0, 0) != nullptr);
+        BOOST_CHECK(&std::as_const(model).solution(0) == &hostCache.solution(0));
+        checkWaterProperties(waterProperties(model.intensiveQuantities(0, 0)), changed);
+    });
+    BOOST_CHECK(visited);
+    BOOST_CHECK_THROW(model.withHostStateForOutput(0, [] {
+        throw std::runtime_error("output interrupted");
+    }), std::runtime_error);
     model.prepareHostIntensiveQuantities(0);
     for (unsigned cell = 0; cell < model.numGridDof(); ++cell) {
         BOOST_REQUIRE(hostCache.cachedIntensiveQuantities(cell, 0) != nullptr);

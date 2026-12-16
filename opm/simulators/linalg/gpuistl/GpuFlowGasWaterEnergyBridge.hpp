@@ -30,6 +30,8 @@
 #include <opm/simulators/linalg/gpuistl/detail/gpu_memcpy.hpp>
 #include <opm/simulators/linalg/gpuistl/gpu_resources.hpp>
 
+#include <opm/simulators/linalg/gpuistl/GpuFipCellRecord.hpp>
+
 #include <array>
 #include <memory>
 #include <span>
@@ -39,6 +41,30 @@
 #include <vector>
 
 namespace Opm::gpuistl {
+
+template <class Primary, class Intensive>
+struct GpuBlockState {
+    Primary primary;
+    Intensive intensive;
+};
+
+#if OPM_IS_COMPILING_WITH_GPU_COMPILER
+template <class Primary, class Intensive, class BlockState>
+__global__ void gatherBlockStateKernel(const Primary* primary,
+                                       const Intensive* intensive,
+                                       const unsigned* indices,
+                                       BlockState* gathered,
+                                       std::size_t count)
+{
+    const auto i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const auto cell = indices[i];
+        gathered[i].primary = primary[cell];
+        gathered[i].intensive = intensive[cell];
+    }
+}
+#endif
+
 
 /*!
  * \brief Owns the persistent, typed device state shared by GPU IQ evaluation
@@ -57,6 +83,7 @@ class GpuFlowGasWaterEnergyBridge
     using Scalar = GetPropType<CpuTypeTag, Properties::Scalar>;
     using Problem = GetPropType<CpuTypeTag, Properties::Problem>;
     using SolutionVector = GetPropType<CpuTypeTag, Properties::SolutionVector>;
+    using HostPrimaryVariables = GetPropType<CpuTypeTag, Properties::PrimaryVariables>;
     using HostIntensiveQuantities = GetPropType<CpuTypeTag, Properties::IntensiveQuantities>;
     using CpuFluidSystem = GetPropType<CpuTypeTag, Properties::FluidSystem>;
 
@@ -65,6 +92,8 @@ class GpuFlowGasWaterEnergyBridge
     using DeviceFluidSystem = GetPropType<DeviceTypeTag, Properties::FluidSystem>;
     using DeviceProblem = GetPropType<DeviceTypeTag, Properties::Problem>;
     using DeviceModelView = SimpleFIBlackOilModel<DeviceTypeTag, gpuistl::GpuView>;
+
+    using BlockState = GpuBlockState<DevicePrimaryVariables, DeviceIntensiveQuantities>;
 
     using DynamicCpuFluidSystem =
         std::remove_reference_t<decltype(CpuFluidSystem::getNonStaticInstance())>;
@@ -90,6 +119,8 @@ class GpuFlowGasWaterEnergyBridge
     static_assert(std::is_same_v<DeviceProblem, GpuProblemView>);
 
 public:
+    using FipCellRecord = GpuFipCellRecord<Scalar>;
+
     using DeviceTypeTagPublic = DeviceTypeTag;
     using DeviceIntensiveQuantitiesView = gpuistl::GpuView<DeviceIntensiveQuantities>;
     using DevicePrimaryVariablesView = gpuistl::GpuView<const DevicePrimaryVariables>;
@@ -105,6 +136,85 @@ public:
         // Also cover a failed update that queued work before recording its event.
         waitForLastWriter_();
     }
+
+    struct OutputTransferCounters {
+        std::uint64_t compactFipDownloads{0}, compactFipDownloadBytes{0};
+        std::uint64_t blockStateDownloads{0}, blockStateDownloadBytes{0};
+    };
+    const OutputTransferCounters& outputTransferCounters() const { return outputCounters_; }
+
+    std::size_t numDof() const { return numDof_; }
+
+    gpuistl::GpuView<FipCellRecord> compactFipView()
+    {
+        validateValidSlot_(0);
+        if (!compactFipBuffer_ || compactFipBuffer_->size() != numDof_) {
+            compactFipBuffer_ = std::make_unique<gpuistl::GpuBuffer<FipCellRecord>>(numDof_);
+        }
+        return {compactFipBuffer_->data(), numDof_};
+    }
+
+    std::vector<FipCellRecord> downloadCompactFip()
+    {
+        std::vector<FipCellRecord> result(numDof_);
+        copyDeviceToHost_(result.data(), compactFipBuffer_->data(),
+                          result.size() * sizeof(FipCellRecord));
+        synchronizeStream_();
+        ++outputCounters_.compactFipDownloads;
+        outputCounters_.compactFipDownloadBytes += result.size() * sizeof(FipCellRecord);
+        return result;
+    }
+
+#if OPM_IS_COMPILING_WITH_GPU_COMPILER
+    void materializeHostBlockState(unsigned timeIdx, const unsigned* indices,
+                                   HostPrimaryVariables* const* primaryDestination,
+                                   HostIntensiveQuantities* const* intensiveDestination,
+                                   std::size_t count)
+    {
+        validateValidSlot_(timeIdx);
+        if (timeIdx != 0) {
+            OPM_THROW(std::invalid_argument, "GPU block output requires the current solution");
+        }
+        if (count == 0) { return; }
+        if (!indices || !primaryDestination || !intensiveDestination) {
+            OPM_THROW(std::invalid_argument, "Invalid GPU block-state gather arguments");
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            if (indices[i] >= numDof_ || primaryDestination[i] == nullptr
+                || intensiveDestination[i] == nullptr) {
+                OPM_THROW(std::out_of_range, "Invalid GPU block-state gather cell");
+            }
+        }
+        if (blockStateCapacity_ < count) {
+            blockStateIndices_ = std::make_unique<gpuistl::GpuBuffer<unsigned>>(count);
+            blockStateGathered_ = std::make_unique<gpuistl::GpuBuffer<BlockState>>(count);
+            blockStateCapacity_ = count;
+        }
+        hostBlockState_.resize(count, BlockState{DevicePrimaryVariables{}, *prototype_});
+        copyHostToDevice_(blockStateIndices_->data(), indices, count * sizeof(unsigned));
+        constexpr unsigned blockSize = 128;
+        gatherBlockStateKernel<<<(count + blockSize - 1) / blockSize,
+                                 blockSize, 0, stream_.get()>>>(
+            primaryVariablesBuffer_[timeIdx]->data(),
+            intensiveQuantitiesBuffer_[timeIdx]->data(),
+            blockStateIndices_->data(), blockStateGathered_->data(), count);
+#if USE_HIP
+        OPM_GPU_SAFE_CALL(hipGetLastError());
+#else
+        OPM_GPU_SAFE_CALL(cudaGetLastError());
+#endif
+        copyDeviceToHost_(hostBlockState_.data(), blockStateGathered_->data(),
+                          count * sizeof(BlockState));
+        synchronizeStream_();
+        ++outputCounters_.blockStateDownloads;
+        outputCounters_.blockStateDownloadBytes += count * sizeof(BlockState);
+        for (std::size_t i = 0; i < count; ++i) {
+            *primaryDestination[i] = HostPrimaryVariables(hostBlockState_[i].primary);
+            intensiveDestination[i]->overlayBlackOilFieldsFrom(hostBlockState_[i].intensive);
+        }
+    }
+
+#endif
 
     void invalidateIntensiveQuantities(unsigned timeIdx)
     {
@@ -258,6 +368,33 @@ public:
 private:
     static constexpr unsigned invalidTimeIdx = numTimeSlots;
 
+    void synchronizeStream_() const
+    {
+#if USE_HIP
+        OPM_GPU_SAFE_CALL(hipStreamSynchronize(stream_.get()));
+#else
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+#endif
+    }
+
+    void copyHostToDevice_(void* destination, const void* source, std::size_t bytes)
+    {
+#if USE_HIP
+        OPM_GPU_SAFE_CALL(hipMemcpyAsync(destination, source, bytes, hipMemcpyHostToDevice, stream_.get()));
+#else
+        OPM_GPU_SAFE_CALL(cudaMemcpyAsync(destination, source, bytes, cudaMemcpyHostToDevice, stream_.get()));
+#endif
+    }
+
+    void copyDeviceToHost_(void* destination, const void* source, std::size_t bytes)
+    {
+#if USE_HIP
+        OPM_GPU_SAFE_CALL(hipMemcpyAsync(destination, source, bytes, hipMemcpyDeviceToHost, stream_.get()));
+#else
+        OPM_GPU_SAFE_CALL(cudaMemcpyAsync(destination, source, bytes, cudaMemcpyDeviceToHost, stream_.get()));
+#endif
+    }
+
     void ensureInitialized_(const Problem& cpuProblem, unsigned currentTimeIdx, std::size_t numDof)
     {
         if (numDof == 0u) {
@@ -369,6 +506,11 @@ private:
             hostIntensiveQuantities_[timeIdx].clear();
             deviceIqValid_[timeIdx] = false;
         }
+        compactFipBuffer_.reset();
+        blockStateIndices_.reset();
+        blockStateGathered_.reset();
+        hostBlockState_.clear();
+        blockStateCapacity_ = 0;
         volumesBuffer_.reset();
         problemBuffer_.reset();
         deviceFluidSystem_.reset();
@@ -381,6 +523,12 @@ private:
     // Construct the stream first so event-construction failure releases it.
     GPUStream stream_;
     GPUEvent propertyReady_;
+    OutputTransferCounters outputCounters_{};
+    std::unique_ptr<gpuistl::GpuBuffer<FipCellRecord>> compactFipBuffer_;
+    std::unique_ptr<gpuistl::GpuBuffer<unsigned>> blockStateIndices_;
+    std::unique_ptr<gpuistl::GpuBuffer<BlockState>> blockStateGathered_;
+    std::vector<BlockState> hostBlockState_{};
+    std::size_t blockStateCapacity_{0};
     std::size_t numDof_{0};
     std::array<std::unique_ptr<gpuistl::GpuBuffer<DevicePrimaryVariables>>, numTimeSlots>
         primaryVariablesBuffer_{};
