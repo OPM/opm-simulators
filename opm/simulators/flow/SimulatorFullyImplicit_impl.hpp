@@ -34,6 +34,7 @@
 
 #include <opm/simulators/linalg/TPSALinearSolverParameters.hpp>
 
+#include <opm/simulators/utils/PrePostTimings.hpp>
 #include <opm/simulators/utils/readDeck.hpp>
 
 #include <fmt/format.h>
@@ -523,7 +524,10 @@ runStep(SimulatorTimer& timer)
         // Pass simulation report to eclwriter for summary output
         simulator_.problem().setSubStepReport(stepReport);
         simulator_.problem().setSimulationReport(report_);
-        simulator_.problem().endTimeStep();
+        {
+            PrePostTimings::Scope end_scope(PrePostTimings::EndTimeStep);
+            simulator_.problem().endTimeStep();
+        }
         if (terminalOutput_) {
             std::ostringstream ss;
             stepReport.reportStep(ss);
