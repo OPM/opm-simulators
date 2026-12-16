@@ -958,7 +958,7 @@ estimateStableBhp(const WellState<Scalar, IndexTraits>& well_state,
     const Scalar vapour = rates[IndexTraits::gasPhaseIdx];
     Scalar flo = detail::getFlo(table, aqua, liquid, vapour);
     Scalar wfr, gfr;
-    if (well_.useVfpExplicit() || -flo < table.getFloAxis().front()) {
+    if (VFPHelpers<Scalar>::useExplicitFractions(table, flo, well_.useVfpExplicit())) {
         wfr =  well_.vfpProperties()->getExplicitWFR(controls.vfp_table_number, well_.indexOfWell());
         gfr = well_.vfpProperties()->getExplicitGFR(controls.vfp_table_number, well_.indexOfWell());
     } else {
