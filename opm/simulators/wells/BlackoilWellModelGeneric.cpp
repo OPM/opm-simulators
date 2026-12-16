@@ -1648,7 +1648,12 @@ updateNupcolWGStateOnGroupRateChange_(const int reportStepIdx, const int nupcol)
                 continue;
             }
             const auto inj_cmode = this->groupState().injection_control(gr_name, phase);
-            if (inj_cmode != Group::InjectionCMode::VREP &&
+            // A sales group needs its current surplus also in other modes, to
+            // switch back to SALE.
+            const bool is_sales_gas = phase == Phase::GAS
+                && schedule()[reportStepIdx].gconsale().has(gr_name);
+            if (!is_sales_gas &&
+                inj_cmode != Group::InjectionCMode::VREP &&
                 inj_cmode != Group::InjectionCMode::REIN &&
                 inj_cmode != Group::InjectionCMode::SALE)
             {
@@ -1673,7 +1678,8 @@ updateNupcolWGStateOnGroupRateChange_(const int reportStepIdx, const int nupcol)
             if ( rel_change > tol_nupcol) {
                 this->updateNupcolWGState();
                 if (comm_.rank() == 0) {
-                    const std::string control_str = Group::InjectionCMode2String(inj_cmode);
+                    const std::string control_str = is_sales_gas
+                        ? std::string{"SALE"} : Group::InjectionCMode2String(inj_cmode);
                     const std::string msg = fmt::format("Group production relative change {} larger than tolerance {} "
                                             "at iteration {}. Update {} for Group {} even if iteration is larger than {} given by NUPCOL." ,
                                             rel_change, tol_nupcol, iter_ctx_.iteration(), control_str, gr_name, nupcol);
