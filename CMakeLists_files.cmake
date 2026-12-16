@@ -858,6 +858,8 @@ list (APPEND TEST_DATA_FILES
   tests/rescoup/slave_parse_error_2slaves/RC_MASTER.DATA
   tests/rescoup/slave_parse_error_2slaves/slave1/RC_SLAVE.DATA
   tests/rescoup/slave_parse_error_2slaves/slave2/RC_SLAVE.DATA
+  tests/rescoup/run_from_other_dir/master/RC_MASTER.DATA
+  tests/rescoup/run_from_other_dir/slave/RC_SLAVE.DATA
   tests/test10.partition
   tests/parametersystem.ini
   tests/data/co2injection.dgf
