@@ -34,6 +34,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include "DisableTestsWithFailingPreconditions.hpp"
+
 #include <opm/simulators/utils/satfunc/SatfuncConsistencyChecks.hpp>
 
 #include <opm/simulators/utils/ParallelCommunication.hpp>
@@ -133,6 +135,7 @@ namespace {
 
     bool init_unit_test_func()
     {
+        Opm::Tests::disableTestsWithFailingPreconditions();
         return true;
     }
 
