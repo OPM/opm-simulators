@@ -250,6 +250,15 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
     auto& well_state = well_model_.wellState();
     auto& group_state = well_model_.groupState();
 
+    // Only inherited RESV targets need group conversion coefficients for
+    // reductions. Select the same PVT region on all ranks, once per balance.
+    std::optional<std::pair<int, int>> group_region;
+    if (std::ranges::any_of(group_state.get_production_controls(), [](const auto& entry) {
+            return entry.second == Group::ProductionCMode::RESV;
+        })) {
+        group_region = well_model_.getGroupFipnumAndPvtreg();
+    }
+
     bool well_group_thp_updated = false;
     bool has_manifold = false;
     for (const std::string& nodeName : network.node_names()) {
@@ -258,12 +267,17 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
             has_manifold = true;
             const Group& group = well_model_.schedule().getGroup(nodeName, reportStepIdx);
 
-            //TODO: Auto choke combined with RESV control is not supported
-            std::vector<Scalar> resv_coeff(Indices::numPhases, 1.0);
+            std::vector<Scalar> resv_coeff(Indices::numPhases);
 
             auto cmode = group_state_helper.getManifoldControlMode(group);
             Scalar target{0.0};
             if (cmode == Group::ProductionCMode::FLD || cmode == Group::ProductionCMode::NONE) {
+                if (group_region) {
+                    const auto [fipnum, pvtreg] = *group_region;
+                    BaseType::well_model_.calcResvCoeff(fipnum, pvtreg,
+                                                       group_state.production_rates(nodeName),
+                                                       resv_coeff);
+                }
                 // Recursion starts at the parent, so include the manifold's
                 // own efficiency when converting the share to a well rate.
                 const Scalar efficiencyFactor = group.getGroupEfficiencyFactor();
@@ -304,7 +318,6 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
             }
 
             using TargetCalculatorType = GroupStateHelpers::TargetCalculator<Scalar, IndexTraits>;
-            const TargetCalculatorType tcalc{group_state_helper, resv_coeff, cmode};
             // A well without a VFP table cannot be put under THP control, so
             // the common THP is not imposed on it.
             const auto takes_common_thp = [&group](const auto& well) {
@@ -312,7 +325,14 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                     && well->wellEcl().vfp_table_number() > 0
                     && well->wellEcl().predictionMode();
             };
-            const auto contribution = [&tcalc](const auto& well, const auto& ws, const auto& rates) {
+            const auto contribution = [&](const auto& well, const auto& ws, const auto& rates) {
+                // The phase mix can change with trial THP. Convert each well at
+                // its own PVT region using the rates at this pressure.
+                if (cmode == Group::ProductionCMode::RESV) {
+                    well->rateConverter().calcCoeff(/*fipreg=*/0, well->pvtRegionIdx(),
+                                                    rates, resv_coeff);
+                }
+                const TargetCalculatorType tcalc{group_state_helper, resv_coeff, cmode};
                 return -well->wellEcl().getEfficiencyFactor() * ws.efficiency_scaling_factor
                     * tcalc.calcModeRateFromRates(rates);
             };

@@ -2674,12 +2674,9 @@ sumProductionRateForControlMode_(const Group& group,
             pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx), /*injector=*/false);
         break;
     case Group::ProductionCMode::RESV:
-        rate = this->sumWellResRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx), /*injector=*/false);
-        rate += this->sumWellResRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx), /*injector=*/false);
-        rate += this->sumWellResRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx), /*injector=*/false);
+        for (int phase = 0; phase < this->numPhases(); ++phase) {
+            rate += this->sumWellResRates(group, phase, /*injector=*/false);
+        }
         break;
     default:
         break;
@@ -3184,11 +3181,6 @@ GroupStateHelper<Scalar, IndexTraits>::isAutoChokeGroupUnderperforming_(const Gr
     // TODO: The issue with missing handling of reductions should be fixed by refactoring the auto choke
     // target calculation below to use the more accurate
     // getAutoChokeGroupProductionTargetRate() function.
-    const auto num_phases = this->numPhases();
-    std::vector<Scalar> resv_coeff(num_phases, 1.0);
-    GroupStateHelpers::TargetCalculator<Scalar, IndexTraits> tcalc{*this,
-                                                                   resv_coeff,
-                                                                   control_group};
     const Scalar control_group_target = this->getProductionGroupTarget(control_group);
 
     // Sum guide rates of the control group's FLD children. The control group's
@@ -3229,13 +3221,8 @@ GroupStateHelper<Scalar, IndexTraits>::isAutoChokeGroupUnderperforming_(const Gr
     const Scalar target_rate = control_group_target * group_guide_rate
                              / control_group_guide_rate / accumulated_efficiency;
 
-    // Calculate current rate for this group
-    std::vector<Scalar> rates(num_phases, 0.0);
-    for (int phase_pos = 0; phase_pos < num_phases; ++phase_pos) {
-        rates[phase_pos] = this->sumWellSurfaceRates(group, phase_pos, /*injector=*/false);
-    }
-    this->comm_.sum(rates.data(), rates.size());
-    const Scalar current_rate = tcalc.calcModeRateFromRates(rates);
+    const auto mode = this->groupState().production_control(control_group_name);
+    const Scalar current_rate = this->sumProductionRateForControlMode_(group, mode);
 
     // If underperforming, wells should be excluded from GCW count
     return current_rate < target_rate;

@@ -1346,3 +1346,26 @@ BOOST_FIXTURE_TEST_CASE(ManifoldFixedProductionExceedsTarget, ManifoldFixture)
     BOOST_CHECK(!controlled.wellIsStopped());
     BOOST_CHECK_CLOSE(oilRate("WELL-A"), 800.0, 1e-4);
 }
+
+BOOST_FIXTURE_TEST_CASE(ManifoldReservoirVolumeTarget, ManifoldFixture)
+{
+    const auto voidage = [this](const std::string& name) {
+        const auto& well = model.getWell(name);
+        const auto& rates = model.wellState().well(name).surface_rates;
+        std::vector<double> reservoir_rates(rates.size());
+        well.rateConverter().calcReservoirVoidageRates(/*fipreg=*/0, well.pvtRegionIdx(),
+                                                        rates, reservoir_rates);
+        return -std::accumulate(reservoir_rates.begin(), reservoir_rates.end(), 0.0)
+            * Opm::unit::day;
+    };
+
+    // Both the fixed and the THP-controlled well contribute reservoir volumes.
+    balance(Mode::RESV);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 200.0, 1e-4);
+    BOOST_CHECK_CLOSE(voidage("WELL-A") + voidage("WELL-A2"), 600.0, 1e-4);
+
+    // The inherited target of 720 includes MANI's efficiency factor of 0.8.
+    model.groupState().production_control("PLAT", Mode::RESV);
+    balance(Mode::FLD);
+    BOOST_CHECK_CLOSE(voidage("WELL-A") + voidage("WELL-A2"), 900.0, 1e-4);
+}
