@@ -162,6 +162,8 @@ public:
             elemCtx.updateIntensiveQuantities(0);
             const auto& iq = elemCtx.intensiveQuantities(0, 0);
             pressure_previous_[idx] = getValue(iq.fluidState().pressure(this->phaseIdx_()));
+            krFull_[idx] = this->fullSaturationRelativePermeability
+                (iq, cellIdx, this->connections_[idx].face_dir);
         }
 
         OPM_END_PARALLEL_TRY_CATCH("AquiferAnalytical::beginTimeStep() failed: ",
@@ -199,8 +201,7 @@ public:
         // For flow into the aquifer the cell is upstream, so its relative
         // permeability limits the rate.
         if (this->Qai_[idx] < 0) {
-            this->Qai_[idx] *= this->relativePermeabilityFraction
-                (intQuants, cellIdx, this->connections_[idx].face_dir);
+            this->Qai_[idx] *= this->relativePermeabilityFraction(intQuants, idx);
         }
 
         // Qai_[idx] is Evaluation: must not pass through getValue() or Newton loses
@@ -277,14 +278,13 @@ protected:
         this->pressure_previous_.resize(this->size(), Scalar{0});
         this->pressure_current_.resize(this->size(), Scalar{0});
         this->Qai_.resize(this->size(), Scalar{0});
+        this->krFull_.resize(this->size(), Scalar{0});
     }
 
-    // Relative permeability of the aquifer's phase in a cell, divided by its
-    // value in a cell full of that phase. The inflow rate is that of a
-    // connection full of the phase, also if the cell's table ends below one.
-    Eval relativePermeabilityFraction(const IntensiveQuantities& intQuants,
-                                      const unsigned cellIdx,
-                                      const FaceDir::DirEnum faceDir) const
+    // Relative permeability of the aquifer's phase in a cell full of that phase.
+    Scalar fullSaturationRelativePermeability(const IntensiveQuantities& intQuants,
+                                              const unsigned cellIdx,
+                                              const FaceDir::DirEnum faceDir) const
     {
         const unsigned aquiferPhase = this->phaseIdx_();
 
@@ -295,17 +295,28 @@ protected:
             }
         }
 
-        std::array<Scalar, FluidSystem::numPhases> krFull{};
+        std::array<Scalar, FluidSystem::numPhases> kr{};
         MaterialLaw::relativePermeabilities
-            (krFull, this->simulator_.problem().materialLawParams(cellIdx, faceDir), fs);
+            (kr, this->simulator_.problem().materialLawParams(cellIdx, faceDir), fs);
 
-        if (krFull[aquiferPhase] <= 0) {
+        return kr[aquiferPhase];
+    }
+
+    // Relative permeability of the aquifer's phase in a connected cell, divided
+    // by its value in a cell full of that phase. The inflow rate is that of a
+    // connection full of the phase, also if the cell's table ends below one.
+    Eval relativePermeabilityFraction(const IntensiveQuantities& intQuants,
+                                      const int idx) const
+    {
+        const unsigned aquiferPhase = this->phaseIdx_();
+
+        if (this->krFull_[idx] <= 0) {
             return 0.0;
         }
 
-        return intQuants.mobility(aquiferPhase, faceDir)
+        return intQuants.mobility(aquiferPhase, this->connections_[idx].face_dir)
             * intQuants.fluidState().viscosity(aquiferPhase)
-            / krFull[aquiferPhase];
+            / this->krFull_[idx];
     }
 
     void updateCellPressure(std::vector<Eval>& pressure_water,
@@ -488,6 +499,11 @@ protected:
     std::vector<Eval> pressure_current_;
     std::vector<Eval> Qai_;
     std::vector<Scalar> alphai_;
+
+    // Relative permeability of the aquifer's phase in each connected cell when
+    // full of that phase. Set at the start of each time step, after the update
+    // of the hysteresis parameters, which then stay fixed during the step.
+    std::vector<Scalar> krFull_;
 
     Scalar Tc_{}; // Time constant
     Scalar pa0_{}; // initial aquifer pressure
