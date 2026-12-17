@@ -1330,3 +1330,19 @@ BOOST_FIXTURE_TEST_CASE(ManifoldInheritsTargetWithEfficiency, ManifoldFixture)
     BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 200.0, 1e-4);
     BOOST_CHECK_CLOSE(oilRate("WELL-A"), 800.0, 1e-4);
 }
+
+BOOST_FIXTURE_TEST_CASE(ManifoldFixedProductionExceedsTarget, ManifoldFixture)
+{
+    // MANI's own target of 100 is already exceeded by the fixed producer.
+    const auto& controlled = model.getWell("WELL-A");
+    balance(Mode::ORAT);
+    BOOST_CHECK(controlled.wellIsStopped());
+    BOOST_CHECK(controlled.isOperableAndSolvable());
+    BOOST_CHECK_SMALL(oilRate("WELL-A"), 1e-8);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 200.0, 1e-4);
+
+    // Returning to the parent target must release the choke.
+    balance(Mode::FLD);
+    BOOST_CHECK(!controlled.wellIsStopped());
+    BOOST_CHECK_CLOSE(oilRate("WELL-A"), 800.0, 1e-4);
+}

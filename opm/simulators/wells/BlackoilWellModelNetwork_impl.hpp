@@ -312,39 +312,53 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                     && well->wellEcl().vfp_table_number() > 0
                     && well->wellEcl().predictionMode();
             };
-            // Wells found unable to flow at the common THP, starting from those
-            // kept stopped for the rest of the time step.
+            const auto contribution = [&tcalc](const auto& well, const auto& ws, const auto& rates) {
+                return -well->wellEcl().getEfficiencyFactor() * ws.efficiency_scaling_factor
+                    * tcalc.calcModeRateFromRates(rates);
+            };
             using KeptStopped = typename WellInterface<TypeTag>::KeptStopped;
             std::set<std::string> stopped;
+            // Count production outside THP control once, on the owning rank.
+            // It consumes part of the target regardless of the choke setting.
+            Scalar fixed_rate{0.0};
             for (const auto& well : well_model_) {
-                if (takes_common_thp(well) && well->keptStopped() == KeptStopped::Finally) {
-                    stopped.insert(well->name());
+                if (!well->isProducer() || !group.hasWell(well->name())) {
+                    continue;
+                }
+                if (takes_common_thp(well)) {
+                    if (well->keptStopped() == KeptStopped::Finally) {
+                        stopped.insert(well->name());
+                    }
+                    continue;
+                }
+                const auto& ws = well_state.well(well->indexOfWell());
+                if (has_target && ws.status == Well::Status::OPEN
+                    && well_state.wellIsOwned(well->indexOfWell(), well->name())) {
+                    fixed_rate += contribution(well, ws, ws.surface_rates);
                 }
             }
-            // Group rate with the producers at a common THP, from their inflow at
-            // the current reservoir state. The well state is left untouched.
+            if (has_target) {
+                fixed_rate = comm.sum(fixed_rate);
+            }
+
+            // Evaluate only the wells whose rates depend on the common THP.
             const auto group_rate = [&](const Scalar thp) {
                 Scalar rate{0.0};
                 for (const auto& well : well_model_) {
-                    if (!well->isProducer() || !group.hasWell(well->name())
-                        || stopped.contains(well->name()))
-                    {
+                    if (!takes_common_thp(well) || stopped.contains(well->name())) {
                         continue;
                     }
                     const auto& ws = well_state.well(well->indexOfWell());
                     if (ws.status != Well::Status::OPEN) {
                         continue;
                     }
-                    const auto rates = takes_common_thp(well)
-                        ? well->computeWellRatesAtThpLimitProd(simulator, group_state_helper,
-                                                               well_state, thp)
-                        : ws.surface_rates;
+                    const auto rates = well->computeWellRatesAtThpLimitProd(simulator, group_state_helper,
+                                                                           well_state, thp);
                     if (rates.has_value() && well_state.wellIsOwned(well->indexOfWell(), well->name())) {
-                        rate -= well->wellEcl().getEfficiencyFactor() * ws.efficiency_scaling_factor
-                            * tcalc.calcModeRateFromRates(*rates);
+                        rate += contribution(well, ws, *rates);
                     }
                 }
-                return comm.sum(rate);
+                return fixed_rate + comm.sum(rate);
             };
 
             // Common THP bringing the group down to its target, if any. The group
@@ -401,11 +415,20 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
             // A target within a drop cannot be met with the well that stops there
             // flowing, so that well is stopped and the THP solved for the others.
             Scalar well_group_thp = nodal_pressure;
-            bool solve = has_target;
+            bool choke_closed = has_target && fixed_rate >= target;
+            if (choke_closed) {
+                local_deferredLogger.debug(fmt::format("Sub-sea manifold {}: fixed production "
+                                                       "meets or exceeds the target, closing the choke",
+                                                       nodeName));
+            }
+            bool solve = has_target && !choke_closed;
             while (solve) {
                 bool target_met = true;
                 const auto manifold_thp = solve_thp(target_met);
                 if (!manifold_thp.has_value()) {
+                    // Even the highest pressure tried gave too much flow.
+                    // Opening the choke would increase the excess further.
+                    choke_closed = true;
                     break;
                 }
                 this->well_group_thp_calc_[nodeName] = *manifold_thp;
@@ -434,7 +457,12 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
             // after the first Newton iteration, may be undone, and only once.
             const bool provisionally = !well_model_.iterationContext().isFirstGlobalIteration();
             for (const auto& well : well_model_) {
-                if (!takes_common_thp(well)) {
+                if (!takes_common_thp(well)
+                    || well_state.well(well->indexOfWell()).status != Well::Status::OPEN) {
+                    continue;
+                }
+                well->setChokeClosed(choke_closed);
+                if (choke_closed) {
                     continue;
                 }
                 const auto kept = well->keptStopped();

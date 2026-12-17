@@ -172,6 +172,23 @@ public:
 
     KeptStopped keptStopped() const { return this->operability_status_.kept_stopped; }
 
+    /// A closed manifold choke stops production without making the well
+    /// inoperable. Release only wells stopped by the choke itself.
+    void setChokeClosed(const bool closed)
+    {
+        auto& status = this->operability_status_;
+        if (closed) {
+            status.stopped_behind_closed_choke = true;
+            this->stopWell();
+        }
+        else if (status.stopped_behind_closed_choke) {
+            status.stopped_behind_closed_choke = false;
+            if (!status.isKeptStopped()) {
+                this->openWell();
+            }
+        }
+    }
+
     int currentStep() const { return this->current_step_; }
 
     int pvtRegionIdx() const { return pvtRegionIdx_; }
@@ -527,6 +544,7 @@ protected:
         bool use_vfpexplicit = false;
         // not cleared by resetOperability()
         KeptStopped kept_stopped = KeptStopped::No;
+        bool stopped_behind_closed_choke = false;
     };
 
     OperabilityStatus operability_status_;

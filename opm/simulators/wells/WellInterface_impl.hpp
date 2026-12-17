@@ -1296,6 +1296,14 @@ namespace Opm
     {
         OPM_TIMEFUNCTION();
         auto& deferred_logger = groupStateHelper.deferredLogger();
+        // No production is available behind a closed choke. This is a group
+        // constraint, so do not record a physical failure of the well.
+        if (this->operability_status_.stopped_behind_closed_choke) {
+            this->changed_to_open_this_step_ = false;
+            changed_to_stopped_this_step_ = false;
+            this->stopWellAndSolveWithZeroRate(simulator, dt, groupStateHelper, well_state);
+            return;
+        }
         const bool old_well_operable = this->operability_status_.isOperableAndSolvable();
 
         if (this->param_.check_well_operability_iter_)
@@ -1528,6 +1536,7 @@ namespace Opm
         }
 
         if (this->operability_status_.isKeptStopped()
+            || this->operability_status_.stopped_behind_closed_choke
             || (this->wellIsStopped() && !changed_to_stopped_this_step_)) {
             return;
         }
