@@ -26,6 +26,7 @@
 #include <boost/test/unit_test.hpp>
 #include <boost/date_time/posix_time/posix_time.hpp>
 
+#include <opm/simulators/timestepping/AdaptiveTimeStepping.hpp>
 #include <opm/simulators/timestepping/SimulatorTimer.hpp>
 
 #include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquifers.hpp>
@@ -179,4 +180,51 @@ BOOST_AUTO_TEST_CASE(EndStepStopsEarly)
     Opm::SimulatorTimer none;
     none.init(schedule, 0, 0);
     BOOST_CHECK_EQUAL( true, none.done() );
+}
+
+BOOST_AUTO_TEST_CASE(TuningMinimumAfterConvergedStep)
+{
+    using Opm::detail::applyTuningMinimum;
+    using Opm::unit::day;
+    const auto start = boost::posix_time::ptime(boost::gregorian::date(2003, 10, 1));
+    Opm::AdaptiveSimulatorTimer timer(start, 13 * day, day, 0.18 * day, 1);
+    ++timer;
+
+    // The controller for EXTNET_AC_MOD_REF suggests 0.06825 days after
+    // successfully advancing from day 1 to 1.18. TSMINZ is 0.1 days.
+    const auto proposed = 0.06825 * day;
+    const auto minimum = 0.1 * day;
+    const auto next = applyTuningMinimum(timer, proposed, minimum);
+    BOOST_CHECK_EQUAL(next, minimum);
+    timer.provideTimeStepEstimate(next);
+    ++timer;
+    BOOST_CHECK_CLOSE(timer.simulationTimeElapsed() / day, 1.28, 1e-10);
+    BOOST_CHECK_EQUAL(applyTuningMinimum(timer, day, minimum), day);
+}
+
+BOOST_AUTO_TEST_CASE(TuningMinimumOnRetry)
+{
+    using Opm::detail::applyTuningMinimum;
+    using Opm::unit::day;
+    const auto start = boost::posix_time::ptime(boost::gregorian::date(2003, 10, 1));
+    Opm::AdaptiveSimulatorTimer timer(start, 13 * day, day, 0.3 * day, 1);
+    // A failed 0.3 day step with TSFCNV = 0.1 must try the deck minimum.
+    const double minimum = 0.1 * day;
+    BOOST_CHECK_EQUAL(applyTuningMinimum(timer, 0.03 * day, minimum), minimum);
+    BOOST_CHECK_EQUAL(applyTuningMinimum(timer, 0.15 * day, minimum), 0.15 * day);
+}
+
+BOOST_AUTO_TEST_CASE(TuningMinimumAtReportBoundary)
+{
+    using Opm::detail::applyTuningMinimum;
+    using Opm::unit::day;
+    const auto start = boost::posix_time::ptime(boost::gregorian::date(2003, 10, 1));
+    Opm::AdaptiveSimulatorTimer timer(start, 0.15 * day, day, 0.1 * day, 1);
+    ++timer;
+    timer.provideTimeStepEstimate(applyTuningMinimum(timer, 0.02 * day, 0.1 * day));
+    BOOST_CHECK_CLOSE(timer.currentStepLength() / day, 0.05, 1e-10);
+    ++timer;
+    BOOST_CHECK(timer.done());
+    BOOST_CHECK_EQUAL(applyTuningMinimum(timer, 0.02 * day, 0.1 * day),
+                      0.02 * day);
 }

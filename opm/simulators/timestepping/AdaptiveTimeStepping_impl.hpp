@@ -343,6 +343,7 @@ updateTUNING(double max_next_tstep, const Tuning& tuning)
     this->growth_factor_ = tuning.TFDIFF;
     this->max_growth_ = tuning.TSFMAX;
     this->max_time_step_ = tuning.TSMAXZ;
+    this->min_time_step_ = tuning.TSMINZ;
     updateNEXTSTEP(max_next_tstep);
     this->timestep_after_event_ = tuning.TMAXWC;
 }
@@ -952,6 +953,7 @@ run()
     auto& simulator = solver_().model().simulator();
     auto& problem = simulator.problem();
     const bool truncateTimeStepToFloat = Parameters::Get<Parameters::TruncateTimeStepToFloat>();
+    const bool tuning = Parameters::Get<Parameters::EnableTuning>();
     // counter for solver restarts
     int restarts = 0;
     SimulatorReport report;
@@ -1024,7 +1026,10 @@ run()
                 report.success.output_write_time += writeOutput_();
             }
 
-            // set new time step length
+            // A converged step can yield a suggestion below TSMINZ.
+            if (tuning) {
+                dt_estimate = detail::applyTuningMinimum(this->substep_timer_, dt_estimate, minTimeStep_());
+            }
             checkTimeStepCanAdvance_(dt_taken, dt_estimate);
             setTimeStep_(dt_estimate);
 
@@ -1045,6 +1050,11 @@ run()
                 if (temp_time_step < dt) { // added in case suggested time step is not a reduction
                     new_time_step = temp_time_step;
                 }
+            }
+            // Try TSMINZ once if the cut would skip over it. Never retry
+            // a failed minimum step at the same size.
+            if (tuning && dt > minTimeStep_()) {
+                new_time_step = detail::applyTuningMinimum(this->substep_timer_, new_time_step, minTimeStep_());
             }
             checkTimeStepMinLimit_(new_time_step);
             bool wells_shut = false;

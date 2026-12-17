@@ -36,6 +36,19 @@ void logTimer(const AdaptiveSimulatorTimer& substepTimer)
     OpmLog::info(ss.str());
 }
 
+double applyTuningMinimum(const AdaptiveSimulatorTimer& timer,
+                          const double estimate, const double minimum)
+{
+    // Preserve the next report's suggestion and recovery from short steps.
+    // A minimum too small to advance the clock must still trip the stall guard.
+    const double elapsed = timer.simulationTimeElapsed();
+    if (timer.done() || estimate >= minimum || estimate >= timer.currentStepLength()
+        || elapsed + minimum <= elapsed) {
+        return estimate;
+    }
+    return minimum;
+}
+
 std::set<std::string>
 consistentlyFailingWells(const std::vector<StepReport>& sr, bool requireRepeatedFailures)
 {

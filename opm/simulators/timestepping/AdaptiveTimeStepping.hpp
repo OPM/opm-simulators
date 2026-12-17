@@ -62,6 +62,11 @@ struct StepReport;
 namespace detail {
     void logTimer(const AdaptiveSimulatorTimer& substep_timer);
 
+    /// Bound a controller estimate or retry by TSMINZ before the timer
+    /// clips it to the remaining report interval.
+    double applyTuningMinimum(const AdaptiveSimulatorTimer& timer,
+                              double estimate, double minimum);
+
     std::set<std::string>
     consistentlyFailingWells(const std::vector<StepReport>& sr,
                              bool requireRepeatedFailures);
