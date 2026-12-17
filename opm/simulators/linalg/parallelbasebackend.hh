@@ -138,7 +138,7 @@ public:
     explicit ParallelBaseBackend(const Simulator& simulator)
         : simulator_(simulator)
         , gridSequenceNumber_( -1 )
-        , lastIterations_( -1 )
+        , lastIterations_( 0 )
     {
         overlappingMatrix_ = nullptr;
         overlappingb_ = nullptr;
