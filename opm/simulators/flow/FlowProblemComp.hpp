@@ -528,6 +528,19 @@ protected:
             }
         }
 
+        // SWATINIT is given on the unrefined input grid, like EQLNUM. The
+        // material law scales the capillary pressure curve of each cell to hold
+        // its SWATINIT water (PPCW).
+        std::vector<Scalar> swatinit;
+        if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx) &&
+            eclState.fieldProps().has_double("SWATINIT")) {
+            const LookUpData<typename GridView::Grid, GridView>
+                lookUpData(vanguard.gridView());
+            const auto input = lookUpData.assignFieldPropsDoubleOnLeaf(eclState.fieldProps(),
+                                                                        "SWATINIT");
+            swatinit.assign(input.begin(), input.end());
+        }
+
         EQUIL::Comp::InitialStateComputer<FluidSystem> initialState(
             eclState,
             eosnum_,
@@ -538,7 +551,9 @@ protected:
             this->gravity()[dimWorld - 1],
             this->numPressurePointsEquil(),
             connateWater,
-            maxWater);
+            maxWater,
+            swatinit,
+            &this->materialLawManager());
 
         const auto& rptsol = vanguard.schedule().initialReportConfiguration();
         if (rptsol.has_value() && rptsol->contains("SOLVD") && (rptsol->at("SOLVD") > 0)) {
