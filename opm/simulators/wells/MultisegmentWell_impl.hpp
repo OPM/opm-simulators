@@ -985,10 +985,11 @@ namespace Opm
 
             // compute component volumetric rates at standard conditions
             // GCC's alias-check versions of this loop round differently (FMA): results would depend on heap addresses
+            const int num_components = this->numConservationQuantities();
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
 #pragma GCC novector
 #endif
-            for (int comp_idx = 0; comp_idx < this->numConservationQuantities(); ++comp_idx) {
+            for (int comp_idx = 0; comp_idx < num_components; ++comp_idx) {
                 const Value cq_p = - Tw[comp_idx] * (mob_perfcells[comp_idx] * drawdown);
                 cq_s[comp_idx] = b_perfcells[comp_idx] * cq_p;
             }
@@ -1054,10 +1055,11 @@ namespace Opm
             }
             // injecting connections total volumerates at standard conditions
             // not loop-vectorised for reproducibility, see above
+            const int num_components = this->numConservationQuantities();
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
 #pragma GCC novector
 #endif
-            for (int componentIdx = 0; componentIdx < this->numConservationQuantities(); ++componentIdx) {
+            for (int componentIdx = 0; componentIdx < num_components; ++componentIdx) {
                 const Value cqt_i = - Tw[componentIdx] * (total_mob * drawdown);
                 Value cqt_is = cqt_i / volume_ratio;
                 cq_s[componentIdx] = cmix_s[componentIdx] * cqt_is;
