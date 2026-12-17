@@ -1369,3 +1369,52 @@ BOOST_FIXTURE_TEST_CASE(ManifoldReservoirVolumeTarget, ManifoldFixture)
     balance(Mode::FLD);
     BOOST_CHECK_CLOSE(voidage("WELL-A") + voidage("WELL-A2"), 900.0, 1e-4);
 }
+
+BOOST_FIXTURE_TEST_CASE(ManifoldRetainsSolvedPressureWithinTolerance, ManifoldFixture)
+{
+    balance(Mode::FLD);
+    auto& state = model.groupState();
+    const double thp = state.well_group_thp("MANI");
+    // A small correction need not trigger another outer network iteration,
+    // but the pressure imposed on the well must still be the solved one.
+    state.update_well_group_thp("MANI", thp + 0.05 * Opm::unit::barsa);
+    balance(Mode::FLD);
+    BOOST_CHECK_CLOSE(state.well_group_thp("MANI"), thp, 1e-6);
+    const auto limit = model.getWell("WELL-A").getDynamicThpLimit();
+    BOOST_REQUIRE(limit.has_value());
+    BOOST_CHECK_CLOSE(*limit, thp, 1e-6);
+}
+
+BOOST_FIXTURE_TEST_CASE(ManifoldCachedPressureCannotLiftWell, ManifoldFixture)
+{
+    // Leave only ten Sm3/day of the 100 Sm3/day target for WELL-A.
+    model.wellState().well("WELL-A2").surface_rates[oil] = -90.0 / Opm::unit::day;
+    balance(Mode::ORAT);
+    auto& state = model.groupState();
+    const double thp = state.well_group_thp("MANI");
+    const double cached = thp + 0.9 * Opm::unit::barsa;
+
+    // The cached pressure is within NETBALAN's pressure tolerance but
+    // above the highest THP at which WELL-A can produce.
+    const auto& wells = model.localNonshutWells();
+    const auto well = std::ranges::find_if(wells,
+                                           [](const auto& w) { return w->name() == "WELL-A"; });
+    BOOST_REQUIRE(well != wells.end());
+    {
+        auto& helper = model.groupStateHelper();
+        auto logger = helper.pushLogger();
+        BOOST_REQUIRE(!(*well)->computeWellRatesAtThpLimitProd(
+            *simulator, helper, model.wellState(), cached));
+    }
+    state.update_well_group_thp("MANI", cached);
+    model.wellState().well("WELL-A2").surface_rates[oil] = -90.0 / Opm::unit::day;
+    balance(Mode::ORAT);
+    const auto imposed = state.well_group_thp("MANI");
+    BOOST_CHECK_LT(imposed, cached);
+    auto& helper = model.groupStateHelper();
+    auto logger = helper.pushLogger();
+    BOOST_CHECK((*well)->computeWellRatesAtThpLimitProd(
+        *simulator, helper, model.wellState(), imposed).has_value());
+    BOOST_CHECK(!(*well)->wellIsStopped());
+    BOOST_CHECK_GT(oilRate("WELL-A"), 0.0);
+}

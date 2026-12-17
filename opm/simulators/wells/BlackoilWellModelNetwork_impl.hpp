@@ -471,6 +471,23 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                 solve = comm.max(static_cast<int>(solve)) > 0;
             }
 
+            // The network pressure tolerance can be too coarse for a steep
+            // inflow curve. Do not reimpose a cached THP that misses the rate
+            // target even when no further pressure iteration is needed.
+            const Scalar previous_thp = group_state.is_autochoke_group(nodeName)
+                ? group_state.well_group_thp(nodeName)
+                : 1e30;
+            const bool pressure_changed =
+                std::abs(previous_thp - well_group_thp) > balance.pressure_tolerance();
+            well_group_thp_updated |= pressure_changed;
+            if (pressure_changed ||
+                (has_target && !choke_closed && previous_thp != well_group_thp
+                 && well_group_thp > nodal_pressure
+                 && std::abs(group_rate(std::max(previous_thp, nodal_pressure)) - target)
+                    > thp_tolerance * target)) {
+                group_state.update_well_group_thp(nodeName, well_group_thp);
+            }
+
             // A well that cannot flow at the common THP is kept stopped: reopened
             // as the pressure around it recovers, it would stop again once that
             // pressure falls. Only a stop decided on a state not yet converged,
@@ -524,15 +541,6 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                 // Wells on rate control may have to switch to the new THP limit
                 // before the network sees their rates.
                 well->prepareWellBeforeAssembling(simulator, dt, group_state_helper, well_state);
-            }
-
-            // The wells of the group produce against this THP, see producerThpLimit().
-            const auto& current_well_group_thp = group_state.is_autochoke_group(nodeName)
-                ? group_state.well_group_thp(nodeName)
-                : 1e30;
-            if (std::abs(current_well_group_thp - well_group_thp) > balance.pressure_tolerance()) {
-                well_group_thp_updated = true;
-                group_state.update_well_group_thp(nodeName, well_group_thp);
             }
         }
     }

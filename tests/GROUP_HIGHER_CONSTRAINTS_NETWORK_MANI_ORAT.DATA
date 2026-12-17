@@ -287,7 +287,7 @@ TSTEP
 -- Report step 1: only MANI produces. WELL-A takes the common THP
 -- (BHP = THP + 10 bar), while WELL-A2 has no VFP table.
 NETBALAN
- 3* 1.0E-8 /
+ 1* 1.0 1* 1.0E-8 /
 
 VFPPROD
  1 2010 LIQ WCT GOR THP GRAT METRIC BHP /
