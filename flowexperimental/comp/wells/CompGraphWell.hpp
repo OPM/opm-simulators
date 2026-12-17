@@ -215,6 +215,7 @@ private:
     FluidState<T> segmentFluidState(int seg) const;
     template <typename T>
     T segmentWaterFraction(int seg) const;
+    void fillSegmentsWithInflow(const Simulator& simulator);
     void updateNewton(const BVectorWell& dx);
     void moveHalfwayTo(const std::vector<std::array<Scalar, num_seg_eq>>& seg,
                        const std::vector<Scalar>& conn);

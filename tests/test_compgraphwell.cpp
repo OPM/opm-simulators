@@ -141,6 +141,9 @@ CPR
 CGFR
 'PROD' /
 /
+COFR
+'PROD' /
+/
 SPR
 'PROD' /
 /
@@ -189,6 +192,15 @@ PROD OPEN BHP 5* 70 /
 /
 TSTEP
 5*0.1 /
+END
+)";
+
+// The producer at 70 bar, from a first time step of about a second.
+const std::string bhp_control_short_start = R"(WCONPROD
+PROD OPEN BHP 5* 70 /
+/
+TSTEP
+1.0e-5 1.0e-4 /
 END
 )";
 
@@ -432,4 +444,24 @@ BOOST_AUTO_TEST_CASE(SegmentResults)
             }
         }
     }
+}
+
+// A new producer starts with each segment full of the stream flowing through
+// it, so even its first second produces about what its connections take in,
+// instead of filling the segments with the oil of the middle layer.
+BOOST_AUTO_TEST_CASE(NewSegmentsHoldTheStreamFlowingIn)
+{
+    const Opm::TemporaryDirectory dir("compgraphwell_initial_segments");
+    const auto smry = Opm::runDeck<TypeTag>(dir.path(), "INITIAL",
+                                            deck + segments("H--", 0.1)
+                                            + bhp_control_short_start,
+                                            {use_graph_well});
+
+    float connection_oil = 0.0f;
+    for (const std::string cell : {"1,1,1", "1,1,2", "1,1,3"}) {
+        connection_oil += smry.get("COFR:PROD:" + cell).front();
+    }
+    // The stream of all three layers leaves about 1.4 % less oil at the
+    // surface than the streams of the layers each on its own.
+    BOOST_CHECK_CLOSE(smry.get("WOPR:PROD").front(), connection_oil, 3.0f);
 }

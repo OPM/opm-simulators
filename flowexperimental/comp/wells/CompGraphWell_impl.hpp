@@ -279,8 +279,103 @@ updatePrimaryVariables(const Simulator& simulator,
             }
         }
         conn_values_.assign(nconn, 0.);
+        if (multi_segment_ && this->well_ecl_.isProducer()) {
+            fillSegmentsWithInflow(simulator);
+        }
     }
     conn_values_[topo_.surfaceConnection()] = well_state.get_total_surface_rate();
+}
+
+template <typename TypeTag>
+void
+CompGraphWell<TypeTag>::
+fillSegmentsWithInflow(const Simulator& simulator)
+{
+    // A new producer starts with each segment full of the stream flowing
+    // through it: what its connections and the segments below it take from the
+    // reservoir at the start.
+    updateSegmentFluids();
+    const bool allow_crossflow = this->well_ecl_.getAllowCrossFlow()
+        || allDrawDownWrongDirection(simulator);
+    const int nseg = topo_.numSegments();
+    const auto outlet = [this](const int seg) {
+        const auto& connection = topo_.connection(outlet_connections_[seg]);
+        return connection.kind == Topology::ConnectionKind::Surface ? -1 : connection.up;
+    };
+    std::vector<std::array<Scalar, num_seg_eq>> through(nseg);
+    std::array<GEval, num_seg_eq> rates;
+    for (int perf = 0; perf < this->number_of_connection_; ++perf) {
+        perforationRates(simulator, perf, allow_crossflow, rates);
+        for (int seg = topo_.segmentOfPerforation(perf); seg >= 0; seg = outlet(seg)) {
+            for (int i = 0; i < num_seg_eq; ++i) {
+                // the rates are into the reservoir
+                through[seg][i] -= rates[i].value();
+            }
+        }
+    }
+
+    for (int seg = 0; seg < nseg; ++seg) {
+        Scalar hydrocarbon_mass = 0.;
+        std::array<Scalar, num_comp> moles{};
+        for (int i = 0; i < num_comp; ++i) {
+            const Scalar mass = std::max(through[seg][i], Scalar{0.});
+            hydrocarbon_mass += mass;
+            moles[i] = mass / FluidSystem::molarMass(i);
+        }
+        Scalar water_mass = 0.;
+        if constexpr (waterEnabled) {
+            water_mass = std::max(through[seg][water_comp_idx], Scalar{0.});
+        }
+        if (hydrocarbon_mass + water_mass == 0.) {
+            continue; // nothing flows in, so the segment keeps its fluid
+        }
+        auto& values = seg_values_[seg];
+        if (hydrocarbon_mass > 0.) {
+            // the floor the mole fractions of a segment have elsewhere
+            constexpr Scalar min_mole_fraction = 1.e-10;
+            const Scalar total = std::accumulate(moles.begin(), moles.end(), Scalar{0.});
+            Scalar sum = 0.;
+            for (auto& n : moles) {
+                n = std::max(n / total, min_mole_fraction);
+                sum += n;
+            }
+            for (int i = 0; i < num_comp - 1; ++i) {
+                values[SZ0 + i] = moles[i] / sum;
+            }
+        }
+        if constexpr (waterEnabled) {
+            // the volume fraction of water at the segment pressure
+            Scalar water_fraction = 1.;
+            if (hydrocarbon_mass > 0.) {
+                values[SWFrac] = 0.;
+                SegmentFluid hydrocarbon;
+                computeSegmentFluid(seg, hydrocarbon);
+                const Scalar water_volume = water_mass / waterDensity(values[SPres]);
+                const Scalar hydrocarbon_volume = hydrocarbon_mass / hydrocarbon.density.value();
+                water_fraction = water_volume / (water_volume + hydrocarbon_volume);
+            }
+            values[SWFrac] = water_fraction;
+        }
+        const int conn = outlet_connections_[seg];
+        if (topo_.connection(conn).kind != Topology::ConnectionKind::Surface) {
+            conn_values_[conn] = std::accumulate(through[seg].begin(), through[seg].end(),
+                                                 Scalar{0.});
+        }
+    }
+
+    // a hydrostatic column of the fluid in each segment
+    updateSegmentFluids();
+    const Scalar top_pressure = seg_values_[topo_.topSegment()][SPres];
+    std::vector<Scalar> pressures(nseg, top_pressure);
+    for (int seg = 0; seg < nseg; ++seg) {
+        for (int down = seg; outlet(down) >= 0; down = outlet(down)) {
+            pressures[seg] += segment_fluids_[down].density.value() * gravity_
+                * topo_.connection(outlet_connections_[down]).depth_diff;
+        }
+    }
+    for (int seg = 0; seg < nseg; ++seg) {
+        seg_values_[seg][SPres] = pressures[seg];
+    }
 }
 
 template <typename TypeTag>
