@@ -26,11 +26,13 @@
 #include <fmt/format.h>
 
 #include <opm/grid/utility/ElementChunks.hpp>
+#include <opm/simulators/linalg/TrueImpesWeightsOptions.hpp>
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/models/parallel/threadmanager.hpp>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 
 #if HAVE_CUDA
@@ -56,6 +58,59 @@ namespace Details
                 tmp[j][i] = M[i][j];
 
         return tmp;
+    }
+
+    /// Whether Model is a black-oil type model, for which the true-IMPES
+    /// weights can be scaled to reservoir volume units.
+    template <class Model, class ElementContext>
+    constexpr bool isBlackOilTrueImpesModel =
+        requires (const ElementContext& elemCtx) {
+            typename Model::Indices;
+            Model::Indices::conti0EqIdx;
+            Model::Indices::numPhases;
+            Model::Indices::enableSolvent;
+            Model::Indices::contiSolventEqIdx;
+            Model::Indices::enableExtbo;
+            Model::Indices::contiZfracEqIdx;
+            elemCtx.intensiveQuantities(0, 0).porosity();
+        };
+
+    /// Factor that scales the true-IMPES weights of a cell to reservoir volume
+    /// units, i.e. such that the weighted storage of all fluid conservation
+    /// equations (solvent and extbo included) equals the porosity.  The scaled
+    /// weights are then the partial volumes of the stored fluid amounts.
+    /// Empty for non-black-oil models and if the weighted storage is not positive.
+    template <class Model, class Weights, class Storage, class ElementContext>
+    std::optional<double> poreVolumeFactor(const Weights& weights,
+                                           const Storage& storage,
+                                           [[maybe_unused]] const ElementContext& elemCtx)
+    {
+        if constexpr (isBlackOilTrueImpesModel<Model, ElementContext>) {
+            using Indices = typename Model::Indices;
+            double weightedStorage = 0.0;
+            const auto add = [&](const int eq)
+            { weightedStorage += static_cast<double>(weights[eq]) * getValue(storage[eq]); };
+
+            for (int eq = Indices::conti0EqIdx; eq < Indices::conti0EqIdx + Indices::numPhases; ++eq) {
+                add(eq);
+            }
+            if constexpr (Indices::enableSolvent) {
+                add(Indices::contiSolventEqIdx);
+            }
+            if constexpr (Indices::enableExtbo) {
+                add(Indices::contiZfracEqIdx);
+            }
+            if (weightedStorage > 0.0) {
+                const double factor =
+                    getValue(elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0).porosity())
+                    / weightedStorage;
+                // Overflows if weightedStorage is subnormal.
+                if (std::isfinite(factor)) {
+                    return factor;
+                }
+            }
+        }
+        return std::nullopt;
     }
 } // namespace Details
 
@@ -161,12 +216,17 @@ namespace Amg
     }
 #endif
 
+    /// True-IMPES CPR weights from the storage derivatives of each cell, with
+    /// max-abs scaling, except for cells whose largest partial volume exceeds
+    /// options.partial_volume_limit, which use pore volume scaling (black-oil
+    /// models only).
     template<class Vector, class ElementContext, class Model, class ElementChunksType>
     void getTrueImpesWeights(int pressureVarIndex, Vector& weights,
                              const ElementContext& elemCtx,
                              const Model& model,
                              const ElementChunksType& element_chunks,
-                             [[maybe_unused]] bool enable_thread_parallel)
+                             [[maybe_unused]] bool enable_thread_parallel,
+                             const TrueImpesWeightsOptions& options = {})
     {
         using VectorBlockType = typename Vector::block_type;
         using Matrix = typename std::decay_t<decltype(model.linearizer().jacobian())>;
@@ -243,14 +303,22 @@ namespace Amg
                     };
                 }
 
-                const double abs_max =
-                    *std::ranges::max_element(bweights,
-                                              [](double a, double b)
-                                              { return std::fabs(a) < std::fabs(b); });
-                // probably a scaling which could give approximately total compressibility would be better
-                bweights /=  std::fabs(abs_max); // given normal densities this scales weights to about 1.
-
                 const auto index = localElemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
+                const double abs_max =
+                    std::fabs(*std::ranges::max_element(bweights,
+                                                        [](double a, double b)
+                                                        { return std::fabs(a) < std::fabs(b); }));
+                // Partial volumes are physically of order one.  A much larger
+                // one would make the max-abs scaled row correspondingly weaker
+                // than its neighbours, so use pore volume scaling there.
+                const auto poreVolumeFactor =
+                    Details::poreVolumeFactor<Model>(bweights, storage, localElemCtx);
+                if (poreVolumeFactor && options.usePoreVolumeScaling(abs_max * *poreVolumeFactor)) {
+                    bweights *= *poreVolumeFactor;
+                }
+                else {
+                    bweights /= abs_max; // given normal densities this scales weights to about 1.
+                }
                 weights[index] = bweights;
             }
         }
