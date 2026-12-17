@@ -487,6 +487,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/models/test_tasklets_failure.cpp
   tests/rescoup/test_rescoup_input_checks.cpp
   tests/test_ALQState.cpp
+  tests/test_aquifer_outflow.cpp
   tests/test_aquifergridutils.cpp
   tests/test_aqantrc_flow_keyword.cpp
   tests/test_blackoil_amg.cpp
@@ -734,6 +735,7 @@ if(HDF5_FOUND)
 endif()
 
 list (APPEND TEST_DATA_FILES
+  tests/aquifer_outflow.DATA
   tests/blackoilintensivequantities_gpu.DATA
   tests/COMP_EXPLICIT_DRY_SOIL.DATA
   tests/COMP_EXPLICIT_INVALID_TEMPERATURE.DATA
