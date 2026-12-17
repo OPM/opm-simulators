@@ -34,6 +34,8 @@
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
 
+#include <opm/models/nonlinear/newtonmethodparams.hpp>
+
 #include <opm/simulators/flow/CnvRelaxation.hpp>
 #include <opm/simulators/flow/countGlobalCells.hpp>
 #include <opm/simulators/linalg/LinearSolverAcceleratorType.hpp>
@@ -118,33 +120,27 @@ prepareStep(const SimulatorTimerInterface& timer)
 {
     OPM_TIMEFUNCTION();
     if (this->enable_state_rollback_) {
-        auto& newtonMethod = this->simulator_.model().newtonMethod();
+        auto& model = this->simulator_.model();
+        auto& newtonMethod = model.newtonMethod();
+        const bool retry = timer.lastStepFailed();
+        if (retry) {
+            newtonMethod.restorePrimaryVariableSwitches();
+        }
 #if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
         if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()
                       && gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             if (residentNewtonActive_) {
-                // The device owns the latest switching decisions. Publish them
-                // before snapshotting or restoring the CPU timestep history.
-                newtonMethod.setSwitchHistory(this->simulator_.model().gpuNewtonDispatcher()
-                                                  .bridge().materializeSwitchHistory());
-            }
-        }
-#endif
-        if (timer.lastStepFailed()) {
-            // Discard switching decisions made by the failed attempt.
-            newtonMethod.restorePrimaryVariableSwitches();
-#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
-            if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()
-                          && gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
-                if (residentNewtonActive_) {
-                    auto& bridge = this->simulator_.model().gpuNewtonDispatcher().bridge();
+                // Only the accepted history crosses the device boundary.
+                auto& bridge = model.gpuNewtonDispatcher().bridge();
+                if (retry) {
                     bridge.importSwitchHistory(newtonMethod.switchHistory());
-                    OpmLog::info("[GPU Newton rollback] restored timestep switch history");
+                } else {
+                    newtonMethod.setSwitchHistory(bridge.materializeSwitchHistory());
                 }
             }
-#endif
         }
-        else {
+#endif
+        if (!retry) {
             newtonMethod.capturePrimaryVariableSwitches();
         }
     }
@@ -255,7 +251,6 @@ nonlinearIteration(const SimulatorTimerInterface& timer,
         this->current_relaxation_ = 1.0;
         this->dx_old_ = 0.0;
 #if HAVE_CUDA
-        ++newtonAttemptCount_;
         if constexpr (gpuistl::GpuBlackoilIntensiveQuantitiesDispatcherSupport<TypeTag>::value) {
             if (this->simulator_.model().hasGpuPropertyAssemblyBridge()) {
                 this->simulator_.model().gpuNewtonDispatcher().bridge().resetCorrectionHistory();
@@ -317,6 +312,7 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
                 && this->wellModel().numLocalWellsEnd() == 0
                 && this->param_.nonlinear_solver_ != "nldd"
                 && !Parameters::Get<Parameters::UseHybridNewton>()
+                && !Parameters::Get<Parameters::NewtonWriteConvergence>()
                 && !getPropValue<TypeTag, Properties::EnableConstraints>();
             if (!residentNewtonAnnounced_) {
                 OpmLog::info(residentUpdate ? "[GPU Newton] resident path active"
@@ -349,7 +345,10 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
                     auto& bridge = model.gpuNewtonDispatcher().bridge();
                     auto& solver = model.newtonMethod().linearSolver();
                     bridge.orderSolverAfterProperties();
-                    solver.prepareGpu(model.linearizer().gpuJacobian(), model.linearizer().flattenedGpuResidual());
+                    Dune::Timer setupTimer;
+                    solver.prepareGpu(model.linearizer().gpuJacobian(),
+                                      model.linearizer().flattenedGpuResidual());
+                    linear_solve_setup_time_ = setupTimer.stop();
                     bridge.correction() = Scalar{0};
                     solver.solveGpu(bridge.correction());
                     bridge.orderUpdateAfterSolver();
@@ -443,13 +442,6 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
         {
             this->updateSolution(x);
         }
-#if HAVE_CUDA
-        if (Parameters::Get<Parameters::ExperimentalGpuNewtonRejectOnce>()
-            && newtonAttemptCount_ == 2 && !validationRejected_) {
-            validationRejected_ = true;
-            OPM_THROW_PROBLEM(NumericalProblem, "Validation-only one-shot timestep rejection after Newton update");
-        }
-#endif
         report.update_time += perfTimer.stop();
     }
 
@@ -768,8 +760,7 @@ localConvergenceData(std::vector<Scalar>& R_sum,
     const auto& model = this->simulator_.model();
     const auto& problem = this->simulator_.problem();
 
-    const auto& residual = this->simulator_.model().linearizer().residual();
-
+    const auto& residual = model.linearizer().residual();
 
     ElementContext elemCtx(this->simulator_);
     const auto& gridView = this->simulator().gridView();
@@ -778,11 +769,14 @@ localConvergenceData(std::vector<Scalar>& R_sum,
     model.prepareHostIntensiveQuantities(/*timeIdx=*/0);
     for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
         elemCtx.updatePrimaryStencil(elem);
-        elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
-
         const unsigned cell_idx = elemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
-        const auto& intQuants = elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0);
-        const auto& fs = intQuants.fluidState();
+        // Updating the element context also requests the full host solution.
+        // Convergence only needs the intensive quantities.
+        const auto* intQuants = model.cachedIntensiveQuantities(cell_idx, 0);
+        if (!intQuants) {
+            elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+            intQuants = &elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0);
+        }
 
         const auto pvValue = problem.referencePorosity(cell_idx, /*timeIdx=*/0) *
                              model.dofTotalVolume(cell_idx);
@@ -792,7 +786,7 @@ localConvergenceData(std::vector<Scalar>& R_sum,
             numAquiferPvSumLocal += pvValue;
         }
 
-        this->getMaxCoeff(cell_idx, intQuants, fs, residual, pvValue,
+        this->getMaxCoeff(cell_idx, *intQuants, intQuants->fluidState(), residual, pvValue,
                           B_avg, R_sum, maxCoeff, maxCoeffCell);
     }
     OPM_END_PARALLEL_TRY_CATCH("NonlinearSystemBlackOilReservoir::localConvergenceData() failed: ", this->grid_.comm());

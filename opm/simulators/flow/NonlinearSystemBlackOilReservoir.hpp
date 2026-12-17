@@ -135,13 +135,6 @@ public:
         TuningDP = 2
     };
 
-#if HAVE_CUDA
-    bool residentNewtonActive_{false};
-    bool residentNewtonAnnounced_{false};
-    unsigned newtonAttemptCount_{0};
-    bool validationRejected_{false};
-#endif
-
     // ---------  Public methods  ---------
 
     /// Construct the model. It will retain references to the
@@ -315,6 +308,11 @@ protected:
     BlackoilModelConvergenceMonitor<Scalar> conv_monitor_;
 
 private:
+#if HAVE_CUDA
+    bool residentNewtonActive_{false};
+    bool residentNewtonAnnounced_{false};
+#endif
+
     Scalar dpMaxRel() const { return this->param_.dp_max_rel_; }
     Scalar dsMax() const { return this->param_.ds_max_; }
     Scalar drMaxRel() const { return this->param_.dr_max_rel_; }

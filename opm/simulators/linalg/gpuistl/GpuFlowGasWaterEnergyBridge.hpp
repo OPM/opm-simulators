@@ -41,6 +41,10 @@
 #include <type_traits>
 #include <vector>
 
+namespace Opm {
+template<class TypeTag> class FIBlackOilModel;
+}
+
 namespace Opm::gpuistl {
 
 #if OPM_IS_COMPILING_WITH_GPU_COMPILER
@@ -190,28 +194,6 @@ public:
         validateTimeIdx_(timeIdx);
         ensureInitialized_(cpuProblem, timeIdx, solution.size());
         importSlot_(solution, timeIdx);
-    }
-
-    // Refresh only the model solution associated with this slot. Its host
-    // generation covers that vector alone. Repeated readers must not rewrite it.
-    void refreshHostSolution(unsigned timeIdx, SolutionVector& destination)
-    {
-        validatePrimarySlot_(timeIdx);
-        if (destination.size() != numDof_) {
-            OPM_THROW(std::invalid_argument, "Invalid host primary-variable destination size");
-        }
-        if (hostPrimaryVariablesCurrent(timeIdx)) {
-            return;
-        }
-        auto& mirror = hostPrimaryVariables_[timeIdx];
-        detail::gpuMemcpyDeviceToHostAsync(mirror.data(), primaryVariablesBuffer_[timeIdx]->data(),
-                                           numDof_, stream_.get());
-        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
-        for (std::size_t i = 0; i < numDof_; ++i) {
-            destination[i] = HostPrimaryVariables(mirror[i]);
-        }
-        hostPrimaryGeneration_[timeIdx] = primaryGeneration_[timeIdx];
-        ++counters_.primaryVariableDownloads;
     }
 
     gpuistl::GpuVector<Scalar>& correction() { return *correction_; }
@@ -563,6 +545,30 @@ public:
     }
 
 private:
+    friend class Opm::FIBlackOilModel<CpuTypeTag>;
+
+    // Refresh only the model solution associated with this slot. Its host
+    // generation covers that vector alone. Repeated readers must not rewrite it.
+    void refreshHostSolution(unsigned timeIdx, SolutionVector& destination)
+    {
+        validatePrimarySlot_(timeIdx);
+        if (destination.size() != numDof_) {
+            OPM_THROW(std::invalid_argument, "Invalid host primary-variable destination size");
+        }
+        if (hostPrimaryVariablesCurrent(timeIdx)) {
+            return;
+        }
+        auto& mirror = hostPrimaryVariables_[timeIdx];
+        detail::gpuMemcpyDeviceToHostAsync(mirror.data(), primaryVariablesBuffer_[timeIdx]->data(),
+                                           numDof_, stream_.get());
+        OPM_GPU_SAFE_CALL(cudaStreamSynchronize(stream_.get()));
+        for (std::size_t i = 0; i < numDof_; ++i) {
+            destination[i] = HostPrimaryVariables(mirror[i]);
+        }
+        hostPrimaryGeneration_[timeIdx] = primaryGeneration_[timeIdx];
+        ++counters_.primaryVariableDownloads;
+    }
+
     static constexpr unsigned invalidTimeIdx = numTimeSlots;
 
     void ensureInitialized_(const Problem& cpuProblem, unsigned currentTimeIdx, std::size_t numDof)

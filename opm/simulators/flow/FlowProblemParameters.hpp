@@ -90,7 +90,6 @@ struct SaturationWeightedDensity { static constexpr bool value = false; };
 #if HAVE_CUDA
 struct ExperimentalGpuNewtonUpdate { static constexpr bool value = true; };
 struct ExperimentalGpuNewtonValidation { static constexpr bool value = false; };
-struct ExperimentalGpuNewtonRejectOnce { static constexpr bool value = false; };
 #endif
 
 } // namespace Opm::Parameters
