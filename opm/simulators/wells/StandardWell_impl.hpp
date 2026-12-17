@@ -230,6 +230,9 @@ namespace Opm
             this->name()
         };
 
+        // GCC 14 ignores #pragma GCC novector if the loop condition calls a function.
+        const int numComp = this->numConservationQuantities();
+
         // producing perforations
         if (drawdown > 0)  {
             // Do nothing if crossflow is not allowed
@@ -239,7 +242,6 @@ namespace Opm
 
             // compute component volumetric rates at standard conditions
             // GCC's alias-check versions of this loop round differently (FMA): results would depend on heap addresses
-            const int numComp = this->numConservationQuantities();  // a call in the condition would make GCC 14 drop the pragma
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
 #pragma GCC novector
 #endif
@@ -267,7 +269,7 @@ namespace Opm
 
             // Using total mobilities
             Value total_mob_dense = mob[0];
-            for (int componentIdx = 1; componentIdx < this->numConservationQuantities(); ++componentIdx) {
+            for (int componentIdx = 1; componentIdx < numComp; ++componentIdx) {
                 total_mob_dense += mob[componentIdx];
             }
 
@@ -314,7 +316,6 @@ namespace Opm
 
             // injecting connections total volumerates at standard conditions
             // not loop-vectorised for reproducibility, see above
-            const int numComp = this->numConservationQuantities();
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
 #pragma GCC novector
 #endif

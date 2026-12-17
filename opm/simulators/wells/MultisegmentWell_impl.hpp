@@ -976,6 +976,9 @@ namespace Opm
         // Pressure drawdown (also used to determine direction of flow)
         const Value drawdown = cell_press_at_perf - perf_press;
 
+        // GCC 14 ignores #pragma GCC novector if the loop condition calls a function.
+        const int numComp = this->numConservationQuantities();
+
         // producing perforations
         if (drawdown > 0.0) {
             // Do nothing if crossflow is not allowed
@@ -985,7 +988,6 @@ namespace Opm
 
             // compute component volumetric rates at standard conditions
             // GCC's alias-check versions of this loop round differently (FMA): results would depend on heap addresses
-            const int numComp = this->numConservationQuantities();  // a call in the condition would make GCC 14 drop the pragma
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
 #pragma GCC novector
 #endif
@@ -1010,7 +1012,7 @@ namespace Opm
 
             // for injecting perforations, we use total mobility
             Value total_mob = mob_perfcells[0];
-            for (int comp_idx = 1; comp_idx < this->numConservationQuantities(); ++comp_idx) {
+            for (int comp_idx = 1; comp_idx < numComp; ++comp_idx) {
                 total_mob += mob_perfcells[comp_idx];
             }
 
@@ -1055,7 +1057,6 @@ namespace Opm
             }
             // injecting connections total volumerates at standard conditions
             // not loop-vectorised for reproducibility, see above
-            const int numComp = this->numConservationQuantities();
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
 #pragma GCC novector
 #endif
