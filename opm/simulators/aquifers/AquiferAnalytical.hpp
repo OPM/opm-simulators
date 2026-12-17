@@ -182,6 +182,15 @@ public:
         return getValue(this->Qai_[idx]);
     }
 
+    /*!
+     * \brief Add the flow between a cell and the aquifer to the cell's rates.
+     *
+     * The rate q follows from the pressure difference. If q < 0, the flow
+     * goes from the cell into the aquifer and the cell is upstream: q is
+     * multiplied by relativePermeabilityFraction(), and stops when the
+     * aquifer's phase is immobile in the cell. If q > 0, the flow from the
+     * aquifer into the cell is not scaled.
+     */
     void addToSource(RateVector& rates,
                      const unsigned cellIdx,
                      const unsigned timeIdx) override
@@ -281,7 +290,16 @@ protected:
         this->krFull_.resize(this->size(), Scalar{0});
     }
 
-    // Relative permeability of the aquifer's phase in a cell full of that phase.
+    /*!
+     * \brief Relative permeability of the aquifer's phase in a cell full of that phase.
+     *
+     * \param intQuants Intensive quantities of the cell.
+     * \param cellIdx Index of the cell.
+     * \param faceDir Face of the cell connected to the aquifer. It selects the
+     *                directional saturation functions, if the deck has them.
+     * \return Relative permeability of the aquifer's phase at a saturation of
+     *         one, the other phases at zero.
+     */
     Scalar fullSaturationRelativePermeability(const IntensiveQuantities& intQuants,
                                               const unsigned cellIdx,
                                               const FaceDir::DirEnum faceDir) const
@@ -302,14 +320,32 @@ protected:
         return kr[aquiferPhase];
     }
 
-    // Relative permeability of the aquifer's phase in a connected cell, divided
-    // by its value in a cell full of that phase. The inflow rate is that of a
-    // connection full of the phase, also if the cell's table ends below one.
+    /*!
+     * \brief Relative permeability of the aquifer's phase in a connected cell,
+     *        divided by its value in a cell full of that phase.
+     *
+     * The inflow rate is that of a connection full of the phase, also if the
+     * cell's table ends below one.
+     *
+     * The relative permeability is taken as the cell's mobility times its
+     * viscosity. Where a module multiplies the mobility by another factor, such
+     * as the polymer viscosity and resistance factors, foam, or the effective
+     * water viscosity of the CO2 and H2 solvent models, the fraction includes
+     * that factor.
+     *
+     * \param intQuants Intensive quantities of the cell.
+     * \param idx Index of the connection.
+     * \return The fraction, with the derivatives of the cell's mobility. Zero
+     *         if the phase has no relative permeability in the full cell.
+     */
     Eval relativePermeabilityFraction(const IntensiveQuantities& intQuants,
                                       const int idx) const
     {
         const unsigned aquiferPhase = this->phaseIdx_();
 
+        // Zero relative permeability at full saturation, for instance from an
+        // end point scaled to zero, makes the phase immobile in this cell:
+        // nothing flows into the aquifer.
         if (this->krFull_[idx] <= 0) {
             return 0.0;
         }
