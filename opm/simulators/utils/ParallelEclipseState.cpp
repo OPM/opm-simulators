@@ -229,6 +229,13 @@ void ParallelFieldPropsManager::apply_tran(const std::string& keyword,
     Opm::apply_tran(m_tran, m_doubleProps, m_activeSize(), keyword, data);
 }
 
+void ParallelFieldPropsManager::apply_tran(const std::string& keyword,
+                                           const std::vector<int>& actionIndex,
+                                           std::vector<double>& data) const
+{
+    Opm::apply_tran(m_tran, m_doubleProps, keyword, actionIndex, data);
+}
+
 bool ParallelFieldPropsManager::has_int(const std::string& keyword) const
 {
     auto it = m_intProps.find(keyword);

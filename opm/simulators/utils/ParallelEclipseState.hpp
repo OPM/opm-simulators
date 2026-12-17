@@ -123,6 +123,10 @@ public:
 
     void apply_tran(const std::string& keyword, std::vector<double>& trans) const override;
 
+    void apply_tran(const std::string& keyword,
+                    const std::vector<int>& actionIndex,
+                    std::vector<double>& trans) const override;
+
     void copyTran(const FieldPropsManager& from)
     {
         m_tran = from.getTran();
