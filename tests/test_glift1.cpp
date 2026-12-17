@@ -41,6 +41,7 @@
 #include <opm/simulators/wells/WellState.hpp>
 
 #include <algorithm>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -1277,4 +1278,55 @@ BOOST_AUTO_TEST_CASE(ThpLimitedRatesHonourResv)
     (*well)->rateConverter().calcCoeff(/*fipreg*/ 0, (*well)->pvtRegionIdx(), *rates, coeff);
     const double resv = -std::inner_product(rates->begin(), rates->end(), coeff.begin(), 0.0);
     BOOST_CHECK_CLOSE(resv, controls.resv_rate, 1e-6);
+}
+
+namespace {
+
+// At report step 1 WELL-A takes the common THP and WELL-A2 produces
+// 200 Sm3/day on individual oil rate control without a VFP table.
+struct ManifoldFixture
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    using Mode = Opm::Group::ProductionCMode;
+    static constexpr int step = 1;
+
+    std::unique_ptr<Opm::Simulator<TypeTag>> simulator = initSimulatorAtReportStep<TypeTag>(
+        "GROUP_HIGHER_CONSTRAINTS_NETWORK_MANI_ORAT.DATA", "test_manifold", step);
+    Opm::BlackoilWellModel<TypeTag>& model = simulator->problem().wellModel();
+    const int oil = model.phaseUsage().canonicalToActivePhaseIdx(
+        FluidSystem::IndexTraitsType::oilPhaseIdx);
+
+    ManifoldFixture()
+    {
+        auto logger = model.groupStateHelper().pushLogger();
+        model.calculateExplicitQuantities();
+        BOOST_REQUIRE_GT(model.getWell("WELL-A").wellEcl().vfp_table_number(), 0);
+        BOOST_REQUIRE_EQUAL(model.getWell("WELL-A2").wellEcl().vfp_table_number(), 0);
+        model.wellState().well("WELL-A2").surface_rates[oil] = -200.0 / Opm::unit::day;
+    }
+
+    void balance(const Mode mode)
+    {
+        auto& helper = model.groupStateHelper();
+        auto logger = helper.pushLogger();
+        model.groupState().production_control("MANI", mode);
+        model.updateAndCommunicateGroupData(step, /*update_wellgrouptarget=*/true);
+        model.network().update(/*mandatory_network_balance=*/true, helper.deferredLogger());
+    }
+
+    double oilRate(const std::string& well) const
+    {
+        return -model.wellState().well(well).surface_rates[oil] * Opm::unit::day;
+    }
+};
+
+} // anonymous namespace
+
+BOOST_FIXTURE_TEST_CASE(ManifoldInheritsTargetWithEfficiency, ManifoldFixture)
+{
+    // PLAT needs 800, so MANI at GEFAC 0.8 must deliver 1000 before scaling.
+    balance(Mode::FLD);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 200.0, 1e-4);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A"), 800.0, 1e-4);
 }

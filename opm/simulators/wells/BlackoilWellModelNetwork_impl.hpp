@@ -264,9 +264,9 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
             auto cmode = group_state_helper.getManifoldControlMode(group);
             Scalar target{0.0};
             if (cmode == Group::ProductionCMode::FLD || cmode == Group::ProductionCMode::NONE) {
-                // Target is set for an ancestor group. Target for autochoke group to be
-                // derived via group guide rates
-                const Scalar efficiencyFactor = 1.0;
+                // Recursion starts at the parent, so include the manifold's
+                // own efficiency when converting the share to a well rate.
+                const Scalar efficiencyFactor = group.getGroupEfficiencyFactor();
                 const Group& parentGroup = well_model_.schedule().getGroup(group.parent(), reportStepIdx);
                 std::tie(target, cmode) = group_state_helper.
                     getAutoChokeGroupProductionTargetRate(group,

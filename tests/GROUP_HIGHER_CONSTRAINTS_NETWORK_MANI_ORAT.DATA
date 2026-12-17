@@ -61,6 +61,9 @@ TABDIMS
 EQLDIMS
 /
 
+VFPPDIMS
+ 2 2 1 1 1 1 /
+
 UNIFIN
 UNIFOUT
 
@@ -280,5 +283,33 @@ NODEPROP
 
 TSTEP
 1 /
+
+-- Report step 1: only MANI produces. WELL-A takes the common THP
+-- (BHP = THP + 10 bar), while WELL-A2 has no VFP table.
+VFPPROD
+ 1 2010 LIQ WCT GOR THP GRAT METRIC BHP /
+ 0 5000 /
+ 200 250 /
+ 0 /
+ 0 /
+ 0 /
+ 1 1 1 1 210 210 /
+ 2 1 1 1 260 260 /
+/
+
+WCONPROD
+ 'WELL-A'  OPEN THP  5* 100 200 1 /
+ 'WELL-A2' OPEN ORAT 200 4* 100 /
+ 'WELL-B'  SHUT ORAT 200 /
+ 'WELL-C'  SHUT ORAT 200 /
+/
+
+GCONPROD
+ 'PLAT' ORAT 800 /
+ 'MANI' ORAT 100 3* RATE YES 800 OIL /
+/
+
+TSTEP
+ 1 /
 
 END

@@ -987,17 +987,8 @@ BOOST_AUTO_TEST_CASE(TestWellGroupTargetProducerWithSiblingIndividualControl)
 
 //! \brief Test getAutoChokeGroupProductionTargetRate() for autochoke group MANI
 //!
-//! This test exercises the autochoke target calculation which uses a simpler reduction loop
-//! than applyReductionsAndFractions_(): it omits both local_reduction_level gating and addback.
-//! With MANI-2 under individual ORAT control, a non-zero reduction exists at the PLAT level,
-//! exposing the code-path difference.
-//!
-//! Code-path difference vs applyReductionsAndFractions_():
-//! - Standard algorithm: applies reduction only at ii >= local_reduction_level, plus addback
-//! - Autochoke loop:     applies reduction at ii==0 OR where guideRate->has(chain[ii]) is true
-//!   In this scenario both produce the same result because:
-//!   (a) The autochoke group (MANI) has no individual wells, so no addback is needed
-//!   (b) PLAT has a guide rate, so both algorithms apply the PLAT-level reduction
+//! MANI-2 is under individual control, so its rate reduces the target at PLAT.
+//! MANI has group-controlled wells and needs no add-back.
 //!
 //! \code
 //!   FIELD (ORAT = 10000)
@@ -1014,9 +1005,6 @@ BOOST_AUTO_TEST_CASE(TestAutoChokeGroupProductionTargetRate)
 {
     // Configuration: MANI under FLD control (autochoke group follows parent),
     // both wells under GRUP control, MANI-2 under individual ORAT control.
-    // MANI-2 under ORAT creates a non-zero reduction at PLAT level (MANI-2's
-    // wells contribute) which is the key ingredient that differentiates the
-    // autochoke loop from applyReductionsAndFractions_().
     commonSetupForAllTests(
         /*plat_has_guide_rate=*/true,
         /*mani_control       =*/Opm::Group::ProductionCMode::FLD,
@@ -1055,19 +1043,9 @@ BOOST_AUTO_TEST_CASE(TestAutoChokeGroupProductionTargetRate)
         BOOST_CHECK_EQUAL(gsh.groupControlledWells("FIELD", always_included, is_prod, phase), 3);
     }
 
-    // Call getAutoChokeGroupProductionTargetRate()
-    // This is how it's called in BlackoilWellModelNetwork:
-    //   gsh.getAutoChokeGroupProductionTargetRate(bottom_group=MANI, group=MANI, resv_coeff, 1.0)
-    // The function recurses upward from MANI (FLD) → PLAT (FLD) → FIELD (ORAT=controlling).
-    // During recursion: efficiencyFactor accumulates E_MANI * E_PLAT = 0.8 * 0.9 = 0.72.
-    auto resv_coeff = resvCoeff();
-
+    // As in computeWellGroupThp(), start at the parent with MANI's efficiency.
     auto [target_rate_si, control_mode] = gsh.getAutoChokeGroupProductionTargetRate(
-        maniGroup(),      // bottom_group
-        maniGroup(),      // group (starts recursion here, recurses up to controlling group)
-        resv_coeff,
-        /*efficiencyFactor=*/1.0
-    );
+        maniGroup(), platGroup(), resvCoeff(), eMani());
 
     // Verify control mode is ORAT (from FIELD, the controlling group)
     BOOST_CHECK(control_mode == Opm::Group::ProductionCMode::ORAT);
@@ -1076,10 +1054,7 @@ BOOST_AUTO_TEST_CASE(TestAutoChokeGroupProductionTargetRate)
     // EXPECTED COMPUTATION
     // ========================================================================
     //
-    // The function recurses from MANI (FLD) → PLAT (FLD) → FIELD (ORAT).
-    // During recursion, efficiencyFactor accumulates:
-    //   1.0 * E_MANI * E_PLAT = 0.8 * 0.9 = 0.72
-    // (Both MANI and PLAT multiply into efficiencyFactor before reaching FIELD.)
+    // Recursion from PLAT to FIELD gives E_MANI * E_PLAT = 0.8 * 0.9 = 0.72.
     //
     // chain = groupChainTopBot("MANI", "FIELD") = ["FIELD", "PLAT", "MANI"]
     // num_ancestors = 2
@@ -1100,12 +1075,6 @@ BOOST_AUTO_TEST_CASE(TestAutoChokeGroupProductionTargetRate)
     //   target = 6384.65 * 1.0 = 6384.65
     //
     // Final: target / efficiencyFactor = 6384.65 / 0.72 ≈ 8867.57 SM3/day
-    //
-    // Code-path difference: in applyReductionsAndFractions_(), local_reduction_level
-    // gating and addback would apply at the intermediate PLAT level. Here, the autochoke
-    // loop applies reduction wherever guideRate->has() is true (PLAT), without addback.
-    // Both algorithms produce the same result here because MANI has no individual wells
-    // (reduction and addback would cancel if present).
     //
     const double eff = eMani() * ePlat();  // 0.72
     const double plat_fraction = platGuideRateMetric()
@@ -1218,14 +1187,8 @@ BOOST_AUTO_TEST_CASE(TestAutoChokeGroupTargetRateWithUnderperformance)
         checkRate(metric_rate(field_red[oilPhasePos()]), field_red_metric);
     }
 
-    // Call getAutoChokeGroupProductionTargetRate
-    auto resv_coeff = resvCoeff();
     auto [target_rate_si, control_mode] = gsh.getAutoChokeGroupProductionTargetRate(
-        maniGroup(),      // bottom_group
-        maniGroup(),      // group (starts recursion here)
-        resv_coeff,
-        /*efficiencyFactor=*/1.0
-    );
+        maniGroup(), platGroup(), resvCoeff(), eMani());
 
     BOOST_CHECK(control_mode == Opm::Group::ProductionCMode::ORAT);
 
