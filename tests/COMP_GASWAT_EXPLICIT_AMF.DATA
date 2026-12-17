@@ -1,0 +1,47 @@
+-- This reservoir simulation deck is made available under the Open Database
+-- License: http://opendatacommons.org/licenses/odbl/1.0/. Any rights in
+-- individual contents of the database are licensed under the Database Contents
+-- License: http://opendatacommons.org/licenses/dbcl/1.0/
+
+-- Copyright (C) 2026, NORCE Research AS
+
+-- The gas-brine system of COMP_GASWAT_SETUP.DATA initialized with the
+-- compositions of the aqueous phase (AMF) and the gas (YMF), and the
+-- saturation of the aqueous phase (SWAT).
+
+RUNSPEC
+INCLUDE
+ 'include/comp_gaswat_runspec.inc' /
+
+GRID
+INCLUDE
+ 'include/comp_gaswat_grid.inc' /
+
+PROPS
+INCLUDE
+ 'include/comp_gaswat_props.inc' /
+
+SOLUTION
+
+PRESSURE
+ 3*100 /
+
+SWAT
+ 0.3 1.0 1.0 /
+
+-- C1, CO2 and H2O in the aqueous phase, and in the gas.
+AMF
+ 0.001 0.001 0.0
+ 0.005 0.005 0.0
+ 0.994 0.994 1.0 /
+YMF
+ 0.75 0.75 0.75
+ 0.24 0.24 0.24
+ 0.01 0.01 0.01 /
+
+SCHEDULE
+
+TSTEP
+ 0.01 /
+
+END
