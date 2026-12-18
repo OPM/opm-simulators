@@ -367,3 +367,27 @@ BOOST_AUTO_TEST_CASE(FreePhaseVolumes)
         check_balance(q, volumes, 10.0, 0.001, 0.0, 0.004);
     }
 }
+
+BOOST_AUTO_TEST_CASE(WellboreAccumulation)
+{
+    using Eval = Opm::DenseAd::Evaluation<double, 2>;
+    StandardWell::WellboreStorage storage;
+    storage.initial_ratio = 0.02;
+    storage.initial_fractions[0] = 1.0;
+
+    // At fixed gas composition, doubling the pressure halves the gas volume ratio.
+    const auto pressure = Eval::createVariable(2.0, 0);
+    const auto fraction = Eval::createVariable(1.0, 1);
+    const auto ratio = storage.initial_ratio / pressure;
+    const auto rate = storage.accumulation(0, fraction, Opm::getValue(ratio), 3.0, 10.0);
+    const double expected = storage.volume * (1.0 / 0.01 - 1.0 / 0.02) * 3.0 / 10.0;
+    BOOST_CHECK_CLOSE(rate.value(), expected, 1.0e-10);
+    BOOST_CHECK_EQUAL(rate.derivative(0), 0.0);
+    BOOST_CHECK_CLOSE(rate.derivative(1), storage.volume / 0.01 * 3.0 / 10.0, 1.0e-10);
+
+    // STOP and zero rate targets freeze the volume ratio, but allow composition changes.
+    const auto stopped = storage.accumulation(0, fraction, std::nullopt, 3.0, 10.0);
+    BOOST_CHECK_EQUAL(stopped.value(), 0.0);
+    BOOST_CHECK_EQUAL(stopped.derivative(0), 0.0);
+    BOOST_CHECK_CLOSE(stopped.derivative(1), storage.volume / 0.02 * 3.0 / 10.0, 1.0e-10);
+}

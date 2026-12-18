@@ -43,6 +43,7 @@
 #include <dune/common/dynmatrix.hh>
 
 #include <array>
+#include <cassert>
 #include <memory>
 #include <optional>
 
@@ -91,9 +92,6 @@ namespace Opm
         using PolymerModule =  BlackOilPolymerModule<TypeTag, has_polymer>;
         using SolventModule = BlackOilSolventModule<TypeTag, has_solvent>;
         using typename Base::PressureMatrix;
-
-        template <typename ValueType>
-        using WellboreFluidState = Base::template BlackOilFluidStateType<ValueType>;
 
         // True when the composition switch primary variable is active, i.e. both oil and
         // gas phases are present so that Rs/Rv are stored in the fluid state.
@@ -151,6 +149,25 @@ namespace Opm
 
         using IndexTraits = typename FluidSystem::IndexTraitsType;
         using WellStateType = WellState<Scalar, IndexTraits>;
+
+        struct WellboreStorage {
+            static constexpr Scalar volume = 0.1 * unit::cubic(unit::feet);
+            Scalar initial_ratio{1.0};
+            std::array<Scalar, numWellConservationEq> initial_fractions{};
+
+            // Hold the ratio fixed for stopped wells and zero rate targets. For flowing
+            // wells, use the current ratio without its large pressure derivative.
+            template<class Value>
+            Value accumulation(const int component, const Value& fraction,
+                               const std::optional<Scalar> current_ratio,
+                               const Scalar regularization, const double dt) const
+            {
+                assert(dt > 0);
+                const Scalar initial = initial_fractions[component] * (volume / initial_ratio);
+                const Scalar surface_volume = volume / current_ratio.value_or(initial_ratio);
+                return (fraction * surface_volume - initial) * regularization / dt;
+            }
+        };
 
         StandardWell(const Well& well,
                      const ParallelWellInfo<Scalar>& pw_info,
@@ -511,46 +528,15 @@ namespace Opm
         // density of the first perforation, might not be from this rank
         Scalar cachedRefDensity{0};
 
-        // this is an artificial wellbore volume to account for the fluid accumulation in the wellbore
-        // it is mostly helpful if the well is STOPPed or under zero rate target
-        static constexpr Scalar wellbore_volume = 0.1 * unit::cubic(unit::feet);
+        WellboreStorage storage_;
 
-        // the surface volume under surface conditions for different components at the beginning of the time step
-        std::vector<Scalar> fluids_initial_;
+        // Explicit over a time step. Potential calculations can precede the first assembly.
+        mutable std::optional<typename Base::FSInfo> first_perf_fs_info_;
 
-        // fluid state representing the mixture in the wellbore, based on the
-        // well primary variables. it is used for the accumulation term of the
-        // well equations
-        WellboreFluidState<EvalWell> well_fluid_state_;
-
-        // the in-situ (wellbore condition) volume per unit surface volume of the
-        // wellbore mixture, consistent with well_fluid_state_
-        EvalWell wellbore_volume_ratio_{1.0};
-
-        // the volume ratio at the beginning of the time step, kept by stopped wells and wells
-        // under a zero rate target so that a pressure change alone does not drive flow
-        Scalar wellbore_volume_ratio_initial_{1.0};
-
-        // temperature and salt concentration of the first perforated cell,
-        // used as explicit quantities for the wellbore fluid state
-        typename Base::FSInfo first_perf_fs_info_{Scalar{288.71}, // 60 Fahrenheit
-                                                  Scalar{0.0}};
-
-        // the surface volumes in the wellbore at the beginning of the time step
+        using Fractions = std::array<EvalWell, numWellConservationEq>;
+        Fractions surfaceFractions() const;
         void computeInitialFluids();
-
-        // update well_fluid_state_ and wellbore_volume_ratio_ from the current
-        // primary variables
-        void updateWellFluidState();
-
-        // fluid state of the wellbore mixture and its volume ratio, the in-situ volume per unit
-        // surface volume, which the fluid state does not store
-        template <typename ValueType>
-        std::pair<WellboreFluidState<ValueType>, ValueType>
-        createFluidState(const std::vector<ValueType>& fluid_composition,
-                         const ValueType& pressure,
-                         const ValueType& temperature,
-                         const Scalar saltConcentration = 0.0) const;
+        Scalar wellboreVolumeRatio(const Fractions& fractions) const;
     };
 
 }

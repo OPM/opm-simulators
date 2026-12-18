@@ -65,7 +65,6 @@ namespace Opm
     : Base(well, pw_info, time_step, param, rate_converter, pvtRegionIdx, num_conservation_quantities, num_phases, index_of_well, perf_data)
     , StdWellEval(static_cast<const WellInterfaceIndices<FluidSystem,Indices>&>(*this))
     , regularize_(false)
-    , fluids_initial_(num_conservation_quantities)
     {
         assert(this->num_conservation_quantities_ == numWellConservationEq);
     }
@@ -387,9 +386,6 @@ namespace Opm
     {
         auto& deferred_logger = groupStateHelper.deferredLogger();
 
-        // the accumulation term below uses the fluid state of the current primary variables
-        updateWellFluidState();
-
         // try to regularize equation if the well does not converge
         const Scalar regularization_factor =  this->regularize_? this->param_.regularization_factor_wells_ : 1.0;
 
@@ -471,20 +467,19 @@ namespace Opm
 
         const bool stopped_or_zero_target = this->stoppedOrZeroRateTarget(groupStateHelper);
 
-        // The in-situ wellbore volume is converted to surface conditions with the volume ratio of
-        // the wellbore mixture. The ratio is explicit: its derivative, scaled by 1/ratio^2, is
-        // large for gassy wells and costs many Newton iterations.
-        const Scalar volume_ratio = stopped_or_zero_target ? wellbore_volume_ratio_initial_
-                                                           : getValue(wellbore_volume_ratio_);
-        const Scalar wellbore_surface_volume = wellbore_volume / volume_ratio;
+        const bool use_storage = FluidSystem::numActivePhases() > 1;
+        const auto fractions = use_storage ? surfaceFractions() : Fractions{};
+        std::optional<Scalar> current_ratio;
+        if (use_storage && !stopped_or_zero_target) {
+            current_ratio = wellboreVolumeRatio(fractions);
+        }
 
         // add vol * dF/dt + Q to the well equations;
         for (int componentIdx = 0; componentIdx < numWellConservationEq; ++componentIdx) {
             EvalWell resWell_loc(0.0);
-            if (FluidSystem::numActivePhases() > 1) {
-                assert(dt > 0);
-                resWell_loc += (this->primary_variables_.surfaceVolumeFraction(componentIdx) * wellbore_surface_volume -
-                                this->fluids_initial_[componentIdx]) * regularization_factor / dt;
+            if (use_storage) {
+                resWell_loc += storage_.accumulation(componentIdx, fractions[componentIdx],
+                                                    current_ratio, regularization_factor, dt);
             }
             resWell_loc -= this->primary_variables_.getQs(componentIdx) * this->well_efficiency_factor_;
             StandardWellAssemble<FluidSystem,Indices>(*this).
@@ -1590,6 +1585,12 @@ namespace Opm
                                       std::vector<Scalar>& well_flux) const
     {
         auto& deferred_logger = groupStateHelper.deferredLogger();
+        // The first potential solve can run before calculateExplicitQuantities().
+        // Cache the broadcast on the original well across repeated BHP trials.
+        if (!first_perf_fs_info_) {
+            first_perf_fs_info_ = this->getFirstPerfCellConditions(simulator);
+        }
+
         // creating a copy of the well itself, to avoid messing up the explicit information
         // during this copy, the only information not copied properly is the well controls
         StandardWell<TypeTag> well_copy(*this);
@@ -2805,30 +2806,25 @@ namespace Opm
     StandardWell<TypeTag>::
     computeInitialFluids()
     {
-        updateWellFluidState();
-        wellbore_volume_ratio_initial_ = getValue(wellbore_volume_ratio_);
-        const Scalar wellbore_surface_volume = wellbore_volume / wellbore_volume_ratio_initial_;
-        for (int eq_idx = 0; eq_idx < this->numConservationQuantities(); ++eq_idx) {
-            fluids_initial_[eq_idx] = wellbore_surface_volume * getValue(this->primary_variables_.surfaceVolumeFraction(eq_idx));
+        if (FluidSystem::numActivePhases() > 1) {
+            const auto fractions = surfaceFractions();
+            storage_.initial_ratio = wellboreVolumeRatio(fractions);
+            for (int c = 0; c < numWellConservationEq; ++c) {
+                storage_.initial_fractions[c] = getValue(fractions[c]);
+            }
         }
     }
 
 
     template <typename TypeTag>
-    void
-    StandardWell<TypeTag>::updateWellFluidState()
+    typename StandardWell<TypeTag>::Fractions
+    StandardWell<TypeTag>::surfaceFractions() const
     {
-        const EvalWell& pressure = this->primary_variables_.eval(Bhp);
-        // TODO: with the energy equation, the temperature will be a well primary variable
-        const EvalWell temperature{first_perf_fs_info_.temperature};
-
-        std::vector<EvalWell> fluid_fractions(this->numConservationQuantities(), 0.0);
-        for (int comp_idx = 0; comp_idx < this->numConservationQuantities(); ++comp_idx) {
-            fluid_fractions[comp_idx] = this->primary_variables_.surfaceVolumeFraction(comp_idx);
+        Fractions fractions;
+        for (int c = 0; c < numWellConservationEq; ++c) {
+            fractions[c] = this->primary_variables_.surfaceVolumeFraction(c);
         }
-
-        std::tie(well_fluid_state_, wellbore_volume_ratio_) =
-            createFluidState(fluid_fractions, pressure, temperature, first_perf_fs_info_.saltConcentration);
+        return fractions;
     }
 
 
@@ -2862,310 +2858,126 @@ namespace Opm
 
 
     template <typename TypeTag>
-    template <typename ValueType>
-    std::pair<typename StandardWell<TypeTag>::template WellboreFluidState<ValueType>, ValueType>
-    StandardWell<TypeTag>::createFluidState(const std::vector<ValueType>& fluid_composition,
-                                            const ValueType& pressure,
-                                            const ValueType& temperature,
-                                            const Scalar saltConcentration) const
+    typename StandardWell<TypeTag>::Scalar
+    StandardWell<TypeTag>::wellboreVolumeRatio(const Fractions& fractions) const
     {
-        WellboreFluidState<ValueType> fluid_state;
+        constexpr auto oil = FluidSystem::oilPhaseIdx;
+        constexpr auto gas = FluidSystem::gasPhaseIdx;
+        constexpr auto water = FluidSystem::waterPhaseIdx;
+        const auto region = this->pvtRegionIdx();
+        const auto& [temperature, saltConcentration] = first_perf_fs_info_.value();
+        const Scalar pressure = getValue(this->primary_variables_.eval(Bhp));
+
+        typename Base::template BlackOilFluidStateType<Scalar> fs;
+        fs.setPvtRegionIndex(region);
         if constexpr (enable_temperature) {
-            // also without an energy equation, since the PVT below can depend on the temperature
-            fluid_state.setTemperature(temperature);
+            fs.setTemperature(temperature);
         }
         if constexpr (has_brine) {
-            fluid_state.setSaltConcentration(saltConcentration);
-        }
-        for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
-            if (!FluidSystem::phaseIsActive(phaseIdx)) {
-                continue;
-            }
-            // we assume there is no capillary pressure in the wellbore
-            fluid_state.setPressure(phaseIdx, pressure);
-        }
-        fluid_state.setPvtRegionIndex(this->pvtRegionIdx());
-
-        const bool both_oil_gas = FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)
-            && FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx);
-        const bool both_water_gas = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)
-            && FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx);
-
-        const ValueType zero_value {0.};
-        // let us handle the dissolution first
-        for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
-            if (!FluidSystem::phaseIsActive(phaseIdx)) {
-                continue;
-            }
-
-            const unsigned activeCompIdx = FluidSystem::canonicalToActiveCompIdx(
-                FluidSystem::solventComponentIndex(phaseIdx));
-            switch (phaseIdx) {
-            case FluidSystem::oilPhaseIdx: {
-                if constexpr (compositionSwitchEnabled) {
-                    if (both_oil_gas) {
-                        ValueType rs = FluidSystem::saturatedDissolutionFactor(
-                            fluid_state, phaseIdx, fluid_state.pvtRegionIndex());
-                        // the fluid composition can be (slightly) negative due to numerical
-                        // overshooting, we only apply the composition cap when the hosting
-                        // component is present to avoid problematic rs values
-                        if (fluid_composition[activeCompIdx] > 0.0) {
-                            const unsigned gasCompIdx = FluidSystem::canonicalToActiveCompIdx(
-                                FluidSystem::solventComponentIndex(FluidSystem::gasPhaseIdx));
-                            const ValueType max_possible_rs
-                                = std::max(fluid_composition[gasCompIdx] / fluid_composition[activeCompIdx], zero_value);
-                            rs = std::min(rs, max_possible_rs);
-                        }
-                        fluid_state.setRs(rs);
-                    } else {
-                        fluid_state.setRs(zero_value);
-                    }
-                }
-                break;
-            }
-            case FluidSystem::gasPhaseIdx: {
-                if constexpr (compositionSwitchEnabled) {
-                    if (both_oil_gas) {
-                        // Starting with the saturated rv value. Note that for the gas phase
-                        // saturatedDissolutionFactor() is the saturated *oil* vaporization
-                        // factor Rv (saturatedVaporizationFactor() would be the saturated
-                        // *water* vaporization factor Rvw, used for rvw below).
-                        ValueType rv = FluidSystem::saturatedDissolutionFactor(
-                            fluid_state, phaseIdx, fluid_state.pvtRegionIndex());
-                        if (fluid_composition[activeCompIdx] > 0.0) {
-                            const unsigned oilCompIdx = FluidSystem::canonicalToActiveCompIdx(
-                                FluidSystem::solventComponentIndex(FluidSystem::oilPhaseIdx));
-                            const ValueType max_possible_rv
-                                = std::max(fluid_composition[oilCompIdx] / fluid_composition[activeCompIdx], zero_value);
-                            rv = std::min(rv, max_possible_rv);
-                        }
-                        fluid_state.setRv(rv);
-                    } else {
-                        fluid_state.setRv(zero_value);
-                    }
-                }
-                if constexpr (has_watVapor) {
-                    if (both_water_gas && FluidSystem::enableVaporizedWater()) {
-                        ValueType rvw = FluidSystem::saturatedVaporizationFactor(
-                            fluid_state, phaseIdx, fluid_state.pvtRegionIndex());
-                        if (fluid_composition[activeCompIdx] > 0.0) {
-                            const unsigned waterCompIdx = FluidSystem::canonicalToActiveCompIdx(
-                                FluidSystem::solventComponentIndex(FluidSystem::waterPhaseIdx));
-                            const ValueType max_possible_rvw
-                                = std::max(fluid_composition[waterCompIdx] / fluid_composition[activeCompIdx], zero_value);
-                            rvw = std::min(rvw, max_possible_rvw);
-                        }
-                        fluid_state.setRvw(rvw);
-                    } else {
-                        fluid_state.setRvw(zero_value);
-                    }
-                }
-                break;
-            }
-            case FluidSystem::waterPhaseIdx: {
-                if constexpr (has_disgas_in_water) {
-                    if (both_water_gas && FluidSystem::enableDissolvedGasInWater()) {
-                        ValueType rsw = FluidSystem::saturatedDissolutionFactor(
-                            fluid_state, phaseIdx, fluid_state.pvtRegionIndex());
-                        if (fluid_composition[activeCompIdx] > 0.0) {
-                            const unsigned gasCompIdx = FluidSystem::canonicalToActiveCompIdx(
-                                FluidSystem::solventComponentIndex(FluidSystem::gasPhaseIdx));
-                            const ValueType max_possible_rsw
-                                = std::max(fluid_composition[gasCompIdx] / fluid_composition[activeCompIdx], zero_value);
-                            rsw = std::min(rsw, max_possible_rsw);
-                        }
-                        fluid_state.setRsw(rsw);
-                    } else {
-                        fluid_state.setRsw(zero_value);
-                    }
-                }
-                break;
-            }
-            default:
-                throw std::logic_error("Unhandled phase index " + std::to_string(phaseIdx));
-            } // switch
-            const auto& inv_b = FluidSystem::inverseFormationVolumeFactor(
-                fluid_state, phaseIdx, fluid_state.pvtRegionIndex());
-            fluid_state.setInvB(phaseIdx, inv_b);
+            fs.setSaltConcentration(saltConcentration);
         }
 
+        PhaseValues<Scalar> surface{};
+        for (unsigned phase = 0; phase < FluidSystem::numPhases; ++phase) {
+            if (FluidSystem::phaseIsActive(phase)) {
+                // Neglect capillary pressure in the wellbore.
+                fs.setPressure(phase, pressure);
+                const auto component = FluidSystem::solventComponentIndex(phase);
+                surface[phase] = getValue(fractions[FluidSystem::canonicalToActiveCompIdx(component)]);
+            }
+        }
+
+        // Only the component present can dissolve or vaporize. Avoid dividing by a
+        // missing host or a slightly negative fraction during a Newton iteration.
+        const auto capped = [](Scalar limit, Scalar component, Scalar host) {
+            return host > 0 ? std::min(limit, std::max(component / host, Scalar{0})) : limit;
+        };
+
+        const bool oil_gas = FluidSystem::phaseIsActive(oil) && FluidSystem::phaseIsActive(gas);
+        const bool water_gas = FluidSystem::phaseIsActive(water) && FluidSystem::phaseIsActive(gas);
+        Scalar rs = 0, rv = 0, rsw = 0, rvw = 0;
+        if constexpr (compositionSwitchEnabled) {
+            if (oil_gas && FluidSystem::enableDissolvedGas()) {
+                rs = capped(FluidSystem::saturatedDissolutionFactor(fs, oil, region),
+                            surface[gas], surface[oil]);
+            }
+            if (oil_gas && FluidSystem::enableVaporizedOil()) {
+                // For the gas phase saturatedDissolutionFactor returns Rv, not Rvw.
+                rv = capped(FluidSystem::saturatedDissolutionFactor(fs, gas, region),
+                            surface[oil], surface[gas]);
+            }
+        }
+        if constexpr (has_disgas_in_water) {
+            if (water_gas && FluidSystem::enableDissolvedGasInWater()) {
+                assert(!oil_gas);
+                rsw = capped(FluidSystem::saturatedDissolutionFactor(fs, water, region),
+                             surface[gas], surface[water]);
+            }
+        }
+        if constexpr (has_watVapor) {
+            if (water_gas && FluidSystem::enableVaporizedWater()) {
+                rvw = capped(FluidSystem::saturatedVaporizationFactor(fs, gas, region),
+                             surface[water], surface[gas]);
+            }
+        }
+
+        // Fall back to uncoupled volumes when the split is singular. Use the
+        // same factors for the phase volumes and the PVT evaluation below.
+        if (rs * rv >= 1) {
+            OpmLog::debug(fmt::format("Ignoring singular oil/gas split in well {} (Rs {}, Rv {})",
+                                      this->name(), rs, rv));
+            rs = rv = 0;
+        }
+        if (rsw * rvw >= 1) {
+            OpmLog::debug(fmt::format("Ignoring singular water/gas split in well {} (Rsw {}, Rvw {})",
+                                      this->name(), rsw, rvw));
+            rsw = rvw = 0;
+        }
+        if constexpr (compositionSwitchEnabled) {
+            fs.setRs(rs);
+            fs.setRv(rv);
+        }
+        if constexpr (has_disgas_in_water) {
+            fs.setRsw(rsw);
+        }
+        if constexpr (has_watVapor) {
+            fs.setRvw(rvw);
+        }
+
+        PhaseValues<Scalar> inv_b;
+        inv_b.fill(1);
+        for (unsigned phase = 0; phase < FluidSystem::numPhases; ++phase) {
+            if (FluidSystem::phaseIsActive(phase)) {
+                inv_b[phase] = FluidSystem::inverseFormationVolumeFactor(fs, phase, region);
+            }
+        }
+
+        Scalar solvent_volume = 0;
         if constexpr (has_solvent) {
-            const unsigned pvtRegionIdx = fluid_state.pvtRegionIndex();
-            const ValueType solventInvB =
-                SolventModule::solventInverseFormationVolumeFactor(pvtRegionIdx, temperature, pressure);
-            const Scalar solventRefDensity = SolventModule::solventReferenceDensity(pvtRegionIdx);
-            if (SolventModule::isCO2Sol() || SolventModule::isH2Sol()) {
-                // compute and set dissolved solvent in water (rsSolw)
-                ValueType rsSolw = SolventModule::solubilityLimit(pvtRegionIdx, temperature, pressure,
-                                                                  ValueType(saltConcentration));
-                // Only the solvent that is actually present can dissolve. Cap by the
-                // solvent to water surface volume ratio, mirroring the rs/rsw capping
-                // above, so the free solvent volume below stays non-negative.
-                if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
-                    const unsigned waterCompIdx =
-                        FluidSystem::canonicalToActiveCompIdx(FluidSystem::waterCompIdx);
-                    if (fluid_composition[waterCompIdx] > 0.0) {
-                        const ValueType max_possible_rsSolw =
-                            std::max(fluid_composition[Indices::contiSolventEqIdx]
-                                         / fluid_composition[waterCompIdx],
-                                     zero_value);
-                        rsSolw = std::min(rsSolw, max_possible_rsSolw);
-                    }
-                }
-                fluid_state.setRsSolw(rsSolw);
+            Scalar free_solvent = getValue(fractions[Indices::contiSolventEqIdx]);
+            if (FluidSystem::phaseIsActive(water) &&
+                (SolventModule::isCO2Sol() || SolventModule::isH2Sol()))
+            {
+                const auto limit = SolventModule::solubilityLimit(region, temperature, pressure,
+                                                                  saltConcentration);
+                const Scalar rsSolw = capped(limit, free_solvent, surface[water]);
+                free_solvent -= rsSolw * surface[water];
 
-                // update water phase invB using brine PVT, matching solventPvtUpdate_()
-                if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
-                    if (SolventModule::isCO2Sol()) {
-                        const auto& brineCo2Pvt = SolventModule::brineCo2Pvt();
-                        const auto bw = brineCo2Pvt.inverseFormationVolumeFactor(pvtRegionIdx, temperature, pressure, rsSolw);
-                        fluid_state.setInvB(FluidSystem::waterPhaseIdx, bw);
-                    } else {
-                        const auto& brineH2Pvt = SolventModule::brineH2Pvt();
-                        const auto bw = brineH2Pvt.inverseFormationVolumeFactor(pvtRegionIdx, temperature, pressure, rsSolw);
-                        fluid_state.setInvB(FluidSystem::waterPhaseIdx, bw);
-                    }
-                }
-            } else {
-                // Keep rsSolw defined for every fluid state that stores it, so the
-                // dissolved solvent below and any later use see a sized value.
-                fluid_state.setRsSolw(zero_value);
+                // Account for the dissolved solvent in the brine PVT.
+                const auto brineInvB = [&](const auto& pvt) {
+                    return pvt.inverseFormationVolumeFactor(region, temperature, pressure, rsSolw);
+                };
+                inv_b[water] = SolventModule::isCO2Sol()
+                    ? brineInvB(SolventModule::brineCo2Pvt())
+                    : brineInvB(SolventModule::brineH2Pvt());
             }
-            fluid_state.setSolventInvB(solventInvB);
-            fluid_state.setSolventDensity(solventInvB * solventRefDensity);
+            solvent_volume = free_solvent /
+                SolventModule::solventInverseFormationVolumeFactor(region, temperature, pressure);
         }
 
-        // Gas dissolves in water only without an oil phase (see BlackOilFluidSystem::initFromState()).
-        assert(!(both_oil_gas && has_disgas_in_water && FluidSystem::enableDissolvedGasInWater()) &&
-               "dissolved gas in water together with an oil phase is not supported");
-
-        // Without a consistent split of the coupled components, continue as if the phases
-        // do not exchange them.
-        if (both_oil_gas) {
-            if (const ValueType d = 1.0 - fluid_state.Rv() * fluid_state.Rs(); d <= 0.0) {
-                OpmLog::debug(
-                    fmt::format("Problematic d value {} obtained for well {}"
-                                " during createFluidState with rs {}"
-                                ", rv {}. Continue as if no dissolution (rs = 0) and"
-                                " vaporization (rv = 0).",
-                                getValue(d),
-                                this->name(),
-                                getValue(fluid_state.Rs()),
-                                getValue(fluid_state.Rv())));
-                if constexpr (compositionSwitchEnabled) {
-                    fluid_state.setRs(zero_value);
-                    fluid_state.setRv(zero_value);
-                }
-                fluid_state.setInvB(FluidSystem::oilPhaseIdx,
-                                    FluidSystem::inverseFormationVolumeFactor(fluid_state, FluidSystem::oilPhaseIdx, fluid_state.pvtRegionIndex()));
-                fluid_state.setInvB(FluidSystem::gasPhaseIdx,
-                                    FluidSystem::inverseFormationVolumeFactor(fluid_state, FluidSystem::gasPhaseIdx, fluid_state.pvtRegionIndex()));
-            }
-        } else if (both_water_gas) {
-            if (const ValueType d = 1.0 - fluid_state.Rvw() * fluid_state.Rsw(); d <= 0.0) {
-                OpmLog::debug(fmt::format("Problematic d value {} obtained for well {}"
-                                          " during createFluidState with rsw {}"
-                                          ", rvw {}. Continue as if no dissolution (rsw = 0)"
-                                          " and vaporization (rvw = 0).",
-                                          getValue(d),
-                                          this->name(),
-                                          getValue(fluid_state.Rsw()),
-                                          getValue(fluid_state.Rvw())));
-                if constexpr (has_disgas_in_water) {
-                    fluid_state.setRsw(zero_value);
-                }
-                if constexpr (has_watVapor) {
-                    fluid_state.setRvw(zero_value);
-                }
-                fluid_state.setInvB(FluidSystem::waterPhaseIdx,
-                                    FluidSystem::inverseFormationVolumeFactor(fluid_state, FluidSystem::waterPhaseIdx, fluid_state.pvtRegionIndex()));
-                fluid_state.setInvB(FluidSystem::gasPhaseIdx,
-                                    FluidSystem::inverseFormationVolumeFactor(fluid_state, FluidSystem::gasPhaseIdx, fluid_state.pvtRegionIndex()));
-            }
-        }
-
-        PhaseValues<ValueType> surface_volumes;
-        surface_volumes.fill(zero_value);
-        PhaseValues<ValueType> inv_b;
-        inv_b.fill(ValueType{1.0});
-        for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
-            if (!FluidSystem::phaseIsActive(phaseIdx)) {
-                continue;
-            }
-            const unsigned activeCompIdx = FluidSystem::canonicalToActiveCompIdx(
-                FluidSystem::solventComponentIndex(phaseIdx));
-            surface_volumes[phaseIdx] = fluid_composition[activeCompIdx];
-            inv_b[phaseIdx] = fluid_state.invB(phaseIdx);
-        }
-        const auto volumes = freePhaseVolumes(surface_volumes, inv_b,
-                                              both_oil_gas ? fluid_state.Rs() : zero_value,
-                                              both_oil_gas ? fluid_state.Rv() : zero_value,
-                                              both_water_gas ? fluid_state.Rsw() : zero_value,
-                                              both_water_gas ? fluid_state.Rvw() : zero_value);
-        // total volume per 1 unit of surface volume
-        ValueType total_volume = std::accumulate(volumes.begin(), volumes.end(), zero_value);
-
-        [[maybe_unused]] ValueType solvent_volume {0.0};
-        if constexpr (has_solvent) {
-            // the solvent component includes the solvent dissolved in water
-            // (see BlackOilSolventModule::addStorage()), which takes no free solvent volume
-            ValueType free_solvent = fluid_composition[Indices::contiSolventEqIdx];
-            if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
-                const unsigned waterCompIdx =
-                    FluidSystem::canonicalToActiveCompIdx(FluidSystem::waterCompIdx);
-                free_solvent -= fluid_state.rsSolw() * fluid_composition[waterCompIdx];
-            }
-            solvent_volume = free_solvent / fluid_state.solventInvB();
-            total_volume += solvent_volume;
-        }
-
-        for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
-            if (!FluidSystem::phaseIsActive(phaseIdx)) {
-                continue;
-            }
-            fluid_state.setSaturation(phaseIdx, volumes[phaseIdx] / total_volume);
-
-            typename FluidSystem::template ParameterCache<ValueType> paramCache;
-            paramCache.setPvtRegionIndex(fluid_state.pvtRegionIndex());
-            paramCache.updatePhase(fluid_state, phaseIdx);
-            fluid_state.setDensity(phaseIdx,
-                                   FluidSystem::density(fluid_state, paramCache, phaseIdx));
-            if constexpr (has_energy) {
-                fluid_state.setEnthalpy(phaseIdx,
-                                        FluidSystem::enthalpy(fluid_state, paramCache, phaseIdx));
-            }
-        }
-
-        // For CO2/H2 solvents, override the water density with the brine PVT computation
-        // since FluidSystem::density() in the loop above doesn't account for dissolved solvent.
-        // This matches the behavior in solventPvtUpdate_().
-        if constexpr (has_solvent) {
-            if ((SolventModule::isCO2Sol() || SolventModule::isH2Sol())
-                && FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
-                const unsigned pvtRegionIdx = fluid_state.pvtRegionIndex();
-                const auto rsSolw = fluid_state.rsSolw();
-                const auto bw = fluid_state.invB(FluidSystem::waterPhaseIdx);
-                if (SolventModule::isCO2Sol()) {
-                    const auto& brineCo2Pvt = SolventModule::brineCo2Pvt();
-                    fluid_state.setDensity(FluidSystem::waterPhaseIdx,
-                                           bw * brineCo2Pvt.waterReferenceDensity(pvtRegionIdx)
-                                               + rsSolw * bw * brineCo2Pvt.gasReferenceDensity(pvtRegionIdx));
-                } else {
-                    const auto& brineH2Pvt = SolventModule::brineH2Pvt();
-                    fluid_state.setDensity(FluidSystem::waterPhaseIdx,
-                                           bw * brineH2Pvt.waterReferenceDensity(pvtRegionIdx)
-                                               + rsSolw * bw * brineH2Pvt.gasReferenceDensity(pvtRegionIdx));
-                }
-            }
-        }
-
-        if constexpr (has_solvent) {
-            fluid_state.setSolventSaturation(solvent_volume / total_volume);
-        }
-
-        return {std::move(fluid_state), std::move(total_volume)};
+        const auto volumes = freePhaseVolumes(surface, inv_b, rs, rv, rsw, rvw);
+        return std::accumulate(volumes.begin(), volumes.end(), Scalar{0}) + solvent_volume;
     }
-
 
 } // namespace Opm
 
