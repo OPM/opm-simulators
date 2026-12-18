@@ -53,6 +53,7 @@ namespace Opm {
 #include <opm/simulators/wells/PerforationData.hpp>
 #include <opm/simulators/wells/WellInterfaceIndices.hpp>
 #include <opm/simulators/wells/WellProdIndexCalculator.hpp>
+#include <opm/simulators/wells/WellSolveDamping.hpp>
 #include <opm/simulators/wells/WellState.hpp>
 
 #include <opm/simulators/timestepping/ConvergenceReport.hpp>
@@ -479,6 +480,8 @@ protected:
     int number_of_well_reopenings_{0};
     // highest lift gas rate at which the well was stopped as it could not operate in this time step
     std::optional<Scalar> max_inoperable_alq_{};
+    // damping of the inner solve under THP control
+    WellSolveDamping<Scalar> solve_damping_{};
 
     Scalar wpolymer() const;
     Scalar wfoam() const;
@@ -533,6 +536,35 @@ protected:
                                        const Well::ProductionControls& prod_controls,
                                        const GroupStateHelperType& groupStateHelper,
                                        WellStateType& well_state);
+
+    //! \brief Whether the well is under THP control.
+    //! \param well_state State of the wells.
+    //! \return True if the current control mode of the well is THP.
+    bool underThpControl(const WellStateType& well_state) const;
+
+    //! \brief Whether a producer under THP control is far above the rate where its lift curve becomes too steep.
+    //!
+    //! Below that rate the well is not stable. This is the stability test of solveWellWithOperabilityCheck(),
+    //! at half the current rates. If the well is stable there, it is stable at all rates above, as long as the
+    //! lift curve is convex. Newton's method then finds the stable solution, and damping only makes it slower.
+    //!
+    //! \param well_state State of the wells at the current iterate.
+    //! \param summary_state Summary state, for the THP limit.
+    //! \return True if the well is stable at half its rates. Always true for an injector, which has no such test.
+    bool isFarFromUnstableRates(const WellStateType& well_state,
+                                const SummaryState& summary_state) const;
+
+    //! \brief The factor 1 / delta of the term that damps the inner solve, see WellSolveDamping.
+    //!
+    //! The residual and the well state are those of the whole well, so the factor is the same on all its processes.
+    //!
+    //! \param residual_norm Largest scaled residual of the mass balances at the current iterate.
+    //! \param well_state State of the wells at the current iterate.
+    //! \param summary_state Summary state, for the THP limit.
+    //! \return The factor, or zero if the term is left out for the rest of this solve.
+    Scalar dampingFactor(const Scalar residual_norm,
+                         const WellStateType& well_state,
+                         const SummaryState& summary_state);
 
     std::optional<Scalar>
     estimateOperableBhp(const Simulator& ebos_simulator,

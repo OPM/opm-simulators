@@ -994,6 +994,49 @@ namespace Opm
     }
 
     template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    underThpControl(const WellStateType& well_state) const
+    {
+        const auto& ws = well_state.well(this->index_of_well_);
+        return this->isInjector() ? ws.injection_cmode == Well::InjectorCMode::THP
+                                  : ws.production_cmode == Well::ProducerCMode::THP;
+    }
+
+    template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    isFarFromUnstableRates(const WellStateType& well_state,
+                           const SummaryState& summary_state) const
+    {
+        if (!this->isProducer()) {
+            return true;
+        }
+        // Next to the first unstable rate the Newton step is very long. A factor two is well away from it.
+        constexpr Scalar part_of_rates = 0.5;
+        auto rates = well_state.well(this->index_of_well_).surface_rates;
+        this->adaptRatesForVFP(rates);
+        for (auto& rate : rates) {
+            rate *= part_of_rates;
+        }
+        // the stability test needs three phases
+        return rates.size() != 3
+            || WellBhpThpCalculator(*this).isStableSolution(well_state, this->well_ecl_, rates, summary_state);
+    }
+
+    template<typename TypeTag>
+    typename WellInterface<TypeTag>::Scalar
+    WellInterface<TypeTag>::
+    dampingFactor(const Scalar residual_norm,
+                  const WellStateType& well_state,
+                  const SummaryState& summary_state)
+    {
+        return this->solve_damping_.inverseDelta(residual_norm,
+                                                 [this, &well_state, &summary_state]
+                                                 { return this->isFarFromUnstableRates(well_state, summary_state); });
+    }
+
+    template<typename TypeTag>
     std::optional<typename WellInterface<TypeTag>::Scalar>
     WellInterface<TypeTag>::
     estimateOperableBhp(const Simulator& simulator,
