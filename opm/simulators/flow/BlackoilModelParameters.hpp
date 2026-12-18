@@ -129,6 +129,7 @@ struct ShutUnsolvableWells { static constexpr bool value = true; };
 struct AlternativeWellRateInit { static constexpr bool value = true; };
 struct StrictOuterIterWells { static constexpr int value = 6; };
 struct StrictInnerIterWells { static constexpr int value = 40; };
+struct DampInnerWellIterationsUnderThp { static constexpr bool value = false; };
 
 template<class Scalar>
 struct RegularizationFactorWells { static constexpr Scalar value = 100.0; };
@@ -267,6 +268,9 @@ public:
 
     /// Strict inner iteration number for wells
     int strict_inner_iter_wells_;
+
+    /// Whether to damp the inner iterations of wells under THP control, see WellSolveDamping
+    bool damp_inner_well_iterations_under_thp_;
 
     /// Newton iteration where wells are stricly convergent
     int strict_outer_iter_wells_;
