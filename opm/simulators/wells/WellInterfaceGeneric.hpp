@@ -132,6 +132,10 @@ public:
 
     bool wellIsStopped() const { return this->wellStatus_ == Well::Status::STOP; }
 
+    /// While set, updateWellControl and updateWellControlAndStatusLocalIteration keep the control.
+    void setControlFrozen(const bool frozen) { this->control_frozen_ = frozen; }
+    bool controlFrozen() const { return this->control_frozen_; }
+
     int currentStep() const { return this->current_step_; }
 
     int pvtRegionIdx() const { return pvtRegionIdx_; }
@@ -180,7 +184,9 @@ public:
 
     // Note:: for multisegment wells, bhp is actually segment pressure in practice based on observation
     // it might change in the future
-    Scalar getInjMult(const int local_perf_index, const Scalar bhp, const Scalar perf_pres, DeferredLogger& dlogger) const;
+    // dmult_dpres, if given, receives the multiplier's derivative with respect to the pressure it is evaluated at
+    Scalar getInjMult(const int local_perf_index, const Scalar bhp, const Scalar perf_pres, DeferredLogger& dlogger,
+                      Scalar* dmult_dpres = nullptr) const;
 
     // whether a well is specified with a non-zero and valid VFP table number
     bool isVFPActive(DeferredLogger& deferred_logger) const;
@@ -246,6 +252,10 @@ public:
     {
         inj_fc_multiplier_ = inj_fc_multiplier;
     }
+
+    //! \brief Filter-cake (WINJDAM) multipliers per local perforation; empty without filtration.
+    const std::vector<Scalar>& filterCakeMultipliers() const
+    { return inj_fc_multiplier_; }
 
     void resetWellOperability();
 
@@ -563,6 +573,7 @@ protected:
     std::vector<int> saturation_table_number_;
 
     Well::Status wellStatus_;
+    bool control_frozen_ = false;
 
     Scalar gravity_;
     Scalar wsolvent_;

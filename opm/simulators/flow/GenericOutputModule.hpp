@@ -470,7 +470,18 @@ protected:
                         const bool forceRestartFieldAllocation,
                         const EclHysteresisConfig* hysteresisConfig,
                         unsigned numOutputNnc = 0,
-                        std::map<std::string, int> rstKeywords = {});
+                        std::map<std::string, int> rstKeywords = {},
+                        unsigned auxDofCount = 0);
+
+    /*!
+     * \brief Extend the reporting regions over the auxiliary degrees of freedom.
+     *
+     * The region arrays come from the field properties over the grid.  An auxiliary cell
+     * belongs to a region all the same -- a numerical aquifer takes the regions of the
+     * cell its AQUNUM record names -- and it has to, or its contribution to the field and
+     * region totals has nowhere to go.
+     */
+    void extendRegionsForAuxiliaryDofs(const std::vector<int>& hostCartesianIndex);
 
     /// Allocate the buffers a derived module owns.  Called while the restart
     /// keywords are being handled, so that a keyword consumed here is marked
@@ -507,6 +518,10 @@ protected:
                        const ScalarBuffer& values);
 
     static Scalar sum(const ScalarBuffer& v);
+
+    // Rebuild the inter-region flow map from regions_ once those are on the
+    // leaf grid; the constructor built it from the input-grid arrays.
+    void setupInterRegionFlowsOnLeaf_(const std::size_t numLeafCells);
 
     void setupBlockData(std::function<bool(int)> isCartIdxOnThisRank);
     void setupExtraBlockData(const std::size_t        reportStepNum,

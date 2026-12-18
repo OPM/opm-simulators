@@ -201,6 +201,9 @@ namespace Opm
         if (stoppedOrZeroRateTarget(groupStateHelper)) {
             return false;
         }
+        if (this->controlFrozen()) {
+            return false;
+        }
 
         const auto& summaryState = simulator.vanguard().summaryState();
         const auto& schedule = simulator.vanguard().schedule();
@@ -416,7 +419,7 @@ namespace Opm
                 return true;
             } else {
                 bool changed = false;
-                if (!fixed_control) {
+                if (!fixed_control && !this->controlFrozen()) {
                     // When solving_with_zero_rate=true, fixed_control=true, so this block should never
                     // be entered.
                     if (solving_with_zero_rate) {
@@ -2276,6 +2279,9 @@ namespace Opm
 
         // Solve quadratic equations for connection rates satisfying the ipr and the flow-dependent skin.
         // If more than one solution, pick the one corresponding to lowest absolute rate (smallest skin).
+        if (ws.perf_data.ecl_index[perf] == AUX_PERFORATION_ECL_INDEX) {
+            return; // no schedule connection, no flow-dependent skin data
+        }
         const auto& connection = this->well_ecl_.getConnections()[ws.perf_data.ecl_index[perf]];
         const Scalar Kh = connection.Kh();
         const Scalar scaling = std::numbers::pi * Kh * connection.wpimult();
@@ -2376,6 +2382,11 @@ namespace Opm
                                     rv, getValue(intQuants.fluidState().Rvw()));
         };
 
+        if (ws.perf_data.ecl_index[perf] == AUX_PERFORATION_ECL_INDEX) {
+            // No schedule connection, so no D-factor data either.
+            return 0.0;
+        }
+
         const auto& connection = this->well_ecl_.getConnections()
             [ws.perf_data.ecl_index[perf]];
 
@@ -2390,10 +2401,17 @@ namespace Opm
                                            SingleWellStateType& ws) const
     {
         auto connCF = [&connIx = std::as_const(ws.perf_data.ecl_index),
-                       &conns = this->well_ecl_.getConnections()]
+                       &conns = this->well_ecl_.getConnections(),
+                       &wi = std::as_const(this->well_index_)]
             (const int perf)
         {
-            return conns[connIx[perf]].CF();
+            // A perforation of an auxiliary degree of freedom has no schedule
+            // connection; its factor is the one it was registered with.
+            if (connIx[perf] == AUX_PERFORATION_ECL_INDEX) {
+                return wi[perf];
+            }
+
+            return static_cast<Scalar>(conns[connIx[perf]].CF());
         };
 
         auto obtain = [](const Eval& value)
@@ -2467,10 +2485,16 @@ namespace Opm
         const auto& intQuants = simulator.model().intensiveQuantities(cell_idx, /*timeIdx=*/0);
         const auto& materialLawManager = simulator.problem().materialLawManager();
 
+        // The material law manager covers grid elements only; outside the grid, use
+        // the cell's own mobility.
+        const bool isAuxiliaryDof =
+            static_cast<unsigned>(cell_idx) >= simulator.model().numGridDof();
+
         // either use mobility of the perforation cell or calculate its own
         // based on passing the saturation table index
         const int satid = this->saturation_table_number_[local_perf_index] - 1;
-        const int satid_elem = materialLawManager.satnumRegionIdx(cell_idx);
+        const int satid_elem = isAuxiliaryDof ? satid
+            : materialLawManager.satnumRegionIdx(cell_idx);
         if (satid == satid_elem) { // the same saturation number is used. i.e. just use the mobilty from the cell
             for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
                 if (!FluidSystem::phaseIsActive(phaseIdx)) {
@@ -2516,9 +2540,9 @@ namespace Opm
 
         if (this->isInjector() && !this->inj_fc_multiplier_.empty()) {
             const auto perf_ecl_index = this->perforationData()[local_perf_index].ecl_index;
-            const auto& connections = this->well_ecl_.getConnections();
-            const auto& connection = connections[perf_ecl_index];
-            if (connection.filterCakeActive()) {
+            // Aux perforations have no schedule connection.
+            if (perf_ecl_index != AUX_PERFORATION_ECL_INDEX
+                && this->well_ecl_.getConnections()[perf_ecl_index].filterCakeActive()) {
                 std::ranges::transform(mob, mob.begin(),
                                        [mult = this->inj_fc_multiplier_[local_perf_index]]
                                        (const auto val)
