@@ -427,6 +427,8 @@ public:
                               rcGroupRates ? &(*rcGroupRates) : nullptr,
                               restartOnlyVectors);
         }
+
+        this->broadcastReservoirCouplingSlaveUdqState_();
     }
 
     //! \brief Writes the initial FIP report as configured in RPTSOL.
@@ -879,6 +881,33 @@ private:
         }
 #endif
         return std::nullopt;
+    }
+
+    /// Reservoir coupling slave: give every rank the UDQ state of the I/O
+    /// rank.  The end-of-step UDQ evaluation in evalSummary() runs on the
+    /// I/O rank only, and only the summary state is broadcast from there.
+    /// The slave re-evaluates its group and field level UDQs on all ranks
+    /// ahead of the well solve (BlackoilWellModelRescoup::
+    /// evalGroupAndFieldUDQs()), and a DEFINE reading another UDQ takes that
+    /// value from the UDQ state.  With a stale UDQ state the other ranks
+    /// would turn such a UDQ into undefined, overwriting the correct value
+    /// broadcast in the summary state, and a UDA built on it, e.g. a WCONINJE
+    /// rate, would read zero on those ranks.
+    void broadcastReservoirCouplingSlaveUdqState_()
+    {
+#if defined(RESERVOIR_COUPLING_ENABLED) && HAVE_MPI
+        if (! this->collectOnIORank_.isParallel()) {
+            return;
+        }
+
+        using WellModelType = std::remove_cvref_t<
+            decltype(simulator_.problem().wellModel())>;
+        if constexpr (requires(WellModelType& wm) { wm.isReservoirCouplingSlave(); }) {
+            if (simulator_.problem().wellModel().isReservoirCouplingSlave()) {
+                eclBroadcast(this->simulator_.vanguard().grid().comm(), this->udqState());
+            }
+        }
+#endif
     }
 
     void prepareLocalCellData(const bool isSubStep,
