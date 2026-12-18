@@ -385,7 +385,7 @@ partiallySupported()
          {
             "EHYSTR",
             {
-               {2,{true, allow_values<int> {0, 1, 2, 3, 4}, "EHYSTR(HYSTMOD): only Carlson or Killough Hysteresis Models supported (0,1 or 2,3,4)"}}, // relative_perm_hyst
+               {2,{true, allow_values<int> {0, 1, 2, 3, 4, 10}, "EHYSTR(HYSTMOD): only Carlson, Killough or Spiteri (SPHYST) Hysteresis Models supported (0,1 or 2,3,4 or 10)"}}, // relative_perm_hyst
             },
          },
          {
