@@ -492,6 +492,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_aqantrc_flow_keyword.cpp
   tests/test_blackoil_amg.cpp
   tests/test_blackoilprimaryvariables.cpp
+  tests/test_boundary_heat.cpp
   tests/test_compequil.cpp
   tests/test_compequil_solvd.cpp
   tests/test_compositional_cpr_weights.cpp
@@ -572,7 +573,6 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_SatfuncConsistencyCheckManager.cpp
   tests/test_standardwell_energy.cpp
   tests/test_stoppedwells.cpp
-  tests/test_boundary_heat.cpp
   tests/test_tarjan.cpp
   tests/test_ThreePointHorizontalSatfuncConsistencyChecks.cpp
   tests/test_timer.cpp
@@ -739,6 +739,7 @@ endif()
 list (APPEND TEST_DATA_FILES
   tests/aquifer_outflow.DATA
   tests/blackoilintensivequantities_gpu.DATA
+  tests/BOUNDARY_HEAT.DATA
   tests/COMP_EXPLICIT_DRY_SOIL.DATA
   tests/COMP_EXPLICIT_INVALID_TEMPERATURE.DATA
   tests/COMP_EXPLICIT_SATURATIONS_OVERFULL.DATA
@@ -767,7 +768,6 @@ list (APPEND TEST_DATA_FILES
   tests/VFPPROD1
   tests/VFPPROD2
   tests/msw.data
-  tests/BOUNDARY_HEAT.DATA
   tests/TESTTIMER.DATA
   tests/TESTWELLMODEL.DATA
   tests/WELL_ENERGY_COUPLING.DATA
