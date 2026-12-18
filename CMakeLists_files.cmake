@@ -492,6 +492,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_aqantrc_flow_keyword.cpp
   tests/test_blackoil_amg.cpp
   tests/test_blackoilprimaryvariables.cpp
+  tests/test_boundary_heat.cpp
   tests/test_compequil.cpp
   tests/test_compequil_solvd.cpp
   tests/test_compositional_cpr_weights.cpp
@@ -739,6 +740,7 @@ endif()
 list (APPEND TEST_DATA_FILES
   tests/aquifer_outflow.DATA
   tests/blackoilintensivequantities_gpu.DATA
+  tests/BOUNDARY_HEAT.DATA
   tests/COMP_EXPLICIT_DRY_SOIL.DATA
   tests/COMP_EXPLICIT_INVALID_TEMPERATURE.DATA
   tests/COMP_EXPLICIT_SATURATIONS_OVERFULL.DATA

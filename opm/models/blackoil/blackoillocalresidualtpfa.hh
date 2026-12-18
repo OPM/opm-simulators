@@ -673,10 +673,35 @@ public:
         }
     }
 
+    /*!
+     * \brief Flux through a boundary face of type RATE.
+     *
+     * The mass rates are the given ones. If the run has heat, the heat that the mass
+     * carries is added.
+     *
+     * \param bdyFlux Flux of each conserved quantity per face area, positive out of the
+     *                domain (output)
+     * \param bdyInfo Boundary condition of the face. The mass rate, the temperature and
+     *                the PVT region are used
+     * \param insideIntQuants Intensive quantities of the cell. Fluid that leaves takes
+     *                        the enthalpy of the cell with it, and fluid that enters has
+     *                        the temperature of the cell if the boundary has none
+     */
     template <class BoundaryConditionData>
-    static void computeBoundaryFluxRate(RateVector& bdyFlux, const BoundaryConditionData& bdyInfo)
+    static void computeBoundaryFluxRate(RateVector& bdyFlux,
+                                        const BoundaryConditionData& bdyInfo,
+                                        const IntensiveQuantities& insideIntQuants)
     {
         bdyFlux.setMassRate(bdyInfo.massRate, bdyInfo.pvtRegionIdx);
+
+        if constexpr (enableFullyImplicitThermal) {
+            EnergyModule::addHeatFlux
+                (bdyFlux,
+                 EnergyModule::boundaryMassRateHeat(bdyInfo.massRate,
+                                                    insideIntQuants.fluidState(),
+                                                    bdyInfo.temperature,
+                                                    bdyInfo.pvtRegionIdx));
+        }
     }
 
     template <class BoundaryConditionData>
@@ -853,7 +878,7 @@ public:
                 bdyFlux = 0.0;
                 break;
             case BCType::RATE:
-                computeBoundaryFluxRate(bdyFlux, bdyInfo);
+                computeBoundaryFluxRate(bdyFlux, bdyInfo, insideIntQuants);
                 break;
             case BCType::FREE:
             case BCType::DIRICHLET:

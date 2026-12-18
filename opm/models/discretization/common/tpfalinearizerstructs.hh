@@ -22,6 +22,7 @@
  */
 
 #include <cassert>
+#include <optional>
 #include <vector>
 
 #include <opm/common/Exceptions.hpp>
@@ -94,6 +95,7 @@ struct BoundaryConditionData {
     double faceArea;
     double faceZCoord;
     ScalarFluidState exFluidState;
+    std::optional<double> temperature; // none if the boundary record has no temperature
 };
 
 template <class BoundaryConditionData>
@@ -179,7 +181,8 @@ namespace gpuistl {
                     info.bcdata.boundaryFaceIndex,
                     info.bcdata.faceArea,
                     info.bcdata.faceZCoord,
-                    info.bcdata.exFluidState.withOtherFluidSystem(dynamicGpuFluidSystemPtr)}});
+                    info.bcdata.exFluidState.withOtherFluidSystem(dynamicGpuFluidSystemPtr),
+                    info.bcdata.temperature}});
         }
 
         return gpuistl::GpuBuffer<BoundaryInfoTypeGPU>(gpu_boundary_info);

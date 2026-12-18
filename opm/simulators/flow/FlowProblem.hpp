@@ -81,6 +81,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1323,6 +1324,21 @@ public:
         return bcindex_(FaceDir::FromIntersectionIndex(directionId))[globalSpaceIdx];
     }
 
+    //! \brief Temperature of the BCPROP record applied to the given face of a cell, none if
+    //!        there is no record or if it has no temperature.
+    std::optional<double> boundaryTemperature(const unsigned int globalSpaceIdx, const int directionId) const
+    {
+        const int index = this->boundaryConditionIndex(globalSpaceIdx, directionId);
+        if (index == 0) {
+            return std::nullopt;
+        }
+        const auto& bcstate = this->simulator().vanguard().schedule()[this->episodeIndex()].bcstate;
+        if (bcstate.size() == 0) {
+            return std::nullopt;
+        }
+        return bcstate[index].temperature;
+    }
+
     std::pair<BCType, RateVector> boundaryCondition(const unsigned int globalSpaceIdx, const int directionId) const
     {
         OPM_TIMEBLOCK_LOCAL(boundaryCondition, Subsystem::Assembly);
@@ -1372,7 +1388,8 @@ public:
             throw std::logic_error("you need to specify the component when RATE type is set in BC");
             break;
         }
-        //TODO add support for enthalpy rate
+        // The heat of this rate depends on the state of the cell and is added
+        // with the boundary flux.
         return {bc.bctype, rate};
     }
 
