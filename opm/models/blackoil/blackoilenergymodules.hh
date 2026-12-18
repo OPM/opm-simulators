@@ -248,9 +248,17 @@ public:
     /*!
      * \brief Heat that a given mass rate carries through a boundary face.
      *
-     * \param massRate Mass rate of each component per face area, positive out of the domain
+     * Only the rates of oil, gas and water are used. The heat of all other components,
+     * such as solvent and polymer, is not included.
+     *
+     * \param massRate Mass rate of each component per face area [kg/(m^2 s)], positive
+     *                 out of the domain
      * \param insideFluidState Fluid state of the cell
-     * \param boundaryTemperature Temperature of the fluid that enters the domain
+     * \param boundaryTemperature Temperature of the fluid that enters the domain [K]
+     * \param pvtRegionIdx Index of the PVT region of the cell
+     *
+     * \return Heat rate per face area [W/m^2], positive out of the domain, with its
+     *         derivatives with respect to the unknowns of the cell
      */
     template <class MassRate, class FluidState>
     static Evaluation boundaryMassRateHeat(const MassRate& massRate,

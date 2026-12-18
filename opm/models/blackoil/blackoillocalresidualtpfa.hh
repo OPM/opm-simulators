@@ -673,6 +673,19 @@ public:
         }
     }
 
+    /*!
+     * \brief Flux through a boundary face of type RATE.
+     *
+     * The mass rates are the given ones. If the run has heat, the heat that the mass
+     * carries is added.
+     *
+     * \param bdyFlux Flux of each conserved quantity per face area, positive out of the
+     *                domain (output)
+     * \param bdyInfo Boundary condition of the face. The mass rate, the PVT region and
+     *                the temperature of the external fluid state are used
+     * \param insideIntQuants Intensive quantities of the cell. Fluid that leaves takes
+     *                        the enthalpy of the cell with it
+     */
     template <class BoundaryConditionData>
     static void computeBoundaryFluxRate(RateVector& bdyFlux,
                                         const BoundaryConditionData& bdyInfo,
