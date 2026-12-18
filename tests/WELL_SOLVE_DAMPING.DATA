@@ -1,0 +1,135 @@
+-- This deck is used by test_wellsolvedamping_solution.cpp.
+-- Two oil producers with the same lift curve, a standard and a multisegment
+-- well, each in its own cell at 250 bar. Both produce about 2 m3/d per bar.
+-- The lift curve at THP 10 bar falls up to 200 m3/d and rises after that. It
+-- meets the inflow at about 30 m3/d, where the wells are not stable, and at
+-- about 215 m3/d and 142 bar, where they are stable.
+RUNSPEC
+
+DIMENS
+ 2 1 1 /
+
+OIL
+GAS
+WATER
+METRIC
+
+TABDIMS
+/
+
+WELLDIMS
+ 2 1 1 2 /
+
+WSEGDIMS
+ 1 4 1 /
+
+VFPPDIMS
+ 5 2 2 2 1 1 /
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 2*100 /
+DY
+ 2*100 /
+DZ
+ 2*10 /
+TOPS
+ 2*2000 /
+PORO
+ 2*0.3 /
+PERMX
+ 2*1000 /
+PERMY
+ 2*1000 /
+PERMZ
+ 2*100 /
+
+PROPS
+
+SWOF
+ 0.2 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+
+SGOF
+ 0.0 0.0 1.0 0.0
+ 0.8 1.0 0.0 0.0 /
+
+PVTW
+ 200 1.0 4.0E-5 0.5 0.0 /
+
+PVDO
+ 100 1.01 1.0
+ 300 1.00 1.0 /
+
+PVDG
+ 100 0.0110 0.015
+ 300 0.0040 0.025 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 200 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 2*250 /
+SWAT
+ 2*0.2 /
+SGAS
+ 2*0.0 /
+
+SCHEDULE
+
+VFPPROD
+ 1 2005 'OIL' 'WCT' 'GOR' /
+ 10 50 100 200 400 /
+ 10 20 /
+ 0 1 /
+ 0 100 /
+ 0 /
+ 1 1 1 1  260 210 160 140 170 /
+ 1 1 2 1  260 210 160 140 170 /
+ 1 2 1 1  260 210 160 140 170 /
+ 1 2 2 1  260 210 160 140 170 /
+ 2 1 1 1  270 220 170 150 180 /
+ 2 1 2 1  270 220 170 150 180 /
+ 2 2 1 1  270 220 170 150 180 /
+ 2 2 2 1  270 220 170 150 180 /
+/
+
+WELSPECS
+ 'STD' 'G' 1 1 2005 'OIL' /
+ 'MSW' 'G' 2 1 2004 'OIL' /
+/
+
+-- connection factor 2.0 and oil viscosity 1.0: 2 m3/d per bar
+COMPDAT
+ 'STD' 1 1 1 1 'OPEN' 1* 2.0 0.2 /
+ 'MSW' 2 1 1 1 'OPEN' 1* 2.0 0.2 /
+/
+
+WELSEGS
+ 'MSW' 2004 2004 1.0E-5 'ABS' 'HF-' 'HO' /
+ 2 2 1 1 2005 2005 0.15 0.0001 /
+/
+
+COMPSEGS
+ 'MSW' /
+ 2 1 1 1 2000 2010 /
+/
+
+WCONPROD
+ 'STD' 'OPEN' 'THP' 6* 10 1 /
+ 'MSW' 'OPEN' 'THP' 6* 10 1 /
+/
+
+TSTEP
+ 1 /
+
+END

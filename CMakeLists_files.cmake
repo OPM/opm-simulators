@@ -595,6 +595,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_wellmodel.cpp
   tests/test_wellprodindexcalculator.cpp
   tests/test_wellsolvedamping.cpp
+  tests/test_wellsolvedamping_solution.cpp
   tests/test_wellstate.cpp
 )
 
@@ -777,6 +778,7 @@ list (APPEND TEST_DATA_FILES
   tests/TESTWELLMODEL.DATA
   tests/WELL_ENERGY_COUPLING.DATA
   tests/WELL_ENERGY_COUPLING_3P.DATA
+  tests/WELL_SOLVE_DAMPING.DATA
   tests/liveoil.DATA
   tests/capillary.DATA
   tests/capillary_overlap.DATA
