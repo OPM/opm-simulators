@@ -434,6 +434,27 @@ assemblePerforationEq(const int seg,
     }
 }
 
+template<class FluidSystem, class Indices>
+void MultisegmentWellAssemble<FluidSystem,Indices>::
+assembleHeatTransferTerm(const int seg,
+                         const int deriv_seg,
+                         const EvalWell& heat_out,
+                         Equations& eqns1) const
+{
+    /*
+        This method is called from MultisegmentWell::assembleWellEqWithoutIteration.
+        It does *not* need communication.
+    */
+    if constexpr (enable_energy) {
+        MultisegmentWellEquationAccess<Scalar,IndexTraits,numWellEq,Indices::numEq> eqns(eqns1);
+        eqns.residual()[seg][Temperature] += heat_out.value();
+        for (int pv_idx = 0; pv_idx < numWellEq; ++pv_idx) {
+            eqns.D()[seg][deriv_seg][Temperature][pv_idx] +=
+                heat_out.derivative(pv_idx + Indices::numEq);
+        }
+    }
+}
+
 
 #include <opm/simulators/utils/InstantiationIndicesMacros.hpp>
 
