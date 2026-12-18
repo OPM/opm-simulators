@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -285,6 +286,57 @@ BOOST_AUTO_TEST_CASE(ScalarMatchesDenseSolve)
                     BOOST_CHECK_EQUAL(statistics.numComponents, n);
                 }
                 BOOST_CHECK_SMALL(maxDifference(x, expected), 1e-12);
+            }
+        }
+    }
+}
+
+// The solver object orders the cells once and solves many times. Every solve must give the same
+// result as solveReordered(), bit for bit, with single cells, loops solved directly and loops
+// solved by Gauss-Seidel.
+BOOST_AUTO_TEST_CASE(SolverObjectMatchesSolveReordered)
+{
+    std::mt19937 rng(4321);
+    const double dt = 0.7;
+    const int n = 60;
+    for (const bool loops : {false, true}) {
+        auto edges = randomEdges(n, loops, rng);
+        if (loops) {
+            // At least one loop for certain
+            edges.push_back({0, 1, 1.0});
+            edges.push_back({1, 2, 1.0});
+            edges.push_back({2, 0, 1.0});
+        }
+        auto matrix = makeMatrix<1>(symmetricPattern(n, edges));
+        for (int c = 0; c < n; ++c) {
+            matrix[c][c] = randomReal(rng, 0.5, 2.0);
+        }
+        for (const Edge& edge : edges) {
+            matrix[edge.from][edge.from] += dt * edge.flux;
+            matrix[edge.to][edge.from] -= dt * edge.flux;
+        }
+
+        const Opm::UpwindTransportSolver<Matrix<1>> solver(matrix);
+        for (const auto& settings : {alwaysDirect(), alwaysIterate()}) {
+            for (int solve = 0; solve < 3; ++solve) {
+                const auto rhs = randomVectors<1>(2, n, rng);
+                Vectors<1> expected(2, typename Vectors<1>::value_type(n));
+                Vectors<1> x(2, typename Vectors<1>::value_type(n));
+                for (std::size_t q = 0; q < 2; ++q) {
+                    expected[q] = 0.0;
+                    x[q] = 0.0;
+                }
+                const auto expectedStatistics
+                    = Opm::solveReordered(matrix, rhs, expected, settings);
+                const auto statistics = solver.solve(rhs, x, settings);
+                BOOST_CHECK_EQUAL(maxDifference(x, expected), 0.0);
+                BOOST_CHECK_EQUAL(statistics.numComponents, expectedStatistics.numComponents);
+                BOOST_CHECK_EQUAL(statistics.numLoops, expectedStatistics.numLoops);
+                BOOST_CHECK_EQUAL(statistics.largestComponent, expectedStatistics.largestComponent);
+                BOOST_CHECK_EQUAL(statistics.maxIterations, expectedStatistics.maxIterations);
+                if (loops) {
+                    BOOST_CHECK_GT(statistics.numLoops, 0);
+                }
             }
         }
     }
@@ -630,4 +682,330 @@ BOOST_AUTO_TEST_CASE(SolutionGoingToZeroConverges)
     settings.absTolerance = 0.0;
     x[0] = 1.0;
     BOOST_CHECK_THROW(Opm::solveReordered(matrix, rhs, x, settings), std::runtime_error);
+}
+
+namespace
+{
+
+// Vectors of zeros.
+template <int N>
+Vectors<N>
+zeroVectors(std::size_t numVectors, std::size_t n)
+{
+    Vectors<N> vectors(numVectors, typename Vectors<N>::value_type(n));
+    for (auto& vector : vectors) {
+        vector = 0.0;
+    }
+    return vectors;
+}
+
+// The 1x1 matrix of an upwind scheme with storage, for the given flow.
+Matrix<1>
+upwindMatrix(int n, const std::vector<Edge>& edges, double dt, std::mt19937& rng)
+{
+    auto matrix = makeMatrix<1>(symmetricPattern(n, edges));
+    for (int c = 0; c < n; ++c) {
+        matrix[c][c] = randomReal(rng, 0.5, 2.0);
+    }
+    for (const Edge& edge : edges) {
+        matrix[edge.from][edge.from] += dt * edge.flux;
+        matrix[edge.to][edge.from] -= dt * edge.flux;
+    }
+    return matrix;
+}
+
+// The 2x2 matrix of BlocksWithOppositeFlowMatchDenseSolve: the components flow in opposite
+// directions and are coupled in each cell, so the cells form loops.
+Matrix<2>
+oppositeFlowMatrix(int n, double dt, std::mt19937& rng)
+{
+    const auto edges0 = randomEdges(n, false, rng);
+    auto edges1 = randomEdges(n, false, rng);
+    for (auto& edge : edges1) {
+        std::swap(edge.from, edge.to);
+    }
+    auto allEdges = edges0;
+    allEdges.insert(allEdges.end(), edges1.begin(), edges1.end());
+    auto matrix = makeMatrix<2>(symmetricPattern(n, allEdges));
+    for (int c = 0; c < n; ++c) {
+        const double s01 = randomReal(rng, 0.0, 0.5);
+        const double s10 = randomReal(rng, 0.0, 0.5);
+        matrix[c][c][0][0] = randomReal(rng, 0.5, 2.0) + s10;
+        matrix[c][c][1][1] = randomReal(rng, 0.5, 2.0) + s01;
+        matrix[c][c][0][1] = -s01;
+        matrix[c][c][1][0] = -s10;
+    }
+    for (const auto& [component, edges] :
+         std::vector<std::pair<int, const std::vector<Edge>*>> {{0, &edges0}, {1, &edges1}}) {
+        for (const Edge& edge : *edges) {
+            matrix[edge.from][edge.from][component][component] += dt * edge.flux;
+            matrix[edge.to][edge.from][component][component] -= dt * edge.flux;
+        }
+    }
+    return matrix;
+}
+
+// A chain 0 -> 1 -> ... -> n-1 where each cell has half the value of its upstream neighbour plus
+// half its right-hand side: x_c = (rhs_c + x_{c-1}) / 2. A change of the value of a cell is
+// halved in each cell downstream, exactly in floating point.
+Matrix<1>
+halvingChain(int n)
+{
+    std::vector<std::set<int>> pattern(n);
+    for (int c = 1; c < n; ++c) {
+        pattern[c].insert(c - 1);
+    }
+    auto matrix = makeMatrix<1>(pattern);
+    for (int c = 0; c < n; ++c) {
+        matrix[c][c] = 2.0;
+        if (c > 0) {
+            matrix[c][c - 1] = -1.0;
+        }
+    }
+    return matrix;
+}
+
+// solveChanged() with zero thresholds against a full solve of the new right-hand side, over
+// several rounds of changes.
+template <int N>
+void
+checkSolveChangedMatchesSolve(const Matrix<N>& matrix, std::mt19937& rng)
+{
+    const auto n = matrix.N();
+    const Opm::UpwindTransportSolver<Matrix<N>> solver(matrix);
+    const std::vector<double> zero(2 * N, 0.0);
+    for (const auto& settings : {alwaysDirect(), alwaysIterate()}) {
+        const bool direct = settings.maxDirectSize > 1;
+        auto rhs = randomVectors<N>(2, n, rng);
+        auto x = zeroVectors<N>(2, n);
+        BOOST_CHECK_EQUAL(solver.solve(rhs, x, settings).numSolvedCells, static_cast<int>(n));
+        auto propagated = x;
+        for (int round = 0; round < 3; ++round) {
+            std::vector<int> changed;
+            for (int k = 0; k < 3; ++k) {
+                const int row = randomInt(rng, 0, static_cast<int>(n) - 1);
+                changed.push_back(row);
+                for (std::size_t q = 0; q < 2; ++q) {
+                    for (int a = 0; a < N; ++a) {
+                        rhs[q][row][a] = randomReal(rng, 0.0, 1.0);
+                    }
+                }
+            }
+            const auto statistics
+                = solver.solveChanged(rhs, x, propagated, changed, zero, settings);
+            auto expected = zeroVectors<N>(2, n);
+            solver.solve(rhs, expected, settings);
+            if (direct) {
+                BOOST_CHECK_EQUAL(maxDifference(x, expected), 0.0);
+            } else {
+                // Gauss-Seidel loops start from different values, within the tolerance
+                BOOST_CHECK_SMALL(maxDifference(x, expected), 1e-10);
+            }
+            BOOST_CHECK_LE(statistics.numSolvedCells, static_cast<int>(n));
+            // Every change is passed on with zero thresholds
+            BOOST_CHECK_EQUAL(maxDifference(propagated, x), 0.0);
+        }
+    }
+}
+
+} // namespace
+
+// With zero thresholds the incremental solve gives the solution of a full solve, for single cells,
+// loops solved directly and loops solved by Gauss-Seidel, and 1x1 and 2x2 blocks.
+BOOST_AUTO_TEST_CASE(SolveChangedMatchesSolve)
+{
+    std::mt19937 rng(2468);
+    const double dt = 0.7;
+    for (const bool loops : {false, true}) {
+        auto edges = randomEdges(60, loops, rng);
+        if (loops) {
+            edges.push_back({0, 1, 1.0});
+            edges.push_back({1, 2, 1.0});
+            edges.push_back({2, 0, 1.0});
+        }
+        checkSolveChangedMatchesSolve(upwindMatrix(60, edges, dt, rng), rng);
+    }
+    checkSolveChangedMatchesSolve(oppositeFlowMatrix(40, 1.3, rng), rng);
+}
+
+// A change that nothing depends on re-solves one cell, and cells upstream of a change keep their
+// values.
+BOOST_AUTO_TEST_CASE(SolveChangedOnlySolvesDownstream)
+{
+    std::mt19937 rng(1357);
+    const int n = 60;
+    // Without loops the flow goes from lower to higher cell numbers, so nothing depends on the
+    // last cell
+    const auto matrix = upwindMatrix(n, randomEdges(n, false, rng), 0.7, rng);
+    const Opm::UpwindTransportSolver<Matrix<1>> solver(matrix);
+    auto rhs = randomVectors<1>(1, n, rng);
+    auto x = zeroVectors<1>(1, n);
+    solver.solve(rhs, x);
+    auto propagated = x;
+    const std::vector<double> zero(1, 0.0);
+
+    rhs[0][n - 1] += 1.0;
+    const std::vector<int> last {n - 1};
+    BOOST_CHECK_EQUAL(solver.solveChanged(rhs, x, propagated, last, zero).numSolvedCells, 1);
+
+    // A change in the middle: the cells before it are upstream or independent and are not solved
+    const auto before = x;
+    rhs[0][n / 2] += 1.0;
+    const std::vector<int> middle {n / 2};
+    const auto statistics = solver.solveChanged(rhs, x, propagated, middle, zero);
+    BOOST_CHECK_LE(statistics.numSolvedCells, n - n / 2);
+    for (int c = 0; c < n / 2; ++c) {
+        BOOST_CHECK_EQUAL(x[0][c][0], before[0][c][0]);
+    }
+}
+
+// A change is passed on while it is above the threshold, and the cells it does not reach are off
+// by less than the threshold.
+BOOST_AUTO_TEST_CASE(SolveChangedStopsBelowThreshold)
+{
+    const int n = 20;
+    const auto matrix = halvingChain(n);
+    const Opm::UpwindTransportSolver<Matrix<1>> solver(matrix);
+    auto rhs = zeroVectors<1>(1, n);
+    auto x = zeroVectors<1>(1, n);
+    solver.solve(rhs, x);
+    auto propagated = x;
+
+    // Cell c changes by 2^-(c+1). Cell 8 changes by 2^-9 > 1e-3, so cell 9 is solved; cell 9
+    // changes by 2^-10 < 1e-3, so cell 10 is not.
+    rhs[0][0] = 1.0;
+    const std::vector<int> changed {0};
+    const std::vector<double> threshold {1e-3};
+    const auto statistics = solver.solveChanged(rhs, x, propagated, changed, threshold);
+    BOOST_CHECK_EQUAL(statistics.numSolvedCells, 10);
+
+    auto expected = zeroVectors<1>(1, n);
+    solver.solve(rhs, expected);
+    BOOST_CHECK_EQUAL(maxDifference(x, expected), std::ldexp(1.0, -11));
+    BOOST_CHECK_LE(maxDifference(x, expected), threshold[0]);
+}
+
+// Many changes, each below the threshold, do not add up: a cell is solved again once its input has
+// moved by more than the threshold since it was last solved.
+BOOST_AUTO_TEST_CASE(SolveChangedDoesNotAccumulateSmallChanges)
+{
+    const int n = 20;
+    const auto matrix = halvingChain(n);
+    const Opm::UpwindTransportSolver<Matrix<1>> solver(matrix);
+    auto rhs = zeroVectors<1>(1, n);
+    auto x = zeroVectors<1>(1, n);
+    solver.solve(rhs, x);
+    auto propagated = x;
+
+    const std::vector<int> changed {0};
+    const std::vector<double> threshold {1e-3};
+    int numPassedOn = 0;
+    for (int call = 0; call < 20; ++call) {
+        // Cell 0 changes by 0.6e-3 per call, less than the threshold
+        rhs[0][0] += 1.2e-3;
+        const auto statistics = solver.solveChanged(rhs, x, propagated, changed, threshold);
+        numPassedOn += statistics.numSolvedCells > 1 ? 1 : 0;
+        auto expected = zeroVectors<1>(1, n);
+        solver.solve(rhs, expected);
+        BOOST_CHECK_LE(maxDifference(x, expected), threshold[0]);
+    }
+    // Comparing with the previous value instead would never pass a change on
+    BOOST_CHECK_GT(numPassedOn, 0);
+}
+
+BOOST_AUTO_TEST_CASE(SolveChangedWithoutChanges)
+{
+    std::mt19937 rng(97);
+    const int n = 30;
+    const auto matrix = upwindMatrix(n, randomEdges(n, true, rng), 0.7, rng);
+    const Opm::UpwindTransportSolver<Matrix<1>> solver(matrix);
+    const auto rhs = randomVectors<1>(2, n, rng);
+    auto x = zeroVectors<1>(2, n);
+    solver.solve(rhs, x);
+    auto propagated = x;
+    const auto before = x;
+    const std::vector<double> zero(2, 0.0);
+    const auto statistics = solver.solveChanged(rhs, x, propagated, std::vector<int> {}, zero);
+    BOOST_CHECK_EQUAL(statistics.numSolvedCells, 0);
+    BOOST_CHECK_EQUAL(statistics.numComponents, 0);
+    BOOST_CHECK_EQUAL(maxDifference(x, before), 0.0);
+    BOOST_CHECK_EQUAL(maxDifference(propagated, before), 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(SolveChangedInvalidInput)
+{
+    const int n = 3;
+    const auto matrix = halvingChain(n);
+    const Opm::UpwindTransportSolver<Matrix<1>> solver(matrix);
+    const auto rhs = zeroVectors<1>(2, n);
+    auto x = zeroVectors<1>(2, n);
+    auto propagated = x;
+    const std::vector<double> zero(2, 0.0);
+    const std::vector<int> row0 {0};
+
+    using Rows = std::vector<int>;
+    BOOST_CHECK_THROW(solver.solveChanged(rhs, x, propagated, Rows {-1}, zero),
+                      std::invalid_argument);
+    BOOST_CHECK_THROW(solver.solveChanged(rhs, x, propagated, Rows {n}, zero),
+                      std::invalid_argument);
+    BOOST_CHECK_THROW(solver.solveChanged(rhs, x, propagated, row0, std::vector<double>(1, 0.0)),
+                      std::invalid_argument);
+    BOOST_CHECK_THROW(solver.solveChanged(rhs, x, propagated, row0,
+                                          std::vector<double> {0.0, -1.0}),
+                      std::invalid_argument);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    BOOST_CHECK_THROW(solver.solveChanged(rhs, x, propagated, row0, std::vector<double> {nan, 0.0}),
+                      std::invalid_argument);
+    auto tooFew = zeroVectors<1>(1, n);
+    BOOST_CHECK_THROW(solver.solveChanged(rhs, x, tooFew, row0, zero), std::invalid_argument);
+    auto tooShort = zeroVectors<1>(2, n - 1);
+    BOOST_CHECK_THROW(solver.solveChanged(rhs, x, tooShort, row0, zero), std::invalid_argument);
+}
+
+// Only a nonzero block off the diagonal makes a cell depend on another: zero blocks of the pattern
+// do not count, and the rows are returned in the order given.
+BOOST_AUTO_TEST_CASE(RowsWithDependents)
+{
+    // Pattern with all neighbours of the chain 0 - 1 - 2 - 3, but only 0 -> 1 -> 2 filled.
+    auto matrix = makeMatrix<1>({{1}, {0, 2}, {1, 3}, {2}});
+    for (int r = 0; r < 4; ++r) {
+        matrix[r][r] = 1.0;
+    }
+    matrix[1][0] = -1.0;
+    matrix[2][1] = -1.0;
+    const Opm::UpwindTransportSolver<Matrix<1>> solver(matrix);
+
+    const auto rows = solver.rowsWithDependents(std::vector<int> {3, 1, 0, 2});
+    BOOST_CHECK(rows == (std::vector<int> {1, 0}));
+    BOOST_CHECK(solver.rowsWithDependents(std::vector<int> {}).empty());
+    BOOST_CHECK_THROW(solver.rowsWithDependents(std::vector<int> {-1}), std::invalid_argument);
+    BOOST_CHECK_THROW(solver.rowsWithDependents(std::vector<int> {4}), std::invalid_argument);
+}
+
+// opm-geochemistry uses the solver this way: settings as a constant expression with designated
+// initializers, solveReordered() on a 1x1-block matrix, and these four statistics. Changes to the
+// solver must keep this working.
+BOOST_AUTO_TEST_CASE(UsageWithConstexprSettings)
+{
+    static constexpr Opm::UpwindTransportSettings settings {.relTolerance = 1.0e-8,
+                                                            .maxIterations = 1000};
+    // A loop 0 -> 1 -> 2 -> 0, cell 3 downstream of cell 2, and cell 4 on its own
+    auto matrix = makeMatrix<1>({{1, 2}, {0, 2}, {0, 1, 3}, {2}, {}});
+    for (int c = 0; c < 5; ++c) {
+        matrix[c][c] = 2.0;
+    }
+    matrix[1][0] = -1.0;
+    matrix[2][1] = -1.0;
+    matrix[0][2] = -1.0;
+    matrix[3][2] = -1.0;
+    std::mt19937 rng(11);
+    const auto rhs = randomVectors<1>(3, 5, rng);
+    auto x = zeroVectors<1>(3, 5);
+    std::optional<Opm::UpwindTransportStatistics> statistics;
+    statistics = Opm::solveReordered(matrix, rhs, x, settings);
+    BOOST_CHECK_EQUAL(statistics->numComponents, 3);
+    BOOST_CHECK_EQUAL(statistics->numLoops, 1);
+    BOOST_CHECK_EQUAL(statistics->largestComponent, 3);
+    BOOST_CHECK_EQUAL(statistics->maxIterations, 0);
+    BOOST_CHECK_SMALL(maxDifference(x, referenceSolution(matrix, rhs)), 1e-14);
 }

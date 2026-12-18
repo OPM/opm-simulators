@@ -147,6 +147,25 @@ protected:
                              std::vector<TracerVector>& x,
                              std::vector<TracerVector>& b);
 
+    /*!
+     * \brief The reorder solve of serial runs
+     */
+    bool linearSolveReorderSerial_(const TracerMatrix& M,
+                                   std::vector<TracerVector>& x,
+                                   std::vector<TracerVector>& b);
+
+    /*!
+     * \brief The reorder solve of parallel runs, repeated in passes until the ranks agree
+     */
+    bool linearSolveReorderParallel_(const TracerMatrix& M,
+                                     std::vector<TracerVector>& x,
+                                     std::vector<TracerVector>& b);
+
+    /*!
+     * \brief Copy the solution of the interior cells to the overlap cells on the other ranks
+     */
+    void syncOverlap_(std::vector<TracerVector>& x) const;
+
     Scalar currentConcentration_(const Well& eclWell,
                                  const std::string& trName,
                                  const SummaryState& summaryState) const;
@@ -166,6 +185,15 @@ protected:
     std::vector<bool> enableSolTracers_;
     CellConnectivity tracerConnectivity_;
     bool useReorderSolver_ = false;
+
+    //! Matrix rows of the overlap cells, empty in serial runs
+    std::vector<int> overlapRows_;
+
+    //! Most passes (local solve and overlap exchange) of the reorder solver in parallel runs
+    int reorderMaxOuterIterations_ = 20;
+
+    //! Relative tolerance on the change of the overlap cells of the reorder solver passes
+    Scalar reorderOuterTolerance_ = 1e-6;
 
     std::vector<TracerVector> tracerConcentration_;
     std::vector<TracerVectorSingle> freeTracerConcentration_;

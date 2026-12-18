@@ -28,6 +28,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -52,6 +53,10 @@
 /// non-negative `rhs` and Gauss-Seidel converges. Reordering pays off when the matrix is nearly
 /// triangular, as for pure advection; with diffusion or conduction the whole domain becomes one
 /// loop.
+///
+/// Opm::UpwindTransportSolver orders the cells once for many solves with the same matrix. Its
+/// solveChanged() is meant for parallel runs: when only the values of a few overlap cells from
+/// other ranks have changed, it re-solves only the cells downstream of them.
 
 namespace Opm
 {
@@ -89,6 +94,9 @@ struct UpwindTransportStatistics
 
     /// Most sweeps used for any flow loop that was solved by iteration.
     int maxIterations = 0;
+
+    /// Number of cells solved: all in a full solve(), only the re-solved ones in solveChanged().
+    int numSolvedCells = 0;
 };
 
 namespace detail
@@ -324,6 +332,33 @@ namespace detail
         SparseTable<const Block*> couplings_; //!< Blocks of graph(), in the same layout
     };
 
+    /// \brief The reverse of a dependency graph: for each cell, the cells that depend on it.
+    ///
+    /// \param graph For each cell, the cells it depends on, as MatrixCoefficients::graph().
+    /// \return For each cell `u`, the cells `c` with `u` in row `c` of `graph`, in increasing
+    ///         order.
+    inline SparseTable<int> dependentCells(const SparseTable<int>& graph)
+    {
+        const int numCells = graph.size();
+        std::vector<int> rowStart(numCells + 1, 0);
+        for (int c = 0; c < numCells; ++c) {
+            for (const int u : graph[c]) {
+                ++rowStart[u + 1];
+            }
+        }
+        for (int c = 0; c < numCells; ++c) {
+            rowStart[c + 1] += rowStart[c];
+        }
+        std::vector<int> cells(rowStart.back());
+        std::vector<int> next(rowStart.begin(), rowStart.end() - 1);
+        for (int c = 0; c < numCells; ++c) {
+            for (const int u : graph[c]) {
+                cells[next[u]++] = c;
+            }
+        }
+        return SparseTable<int>(std::move(cells), std::move(rowStart));
+    }
+
 
     /// \brief The system of solveReordered() and the work arrays for solving it.
     ///
@@ -371,26 +406,75 @@ namespace detail
         /// Single cells are solved with their diagonal block, loops of at most
         /// UpwindTransportSettings::maxDirectSize unknowns directly, larger loops by Gauss-Seidel.
         ///
+        /// \param components The result of Opm::tarjan() for the graph of the coefficients.
         /// \return Statistics about the components.
         /// \throws std::runtime_error if a block or loop is singular, a solution value is not
         ///         finite, or Gauss-Seidel does not converge.
-        UpwindTransportStatistics solve()
+        UpwindTransportStatistics solve(const StronglyConnectedComponents& components)
         {
-            const auto components = tarjan(coefficients_.graph());
             UpwindTransportStatistics statistics;
             statistics.numComponents = components.numComponents();
             for (const auto cells : components.components()) {
-                const int size = static_cast<int>(cells.size());
-                statistics.largestComponent = std::max(statistics.largestComponent, size);
-                if (size == 1) {
-                    solveCell_(cells);
-                } else {
-                    ++statistics.numLoops;
-                    if (size * static_cast<int>(N) <= settings_.maxDirectSize) {
-                        solveDirectly_(cells);
-                    } else {
-                        const int sweeps = solveByGaussSeidel_(cells);
-                        statistics.maxIterations = std::max(statistics.maxIterations, sweeps);
+                solveComponent_(cells, statistics);
+            }
+            return statistics;
+        }
+
+        /// \brief Re-solve the components that a change of the right-hand side reaches.
+        ///
+        /// Goes through the components in order, starting at the first one with a changed row,
+        /// and solves a component if it has a changed row or depends on a cell whose value has
+        /// moved by more than its threshold since the cells depending on it were last solved
+        /// (`propagated`).
+        ///
+        /// \param components  The result of Opm::tarjan() for the graph of the coefficients.
+        /// \param dependents  For each cell, the cells that depend on it, see dependentCells().
+        /// \param changedRows The rows whose right-hand side has changed.
+        /// \param propagated  Per cell, the values that the cells depending on it were last solved
+        ///                    with. Updated for the cells whose change is passed on.
+        /// \param thresholds  Per right-hand side and block component (`q * N + a`), the largest
+        ///                    change that is not passed on.
+        /// \return Statistics about the components that were solved.
+        /// \throws std::invalid_argument if a changed row is out of range, the number of
+        ///         thresholds is wrong, a threshold is negative or NaN, or `propagated` does not
+        ///         match `x`.
+        /// \throws std::runtime_error as solve().
+        UpwindTransportStatistics solveChanged(const StronglyConnectedComponents& components,
+                                               const SparseTable<int>& dependents,
+                                               std::span<const int> changedRows,
+                                               Vectors& propagated,
+                                               std::span<const Scalar> thresholds)
+        {
+            validateChanged_(changedRows, propagated, thresholds);
+
+            const int numComponents = components.numComponents();
+            std::vector<char> marked(numComponents, 0);
+            int first = numComponents;
+            for (const int row : changedRows) {
+                const int k = components.componentOf[row];
+                marked[k] = 1;
+                first = std::min(first, k);
+            }
+
+            UpwindTransportStatistics statistics;
+            for (int k = first; k < numComponents; ++k) {
+                if (!marked[k]) {
+                    continue;
+                }
+                const auto cells = components[k];
+                ++statistics.numComponents;
+                solveComponent_(cells, statistics);
+                for (const int cell : cells) {
+                    const auto c = static_cast<std::size_t>(cell);
+                    if (!movedBeyond_(c, propagated, thresholds)) {
+                        continue;
+                    }
+                    for (std::size_t q = 0; q < numVectors_; ++q) {
+                        propagated[q][c] = x_[q][c];
+                    }
+                    // The cells that depend on this one are in later components, or in this one
+                    for (const int d : dependents[cell]) {
+                        marked[components.componentOf[d]] = 1;
                     }
                 }
             }
@@ -398,6 +482,82 @@ namespace detail
         }
 
     private:
+        /// \brief Solve one component: a single cell, or a flow loop directly or by Gauss-Seidel.
+        ///
+        /// \param cells      The cells of the component.
+        /// \param statistics Updated with the loops, the largest component, the Gauss-Seidel sweeps
+        ///                   and the solved cells.
+        /// \throws std::runtime_error see solve().
+        void solveComponent_(std::span<const int> cells, UpwindTransportStatistics& statistics)
+        {
+            const int size = static_cast<int>(cells.size());
+            statistics.largestComponent = std::max(statistics.largestComponent, size);
+            statistics.numSolvedCells += size;
+            if (size == 1) {
+                solveCell_(cells);
+            } else {
+                ++statistics.numLoops;
+                if (size * static_cast<int>(N) <= settings_.maxDirectSize) {
+                    solveDirectly_(cells);
+                } else {
+                    const int sweeps = solveByGaussSeidel_(cells);
+                    statistics.maxIterations = std::max(statistics.maxIterations, sweeps);
+                }
+            }
+        }
+
+        /// \brief Whether a value of a cell differs from its propagated value by more than the
+        ///        threshold.
+        ///
+        /// \param c          The cell.
+        /// \param propagated The values that the cells depending on `c` were last solved with.
+        /// \param thresholds Per right-hand side and block component.
+        /// \return True if the change of any value is above its threshold.
+        bool movedBeyond_(std::size_t c,
+                          const Vectors& propagated,
+                          std::span<const Scalar> thresholds) const
+        {
+            for (std::size_t q = 0; q < numVectors_; ++q) {
+                for (std::size_t a = 0; a < N; ++a) {
+                    if (std::abs(x_[q][c][a] - propagated[q][c][a]) > thresholds[q * N + a]) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// \brief Check the input of solveChanged() that solve() does not have.
+        ///
+        /// \throws std::invalid_argument see solveChanged().
+        void validateChanged_(std::span<const int> changedRows,
+                              const Vectors& propagated,
+                              std::span<const Scalar> thresholds) const
+        {
+            for (const int row : changedRows) {
+                if (row < 0 || static_cast<std::size_t>(row) >= numCells_) {
+                    throw std::invalid_argument(name_ + ": changed row " + std::to_string(row)
+                                                + " out of range");
+                }
+            }
+            if (thresholds.size() != numVectors_ * N) {
+                throw std::invalid_argument(name_ + ": wrong number of thresholds");
+            }
+            for (const Scalar threshold : thresholds) {
+                if (!(threshold >= Scalar {0})) {
+                    throw std::invalid_argument(name_ + ": thresholds must not be negative or NaN");
+                }
+            }
+            if (propagated.size() != numVectors_) {
+                throw std::invalid_argument(name_ + ": sizes do not match");
+            }
+            for (std::size_t q = 0; q < numVectors_; ++q) {
+                if (static_cast<std::size_t>(propagated[q].size()) != numCells_) {
+                    throw std::invalid_argument(name_ + ": wrong vector length");
+                }
+            }
+        }
+
         /// \brief Check the number and the lengths of the vectors.
         ///
         /// \throws std::invalid_argument if they do not match the matrix and `rhs`.
@@ -692,6 +852,132 @@ namespace detail
 
 } // namespace detail
 
+/// \brief Solver for the systems of one matrix with solveReordered(), for many right-hand sides
+///        in separate calls.
+///
+/// The coefficients and the order of the cells (Opm::tarjan()) are computed once, in the
+/// constructor, and reused by every solve(). The matrix must outlive this object, and its entries
+/// must not change while it is in use, since the order depends on which blocks are nonzero.
+///
+/// \tparam Matrix Square sparse matrix with square N x N blocks, such as a `Dune::BCRSMatrix`.
+template <class Matrix>
+class UpwindTransportSolver
+{
+public:
+    /// \brief Collect the coefficients of the matrix and order its cells.
+    ///
+    /// \param matrix The matrix. Every row must have a diagonal block.
+    /// \throws std::invalid_argument if the matrix is not square or a row has no diagonal block.
+    /// \throws std::runtime_error on NaN or infinite values in the matrix.
+    explicit UpwindTransportSolver(const Matrix& matrix)
+        : coefficients_(matrix)
+        , components_(tarjan(coefficients_.graph()))
+    {}
+
+    /// \brief Solve for all right-hand sides, as solveReordered().
+    ///
+    /// \param rhs      One block vector of length `matrix.N()` per right-hand side.
+    /// \param x        The solution, in the layout of `rhs`. The values on entry are the initial
+    ///                 guess when a flow loop is solved by iteration; otherwise they are not used.
+    /// \param settings When flow loops are solved directly, and the tolerances and iteration limit
+    ///                 of the Gauss-Seidel sweeps otherwise.
+    /// \return Statistics about the components that were found and solved.
+    /// \throws std::invalid_argument if the sizes do not match.
+    /// \throws std::runtime_error on NaN or infinite values, a singular block or loop, or if
+    ///         Gauss-Seidel does not converge.
+    template <class Vectors>
+    UpwindTransportStatistics solve(const Vectors& rhs,
+                                    Vectors& x,
+                                    const UpwindTransportSettings& settings = {}) const
+    {
+        return detail::ReorderedSystem<detail::MatrixCoefficients<Matrix>, Vectors>(
+                   coefficients_, rhs, x, settings, "Opm::solveReordered")
+            .solve(components_);
+    }
+
+    /// \brief Update a solution after the right-hand side has changed in some rows, re-solving
+    ///        only the cells that the change reaches.
+    ///
+    /// A component (cell or flow loop) is solved again if one of its rows has changed, or if a
+    /// cell it depends on has moved by more than its threshold since the cells depending on it
+    /// were last solved. All other cells keep their values. Comparing with that value, and not
+    /// with the value before this call, keeps many small changes from adding up unnoticed over
+    /// repeated calls.
+    ///
+    /// With all thresholds zero the result is the same as that of solve() for the new right-hand
+    /// side, bit for bit for single cells and directly solved loops; loops solved by Gauss-Seidel
+    /// start from the current values and agree within the tolerance. With positive thresholds the
+    /// skipped changes are at most the thresholds; for an upwind M-matrix with storage, a cell
+    /// changes no more than its inputs, so they do not grow downstream.
+    ///
+    /// The first call builds, for each cell, the list of cells that depend on it, which solve()
+    /// does not need. This is not thread-safe.
+    ///
+    /// \param rhs         The new right-hand sides, as for solve().
+    /// \param x           On entry the result of solve() or solveChanged() with this matrix, for
+    ///                    a right-hand side that differs from `rhs` only in `changedRows`. On exit
+    ///                    the updated solution.
+    /// \param propagated  Per cell, the values that the cells depending on it were last solved
+    ///                    with, in the layout of `x`. Set it to `x` after solve(); solveChanged()
+    ///                    keeps it up to date.
+    /// \param changedRows The rows where `rhs` has changed.
+    /// \param thresholds  Per right-hand side `q` and block component `a`, at index `q * N + a`,
+    ///                    the largest change of a value that is not passed on to the cells that
+    ///                    depend on it. Absolute, not negative.
+    /// \param settings    As for solve().
+    /// \return Statistics about the components that were solved; `numSolvedCells` counts their
+    ///         cells.
+    /// \throws std::invalid_argument if the sizes do not match, a changed row is out of range, or
+    ///         a threshold is negative or NaN.
+    /// \throws std::runtime_error as solve().
+    template <class Vectors>
+    UpwindTransportStatistics
+    solveChanged(const Vectors& rhs,
+                 Vectors& x,
+                 Vectors& propagated,
+                 std::span<const int> changedRows,
+                 std::span<const typename detail::MatrixCoefficients<Matrix>::Scalar> thresholds,
+                 const UpwindTransportSettings& settings = {}) const
+    {
+        if (!dependents_) {
+            dependents_ = detail::dependentCells(coefficients_.graph());
+        }
+        return detail::ReorderedSystem<detail::MatrixCoefficients<Matrix>, Vectors>(
+                   coefficients_, rhs, x, settings, "Opm::UpwindTransportSolver::solveChanged")
+            .solveChanged(components_, *dependents_, changedRows, propagated, thresholds);
+    }
+
+    /// \brief The rows that other cells depend on, i.e. with a nonzero block off the diagonal in
+    ///        their column.
+    ///
+    /// \param rows The rows to check.
+    /// \return The rows of `rows` with cells that depend on them, in the same order.
+    /// \throws std::invalid_argument if a row is out of range.
+    std::vector<int> rowsWithDependents(std::span<const int> rows) const
+    {
+        if (!dependents_) {
+            dependents_ = detail::dependentCells(coefficients_.graph());
+        }
+        std::vector<int> result;
+        for (const int row : rows) {
+            if (row < 0 || row >= dependents_->size()) {
+                throw std::invalid_argument("Opm::UpwindTransportSolver::rowsWithDependents: row "
+                                            + std::to_string(row) + " is out of range");
+            }
+            if (dependents_->rowSize(row) > 0) {
+                result.push_back(row);
+            }
+        }
+        return result;
+    }
+
+private:
+    detail::MatrixCoefficients<Matrix> coefficients_; //!< Coefficients of the matrix
+    StronglyConnectedComponents components_; //!< Order of the cells, from Opm::tarjan()
+    //! For each cell the cells that depend on it, built on first use
+    mutable std::optional<SparseTable<int>> dependents_;
+};
+
 /// \brief Solve the block system `A x_q = b_q` described in the file comment.
 ///
 /// \tparam Matrix  Square sparse block matrix with square N x N blocks, such as
@@ -718,10 +1004,7 @@ solveReordered(const Matrix& matrix,
                Vectors& x,
                const UpwindTransportSettings& settings = {})
 {
-    const detail::MatrixCoefficients<Matrix> coefficients(matrix);
-    return detail::ReorderedSystem<detail::MatrixCoefficients<Matrix>, Vectors>(
-               coefficients, rhs, x, settings, "Opm::solveReordered")
-        .solve();
+    return UpwindTransportSolver<Matrix>(matrix).solve(rhs, x, settings);
 }
 
 } // namespace Opm
