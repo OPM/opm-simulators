@@ -784,7 +784,10 @@ public:
 
         }
 
-        if (simulator_.vanguard().eclState().fieldProps().has_double("SWATINIT")) {
+        // PPCW is undefined, i.e., negative, where SWATINIT left the curve
+        // unscaled.
+        if (simulator_.vanguard().eclState().fieldProps().has_double("SWATINIT") &&
+            this->ppcw_[elemIdx] >= 0) {
             simulator.problem().materialLawManager().applyRestartSwatInit(elemIdx, this->ppcw_[elemIdx]);
         }
     }
@@ -1575,10 +1578,15 @@ private:
                   }
             },
             Entry{ScalarEntry{&this->ppcw_,
-                              [&matLawManager = this->simulator_.problem().materialLawManager()]
+                              [&matLawManager = this->simulator_.problem().materialLawManager(),
+                               undefined = static_cast<Scalar>(this->eclState_.getUnits()
+                                   .to_si(UnitSystem::measure::pressure, -1.0e20))]
                               (const Context& ectx)
                               {
-                                  return matLawManager.swatinitMaxPc(ectx.globalDofIdx);
+                                  // Undefined where SWATINIT left the curve unscaled.
+                                  return matLawManager.swatinitScaled(ectx.globalDofIdx)
+                                      ? matLawManager.swatinitMaxPc(ectx.globalDofIdx)
+                                      : undefined;
                               }
                   }
             },
