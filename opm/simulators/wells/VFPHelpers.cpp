@@ -146,6 +146,34 @@ detail::InterpData<Scalar> VFPHelpers<Scalar>::findInterpData(const Scalar value
 }
 
 template<class Scalar>
+detail::InterpData<Scalar> VFPHelpers<Scalar>::findInterpDataInRange(const Scalar value_in,
+                                                                     const std::vector<double>& values)
+{
+    auto retval = findInterpData(value_in, values);
+    if (value_in < values.front()) {
+        retval.factor_ = 0.0;
+        retval.inv_dist_ = 0.0;
+    }
+    else if (values.size() > 1 && value_in > values.back()) {
+        retval.factor_ = 1.0;
+        retval.inv_dist_ = 0.0;
+    }
+    return retval;
+}
+
+template<class Scalar>
+bool VFPHelpers<Scalar>::useExplicitFractions(const VFPProdTable& table,
+                                              const Scalar flo,
+                                              const bool use_vfpexplicit)
+{
+    // Below the first rate of the table the present fractions are still
+    // accurate. With explicit ones the bhp would jump there, and the rate
+    // could oscillate from one time step to the next.
+    constexpr Scalar low_rate_factor = 0.1;
+    return use_vfpexplicit || -flo < low_rate_factor * table.getFloAxis().front();
+}
+
+template<class Scalar>
 detail::VFPEvaluation<Scalar> VFPHelpers<Scalar>::
 interpolate(const VFPProdTable& table,
             const detail::InterpData<Scalar>& flo_i,
@@ -325,7 +353,7 @@ bhp(const VFPProdTable& table,
     Scalar flo = detail::getFlo(table, aqua, liquid, vapour);
     Scalar wfr = detail::getWFR(table, aqua, liquid, vapour);
     Scalar gfr = detail::getGFR(table, aqua, liquid, vapour);
-    if (use_vfpexplicit || -flo < table.getFloAxis().front()) {
+    if (useExplicitFractions(table, flo, use_vfpexplicit)) {
         wfr = explicit_wfr;
         gfr = explicit_gfr;
     }
@@ -334,9 +362,9 @@ bhp(const VFPProdTable& table,
     //Recall that flo is negative in Opm, so switch sign.
     auto flo_i = findInterpData(-flo, table.getFloAxis());
     auto thp_i = findInterpData( thp, table.getTHPAxis());
-    auto wfr_i = findInterpData( wfr, table.getWFRAxis());
-    auto gfr_i = findInterpData( gfr, table.getGFRAxis());
-    auto alq_i = findInterpData( alq, table.getALQAxis());
+    auto wfr_i = findInterpDataInRange( wfr, table.getWFRAxis());
+    auto gfr_i = findInterpDataInRange( gfr, table.getGFRAxis());
+    auto alq_i = findInterpDataInRange( alq, table.getALQAxis());
 
     detail::VFPEvaluation retval = interpolate(table, flo_i, thp_i, wfr_i, gfr_i, alq_i);
 
@@ -540,9 +568,9 @@ getMinimumBHPCoordinate(const VFPProdTable& table,
     Scalar flo_at_bhp_min = 0.0; // start by checking flo=0
     auto flo_i = findInterpData(flo_at_bhp_min, table.getFloAxis());
     auto thp_i = findInterpData( thp, table.getTHPAxis());
-    auto wfr_i = findInterpData( wfr, table.getWFRAxis());
-    auto gfr_i = findInterpData( gfr, table.getGFRAxis());
-    auto alq_i = findInterpData( alq, table.getALQAxis());
+    auto wfr_i = findInterpDataInRange( wfr, table.getWFRAxis());
+    auto gfr_i = findInterpDataInRange( gfr, table.getGFRAxis());
+    auto alq_i = findInterpDataInRange( alq, table.getALQAxis());
 
     detail::VFPEvaluation bhp_i = interpolate(table, flo_i, thp_i, wfr_i, gfr_i, alq_i);
     Scalar bhp_min = bhp_i.value;
@@ -582,9 +610,9 @@ intersectWithIPR(const VFPProdTable& table,
     // ipr is given for negative flo, so
     // flo = -b*bhp + a, i.e., bhp = -(flo-a)/b
     auto thp_i = findInterpData( thp, table.getTHPAxis());
-    auto wfr_i = findInterpData( wfr, table.getWFRAxis());
-    auto gfr_i = findInterpData( gfr, table.getGFRAxis());
-    auto alq_i = findInterpData( alq, table.getALQAxis());
+    auto wfr_i = findInterpDataInRange( wfr, table.getWFRAxis());
+    auto gfr_i = findInterpDataInRange( gfr, table.getGFRAxis());
+    auto alq_i = findInterpDataInRange( alq, table.getALQAxis());
 
     if (ipr_b == 0.0) {
         // this shouldn't happen, but deal with it to be safe
