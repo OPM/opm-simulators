@@ -1785,6 +1785,14 @@ updateAndCommunicateGroupData(const int reportStepIdx,
                             efficiencyFactor,
                             resv_coeff,
                             cmode_orig);
+                        // With a zero share in the current mode the well counts as a zero-rate
+                        // well, whose fallback is never checked later, so check it here
+                        if (group_target->target_value == 0.0 &&
+                            group_target_fallback.has_value() &&
+                            group_target_fallback->target_value > 0.0) {
+                            well->updateGroupTargetFallbackFlag(
+                                this->wellState(), group_state_helper.deferredLogger());
+                        }
                     }
                 }
             } else {
