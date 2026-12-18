@@ -1608,6 +1608,7 @@ namespace Opm
         bool converged = false;
         bool relax_convergence = false;
         this->regularize_ = false;
+        const auto damping_scope = this->solve_damping_.startSolve(this->param_.damp_inner_well_iterations_under_thp_);
         for (; it < max_iter_number; ++it, ++debug_cost_counter_) {
 
             if (it > this->param_.strict_inner_iter_wells_) {
@@ -1746,6 +1747,8 @@ namespace Opm
         // cannot be reached has to end the iterations as before.
         bool pressure_step_cut = false;
         this->regularize_ = false;
+        const auto damping_scope =
+            this->solve_damping_.startSolve(this->param_.damp_inner_well_iterations_under_thp_ && !solving_with_zero_rate);
         const auto& summary_state = groupStateHelper.summaryState();
 
         // Always take a few (more than one) iterations after a switch before allowing a new switch
@@ -1783,6 +1786,7 @@ namespace Opm
                 if (changed) {
                     its_since_last_switch = 0;
                     ++switch_count;
+                    this->solve_damping_.restart();
                     if (well_status_cur != this->wellStatus_) {
                         well_status_cur = this->wellStatus_;
                         status_switch_count++;
@@ -2140,6 +2144,25 @@ namespace Opm
                 const UnitSystem& unit_system = simulator.vanguard().eclState().getDeckUnitSystem();
                 const auto& summary_state = simulator.vanguard().summaryState();
                 this->assemblePressureEq(seg, unit_system, well_state, summary_state, this->param_.use_average_density_ms_wells_, deferred_logger);
+            }
+        }
+
+        // Damp the rate out of the top segment during the inner solve, see WellSolveDamping.
+        // The value of the term is zero, it has only derivatives.
+        if (this->solve_damping_.active() && !this->stoppedOrZeroRateTarget(groupStateHelper) && this->underThpControl(well_state)) {
+            Scalar norm = 0.0;
+            for (int seg = 0; seg < nseg; ++seg) {
+                for (int comp_idx = 0; comp_idx < this->num_conservation_quantities_; ++comp_idx) {
+                    norm = std::max(norm, Base::B_avg_[comp_idx] * std::abs(this->linSys_.residual()[seg][comp_idx]));
+                }
+            }
+            const Scalar factor = this->dampingFactor(norm, well_state, groupStateHelper.summaryState());
+            const int seg_upwind = this->segments_.upwinding_segment(0);
+            for (int comp_idx = 0; factor > 0.0 && comp_idx < this->num_conservation_quantities_; ++comp_idx) {
+                const EvalWell rate =
+                    this->primary_variables_.getSegmentRateUpwinding(0, seg_upwind, comp_idx) * this->well_efficiency_factor_;
+                MultisegmentWellAssemble(*this).
+                    assembleOutflowTerm(0, seg_upwind, comp_idx, (rate - rate.value()) * factor, this->linSys_);
             }
         }
 
