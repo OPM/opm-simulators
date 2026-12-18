@@ -308,6 +308,12 @@ void FlowGenericVanguard::updateOutputDir_(std::string outputDir,
     // the eclState is supposed to be immutable here, IMO.
     ioConfig.setOutputDir(outputDir);
 
+    // Eclipse-compatible restart files lack the solvent injection fraction,
+    // connection rates and cumulative volumes. Respect an explicit opt-out.
+    if (eclState_->runspec().phases().active(Phase::SOLVENT)
+        && !Parameters::IsSet<Parameters::EnableOpmRstFile>()) {
+        enableEclCompatFile = false;
+    }
     ioConfig.setEclCompatibleRST(enableEclCompatFile);
 }
 
@@ -494,7 +500,8 @@ void FlowGenericVanguard::registerParameters_()
         ("Write binary output which is compatible with the commercial Eclipse simulator");
     Parameters::Register<Parameters::EnableOpmRstFile>
         ("Include OPM-specific keywords in the ECL restart file to "
-         "enable restart of OPM simulators from these files");
+         "enable restart of OPM simulators from these files. Enabled by default "
+         "for SOLVENT decks to preserve the injection fraction, rates and totals.");
     Parameters::Register<Parameters::IgnoreKeywords>
         ("List of Eclipse keywords which should be ignored. As a ':' separated string.");
     Parameters::Register<Parameters::ParsingStrictness>
