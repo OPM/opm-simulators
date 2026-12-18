@@ -18,9 +18,9 @@
 #define OPM_STANDARDPRECONDITIONERS_GPU_SERIAL_HEADER
 
 #if USE_HIP
-#include <opm/simulators/linalg/gpuistl_hip/detail/gpu_preconditioner_utils.hpp>
+#include <opm/simulators/linalg/gpuistl_hip/GpuThresholdILU.hpp>
 #else
-#include <opm/simulators/linalg/gpuistl/detail/gpu_preconditioner_utils.hpp>
+#include <opm/simulators/linalg/gpuistl/GpuThresholdILU.hpp>
 #endif
 
 #include <type_traits>
@@ -63,40 +63,12 @@ struct StandardPreconditioners<Operator,
             return std::make_shared<GPUJac>(op.getmat(), w);
         });
 
-        // The next two (OPMILU0 and DILU) are the GPU preconditioners that need CPU matrices.
-        // Since we are not storing the block size compile time for the GPU matrices
-        // **and** we need the CPU matrix for the creation, we need to
-        // dispatch the creation of the preconditioner based on the block size.
-        //
-        // Note that this dispatching is not needed in the future, since we will have a constructor taking GPU matrices directly.
-        F::addCreator("opmilu0", [](const O& op, [[maybe_unused]] const P& prm, const std::function<V()>&, std::size_t) -> PrecPtr {
-            return op.getmat().dispatchOnBlocksize([&](auto blockSizeVal) -> PrecPtr {
-                constexpr int blockSize = decltype(blockSizeVal)::value;
-                const auto cpuMatrix = gpuistl::detail::makeCPUMatrix<O, Dune::FieldMatrix<field_type, blockSize, blockSize>>(op, false);
-                const bool split_matrix = prm.get<bool>("split_matrix", true);
-                const bool tune_gpu_kernels = prm.get<bool>("tune_gpu_kernels", true);
-                const int mixed_precision_scheme = prm.get<int>("mixed_precision_scheme", 0);
-                using CPUMatrixType = std::remove_const_t<std::remove_reference_t<decltype(cpuMatrix)>>;
-                using GPUILU0 =
-                    typename gpuistl::OpmGpuILU0<CPUMatrixType, gpuistl::GpuVector<field_type>, gpuistl::GpuVector<field_type>>;
-
-                return std::make_shared<GPUILU0>(op.getmat(), cpuMatrix, split_matrix, tune_gpu_kernels, mixed_precision_scheme);
-            });
+        F::addCreator("opmilu0", [](const O& op, const P& prm, const std::function<V()>&, std::size_t) -> PrecPtr {
+            return gpuistl::detail::makeGpuILUPreconditioner<false>(op, prm);
         });
 
-        F::addCreator("dilu", [](const O& op, [[maybe_unused]] const P& prm, const std::function<V()>&, std::size_t) -> PrecPtr {
-            return op.getmat().dispatchOnBlocksize([&](auto blockSizeVal) -> PrecPtr {
-                constexpr int blockSize = decltype(blockSizeVal)::value;
-                const auto cpuMatrix = gpuistl::detail::makeCPUMatrix<O, Dune::FieldMatrix<field_type, blockSize, blockSize>>(op, false);
-                const bool split_matrix = prm.get<bool>("split_matrix", true);
-                const bool tune_gpu_kernels = prm.get<bool>("tune_gpu_kernels", true);
-                const int mixed_precision_scheme = prm.get<int>("mixed_precision_scheme", 0);
-                const bool reorder = prm.get<bool>("reorder", true);
-                using CPUMatrixType = std::remove_const_t<std::remove_reference_t<decltype(cpuMatrix)>>;
-                using GPUDILU =
-                    typename gpuistl::GpuDILU<CPUMatrixType, gpuistl::GpuVector<field_type>, gpuistl::GpuVector<field_type>>;
-                return std::make_shared<GPUDILU>(op.getmat(), cpuMatrix, split_matrix, tune_gpu_kernels, mixed_precision_scheme, reorder);
-            });
+        F::addCreator("dilu", [](const O& op, const P& prm, const std::function<V()>&, std::size_t) -> PrecPtr {
+            return gpuistl::detail::makeGpuILUPreconditioner<true>(op, prm);
         });
 
         // Only add AMG preconditioners to the factory if the operator

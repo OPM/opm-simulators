@@ -31,7 +31,10 @@
 #include <opm/simulators/linalg/gpuistl/detail/coloringAndReorderingUtils.hpp>
 #include <opm/simulators/linalg/gpuistl/detail/gpusparse_matrix_operations.hpp>
 #include <opm/simulators/linalg/gpuistl/detail/preconditionerKernels/ILU0Kernels.hpp>
+#include <opm/simulators/linalg/gpuistl/detail/preconditionerKernels/ILU_variants_helper_kernels.hpp>
 #include <opm/simulators/linalg/matrixblock.hh>
+#include <algorithm>
+#include <cstddef>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -41,6 +44,16 @@ namespace Opm::gpuistl
 
 template <class M, class X, class Y, int l>
 OpmGpuILU0<M, X, Y, l>::OpmGpuILU0(const OpmGpuILU0<M, X, Y, l>::matrix_type& gpuMatrix, const M& cpuMatrix, bool splitMatrix, bool tuneKernels, int mixedPrecisionScheme)
+    : OpmGpuILU0(gpuMatrix, cpuMatrix, splitMatrix, tuneKernels, mixedPrecisionScheme, {})
+{}
+
+template <class M, class X, class Y, int l>
+OpmGpuILU0<M, X, Y, l>::OpmGpuILU0(const matrix_type& gpuMatrix,
+                                   const M& cpuMatrix,
+                                   bool splitMatrix,
+                                   bool tuneKernels,
+                                   int mixedPrecisionScheme,
+                                   std::span<const int> sourceBlocks)
     : m_levelSets(Opm::getMatrixRowColoring(cpuMatrix, Opm::ColoringType::LOWER))
     , m_reorderedToNatural(detail::createReorderedToNatural(m_levelSets))
     , m_naturalToReordered(detail::createNaturalToReordered(m_levelSets))
@@ -67,9 +80,10 @@ OpmGpuILU0<M, X, Y, l>::OpmGpuILU0(const OpmGpuILU0<M, X, Y, l>::matrix_type& gp
                  fmt::format("CuSparse matrix not same dimension as DUNE matrix. {} vs {}.",
                              m_gpuMatrix.dim(),
                              cpuMatrix.N() * cpuMatrix[0][0].N()));
-    OPM_ERROR_IF(cpuMatrix.nonzeroes() != m_gpuMatrix.nonzeroes(),
+    const auto sourceSize = sourceBlocks.empty() ? m_gpuMatrix.nonzeroes() : sourceBlocks.size();
+    OPM_ERROR_IF(cpuMatrix.nonzeroes() != sourceSize,
                  fmt::format("CuSparse matrix not same number of non zeroes as DUNE matrix. {} vs {}. ",
-                             m_gpuMatrix.nonzeroes(),
+                             sourceSize,
                              cpuMatrix.nonzeroes()));
 
     if (m_splitMatrix) {
@@ -92,6 +106,35 @@ OpmGpuILU0<M, X, Y, l>::OpmGpuILU0(const OpmGpuILU0<M, X, Y, l>::matrix_type& gp
         if (m_mixedPrecisionScheme == MatrixStorageMPScheme::FLOAT_DIAG_FLOAT_OFFDIAG) {
             m_gpuMatrixReorderedDiagFloat.emplace(GpuVector<float>(m_gpuMatrix.N() * m_gpuMatrix.blockSize() * m_gpuMatrix.blockSize()));
         }
+    }
+
+    if (!sourceBlocks.empty()) {
+        OPM_ERROR_IF(std::ranges::any_of(sourceBlocks, [&](int block) {
+            return block < 0 || static_cast<std::size_t>(block) >= m_gpuMatrix.nonzeroes();
+        }), "ILU0 source block index out of range");
+
+        std::vector<std::size_t> offsets(cpuMatrix.N() + 1, 0);
+        for (auto row = cpuMatrix.begin(); row != cpuMatrix.end(); ++row) {
+            offsets[row.index() + 1] = offsets[row.index()] + row->size();
+        }
+
+        std::vector<int> reordered(sourceBlocks.size());
+        std::size_t lower = 0;
+        std::size_t upper = m_splitMatrix ? m_gpuMatrixReorderedLower->nonzeroes() : 0;
+        std::size_t diagonal = m_splitMatrix ? upper + m_gpuMatrixReorderedUpper->nonzeroes() : 0;
+        for (const auto row : m_reorderedToNatural) {
+            auto block = offsets[row];
+            for (auto entry = cpuMatrix[row].begin(); entry != cpuMatrix[row].end(); ++entry, ++block) {
+                if (!m_splitMatrix || entry.index() < static_cast<std::size_t>(row)) {
+                    reordered[lower++] = sourceBlocks[block];
+                } else if (entry.index() > static_cast<std::size_t>(row)) {
+                    reordered[upper++] = sourceBlocks[block];
+                } else {
+                    reordered[diagonal++] = sourceBlocks[block];
+                }
+            }
+        }
+        m_factorSourceBlocks.emplace(reordered);
     }
 
     reorderAndSplitMatrix(m_moveThreadBlockSize);
@@ -294,6 +337,21 @@ template <class M, class X, class Y, int l>
 void
 OpmGpuILU0<M, X, Y, l>::reorderAndSplitMatrix(int moveThreadBlockSize)
 {
+    if (m_factorSourceBlocks) {
+        if (m_splitMatrix) {
+            detail::gatherSplitConnectionBlocksAsync(m_gpuMatrix.getNonZeroValues().data(),
+                m_gpuMatrixReorderedLower->getNonZeroValues().data(),
+                m_gpuMatrixReorderedUpper->getNonZeroValues().data(),
+                m_gpuMatrixReorderedDiag->data(), m_factorSourceBlocks->data(),
+                m_gpuMatrixReorderedLower->nonzeroes(), m_gpuMatrixReorderedUpper->nonzeroes(),
+                m_gpuMatrix.N(), blocksize_);
+        } else {
+            detail::gatherConnectionBlocksAsync(m_gpuMatrix.getNonZeroValues().data(),
+                m_gpuReorderedLU->getNonZeroValues().data(), m_factorSourceBlocks->data(),
+                m_gpuReorderedLU->nonzeroes(), blocksize_);
+        }
+        return;
+    }
     if (m_splitMatrix) {
         detail::copyMatDataToReorderedSplit<field_type, blocksize_>(
             m_gpuMatrix.getNonZeroValues().data(),
