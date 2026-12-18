@@ -32,6 +32,7 @@
 
 #include <opm/models/utils/parametersystem.hpp>
 
+#include <opm/simulators/flow/NonlinearSolver.hpp>
 #include <opm/simulators/linalg/FlowLinearSolverParameters.hpp>
 #include <opm/simulators/linalg/setupPropertyTree.hpp>
 
@@ -251,19 +252,14 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
                                  + std::to_string(this->current_relaxation_));
                 }
             }
-            else if (this->current_relaxation_ < 1.0) {
-                // A relaxed update leaves the fraction 1 - omega of the residual,
-                // which limits Newton to linear convergence. Step back towards full
-                // updates while the largest residual decreases.
-                const auto& history = this->residual_norms_history_;
-                const auto largest = [](const std::vector<Scalar>& norms)
-                { return *std::max_element(norms.begin(), norms.end()); };
-                if (history.size() >= 2
-                    && largest(history.back()) < largest(history[history.size() - 2])) {
-                    this->current_relaxation_ = std::min(this->current_relaxation_
-                                                         + nonlinearSolver.relaxIncrement(),
-                                                         Scalar{1.0});
-                }
+            // The damping trigger checks only numPhases residuals. Before stepping
+            // back towards full Newton updates, check every component and water.
+            else if (this->current_relaxation_ < 1.0
+                     && detail::canIncreaseRelaxation(this->residual_norms_history_,
+                                                      nonlinearSolver.relaxRelTol())) {
+                this->current_relaxation_ = std::min(this->current_relaxation_
+                                                     + nonlinearSolver.relaxIncrement(),
+                                                     Scalar{1.0});
             }
 
             nonlinearSolver.stabilizeNonlinearUpdate(x, this->dx_old_, this->current_relaxation_);
