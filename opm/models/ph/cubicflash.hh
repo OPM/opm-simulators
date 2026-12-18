@@ -722,6 +722,60 @@ struct CubicFlash
         return h / FluidSystem::molarMass(compIdx);
     }
 
+    /*!
+     * \brief The enthalpy [J/kg] that the component compIdx takes with it when it is removed from the phase phaseIdx of a cell:
+     *        the partial specific enthalpy of the component in the phase (MixtureEnthalpy::partialMolarEnthalpies).
+     *
+     * The enthalpy of a phase is not the enthalpy of one of its components: with it, the energy that a source of one component
+     * removes would depend on the datum of the other components. The value is that of the state of the cell. It has the
+     * derivative of the temperature of the cell and not those of the pressure and the composition of the phase (a source is
+     * a small term of the Jacobian, and the residual is exact). The root of the cubic is that of the phase in a two-phase
+     * state and the stable one in a single-phase state.
+     *
+     * \param compIdx The component.
+     * \param phaseIdx The phase.
+     * \param iq The intensive quantities of the cell: the temperature and the pressure of the phase, the mole fractions of the
+     *           phases and which phases are present.
+     * \return The partial specific enthalpy of the component in the phase [J/kg].
+     */
+    template <class IntensiveQuantities>
+    static auto componentPartialEnthalpy(const unsigned compIdx, const unsigned phaseIdx, const IntensiveQuantities& iq)
+    {
+        const auto& fs = iq.fluidState();
+        using Eval = std::decay_t<decltype(fs.temperature(phaseIdx))>;
+        const Scalar T0 = getValue(fs.temperature(phaseIdx));
+        const Scalar p0 = getValue(fs.pressure(phaseIdx));
+        std::array<Scalar, numHydrocarbons> x{};
+        for (int c = 0; c < numHydrocarbons; ++c) {
+            x[c] = getValue(iq.basisFraction(phaseIdx, c));
+        }
+        const unsigned otherIdx = phaseIdx == static_cast<unsigned>(FluidSystem::oilPhaseIdx)
+            ? static_cast<unsigned>(FluidSystem::gasPhaseIdx) : static_cast<unsigned>(FluidSystem::oilPhaseIdx);
+        const bool twoPhase = iq.phaseIsPresent(otherIdx);
+
+        const auto& set = settings();
+        const auto partial = [&](const Scalar T) {
+            if (set.model != EnthalpyModel::eos_departure) {
+                return set.cpTable[compIdx].enthalpyIntegral(T);
+            }
+            CompositionalFluidState<Scalar, FluidSystem> state;
+            state.setEosRegionIndex(set.eosRegionIdx);
+            state.setTemperature(T);
+            state.setPressure(FluidSystem::oilPhaseIdx, p0);
+            state.setPressure(FluidSystem::gasPhaseIdx, p0);
+            for (int c = 0; c < numHydrocarbons; ++c) {
+                state.setMoleFraction(phaseIdx, c, x[c]);
+            }
+            const unsigned rootIdx = twoPhase ? phaseIdx : Hydrocarbons::stableRootPhase(T, p0, x, set.eosRegionIdx);
+            return MixtureEnthalpy<Scalar, FluidSystem>::partialMolarEnthalpies(state, phaseIdx, rootIdx, set.cpTable)[compIdx];
+        };
+        // the derivative of the temperature by central differences
+        const Scalar dT = 1.0e-3 * T0;
+        const Scalar slope = (partial(T0 + dT) - partial(T0 - dT)) / (2.0 * dT);
+        const Eval T = fs.temperature(phaseIdx);
+        return (partial(T0) + slope * (T - T0)) / FluidSystem::molarMass(compIdx);
+    }
+
     //! the component of the SOURCE item with this (upper case) name: a component of the deck
     static std::optional<unsigned> componentSourceIndex(const std::string& name)
     {

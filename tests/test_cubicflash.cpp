@@ -467,3 +467,59 @@ BOOST_AUTO_TEST_CASE(PureMethaneInitialState)
     const auto state = C::solveAt(pt, h);
     BOOST_CHECK_SMALL(state.temperature().value() - pt.T, 1e-5);
 }
+
+namespace {
+
+// the part of the intensive quantities of a cell that componentPartialEnthalpy reads
+template <class Eval, int N>
+struct CellQuantities
+{
+    struct FluidState
+    {
+        Eval T, p;
+        const Eval& temperature(unsigned) const { return T; }
+        const Eval& pressure(unsigned) const { return p; }
+    };
+    FluidState fs;
+    std::array<std::array<Eval, N>, 2> x;
+    std::array<bool, 2> present;
+    const FluidState& fluidState() const { return fs; }
+    const Eval& basisFraction(unsigned phaseIdx, unsigned compIdx) const { return x[phaseIdx][compIdx]; }
+    bool phaseIsPresent(unsigned phaseIdx) const { return present[phaseIdx]; }
+};
+
+} // namespace
+
+// The enthalpy that a component takes with it from a phase: the mass fractions of the phase weight the partial specific
+// enthalpies to the specific enthalpy of the phase (the enthalpy of a phase is homogeneous of degree one in the mole numbers),
+// in the two-phase state and on the stable root of each single-phase state.
+BOOST_AUTO_TEST_CASE_TEMPLATE(ComponentPartialEnthalpiesAddUpToThePhaseEnthalpy, NC, Components)
+{
+    constexpr int N = NC::value;
+    using C = Context<N>;
+    using FluidSystem = typename C::FluidSystem;
+    for (const auto& pt : C::points()) {
+        const Scalar h = C::enthalpyOf(pt);
+        const auto st = C::solveAt(pt, h);
+
+        CellQuantities<typename C::Eval, N> iq;
+        iq.fs.T = st.temperature();
+        iq.fs.p = typename C::Eval(pt.p);
+        for (unsigned phaseIdx = 0; phaseIdx < 2; ++phaseIdx) {
+            iq.present[phaseIdx] = Opm::getValue(st.saturation(phaseIdx)) > 0.0;
+            for (int c = 0; c < N; ++c) {
+                iq.x[phaseIdx][c] = st.basisFraction(phaseIdx, c);
+            }
+        }
+        for (unsigned phaseIdx = 0; phaseIdx < 2; ++phaseIdx) {
+            if (!iq.present[phaseIdx]) {
+                continue;
+            }
+            Scalar sum = 0.0;
+            for (int c = 0; c < N; ++c) {
+                sum += Opm::getValue(st.massFraction(phaseIdx, c)) * Opm::getValue(C::Flash::componentPartialEnthalpy(c, phaseIdx, iq));
+            }
+            BOOST_CHECK_CLOSE(sum, Opm::getValue(st.enthalpy(phaseIdx)), 1e-6);
+        }
+    }
+}

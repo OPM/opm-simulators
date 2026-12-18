@@ -40,6 +40,8 @@
  *                                 F::numInitialValues values read from the keyword F::saturationKeyword (value k of cell i is
  *                                 at k * numCells + i, as for ZMF)
  *   F::componentSourceIndex(name), F::componentSourceNames(), F::componentEnthalpy(...)   sources by component name
+ *   F::componentPartialEnthalpy(comp, phase, iq)   the enthalpy [J/kg] that a component takes with it from a phase (the energy of
+ *                                 a negative source of that component); the enthalpy of the phase for one component
  *   F::checkDeck(...)             what the deck must have for this flash
  *   F::molarBasis, F::componentWeight(comp), F::newtonTolerance   the basis of the component equations (below)
  *   F::referencePhaseIdx          the phase whose pressure is the primary pressure p (oil for oil and gas)

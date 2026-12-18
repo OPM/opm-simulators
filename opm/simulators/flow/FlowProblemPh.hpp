@@ -357,7 +357,8 @@ public:
      *
      * A record gives a mass rate [mass/time] of one component of the deck, by its name in CNAMES, an optional HRATE and
      * TEMP. A positive rate injects the component at the given temperature (default: the cell temperature). A negative rate
-     * removes the component at its mean enthalpy in the cell. An explicit HRATE overrides the energy rate.
+     * removes the component with the partial enthalpy that it has in the phases of the cell. An explicit HRATE overrides the
+     * energy rate.
      */
     void addToSourceDense(RateVector& rate, unsigned globalDofIdx, unsigned /*timeIdx*/) const override
     {
@@ -400,15 +401,16 @@ public:
                 energyRate = hrate.value() / volume;
             }
             else if (massRate < 0.0) {
-                // mean enthalpy of the component in the cell: mass of the component in each phase times the phase enthalpy
+                // the enthalpy that the component takes with it: the mass of the component in each phase times its partial
+                // specific enthalpy in the phase (not the enthalpy of the phase, which holds the other components too)
                 Evaluation mass = 0.0, energy = 0.0;
                 for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
-                    if (!FluidSystem::phaseIsActive(phaseIdx)) {
+                    if (!FluidSystem::phaseIsActive(phaseIdx) || !iq.phaseIsPresent(phaseIdx)) {
                         continue;
                     }
                     const Evaluation m = fs.saturation(phaseIdx) * fs.density(phaseIdx) * iq.massFraction(phaseIdx, compIdx);
                     mass += m;
-                    energy += m * fs.enthalpy(phaseIdx);
+                    energy += m * Flash::componentPartialEnthalpy(compIdx, phaseIdx, iq);
                 }
                 // (a cell without the component has no energy to remove with it)
                 energyRate = getValue(mass) > 0.0 ? massRate * energy / mass : Evaluation(0.0);
