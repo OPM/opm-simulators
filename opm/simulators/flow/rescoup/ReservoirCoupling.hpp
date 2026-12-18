@@ -19,6 +19,7 @@
 
 #ifndef OPM_RESERVOIR_COUPLING_HPP
 #define OPM_RESERVOIR_COUPLING_HPP
+#include <opm/models/utils/timer.hpp>
 #include <opm/simulators/utils/DeferredLogger.hpp>
 #include <opm/simulators/utils/ParallelCommunication.hpp>
 #include <opm/input/eclipse/Schedule/Group/Group.hpp>
@@ -30,6 +31,7 @@
 #include <fmt/format.h>
 
 #include <mpi.h>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -133,6 +135,59 @@ private:
     // Use pointer instead of reference to enable move semantics
     // (references cannot be reassigned, which is required for move operations)
     Logger* logger_{nullptr};
+};
+
+/// @brief Accumulates the time this process spends communicating with the other models of
+///   a reservoir coupling run.
+///
+/// @details Every function that sends to, receives from, spawns or disconnects from another
+///   model (including the intra-model broadcast that distributes the received data to the
+///   other ranks of the model) runs inside a ScopedWaitTimer. These calls are where a model
+///   blocks until the other models reach the same synchronisation point. The wall-clock time
+///   of these intervals (Opm::Timer, the clock TCPU is measured with) is subtracted from TCPU
+///   when evaluating the EFF_CPU summary vector, so everything that happens while waiting,
+///   including any busy polling of the MPI library, is excluded. Nested scopes are counted
+///   once.
+class WaitTimer {
+public:
+    void start()
+    {
+        if (depth_++ == 0) {
+            timer_.start();
+        }
+    }
+
+    void stop()
+    {
+        if (--depth_ == 0) {
+            timer_.stop();
+        }
+    }
+
+    /// @brief Wall-clock time [s] spent waiting.
+    double realTimeElapsed() const { return timer_.realTimeElapsed(); }
+
+    /// @brief The part of @p elapsed [s] wall-clock time not spent waiting.
+    /// @details @p elapsed must be measured over a window that contains every wait
+    ///   interval, as TCPU's execution timer does. The result is then in [0, elapsed].
+    double excludeFrom(const double elapsed) const
+    { return std::max(elapsed - this->realTimeElapsed(), 0.0); }
+
+private:
+    Timer timer_;
+    int depth_{0};
+};
+
+class ScopedWaitTimer {
+public:
+    explicit ScopedWaitTimer(WaitTimer& timer) : timer_(timer) { timer_.start(); }
+    ~ScopedWaitTimer() { timer_.stop(); }
+
+    ScopedWaitTimer(const ScopedWaitTimer&) = delete;
+    ScopedWaitTimer& operator=(const ScopedWaitTimer&) = delete;
+
+private:
+    WaitTimer& timer_;
 };
 
 enum class MessageTag : int {

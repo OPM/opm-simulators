@@ -58,6 +58,7 @@
 #include <opm/simulators/flow/rescoup/ReservoirCouplingEnabled.hpp>
 #ifdef RESERVOIR_COUPLING_ENABLED
 #include <opm/simulators/flow/rescoup/ReservoirCouplingMaster.hpp>
+#include <opm/simulators/flow/rescoup/ReservoirCouplingSlave.hpp>
 #endif
 
 #include <boost/date_time/posix_time/posix_time.hpp>
@@ -350,6 +351,10 @@ public:
         // Add TCPU
         if (totalCpuTime != 0.0) {
             miscSummaryData["TCPU"] = totalCpuTime;
+        }
+        // EFF_CPU is opt-in: it is only evaluated when the deck requests it.
+        if (simulator_.vanguard().summaryConfig().hasKeyword("EFF_CPU")) {
+            miscSummaryData["EFF_CPU"] = this->effectiveCpuTime_(totalCpuTime);
         }
         if (this->sub_step_report_.total_newton_iterations != 0) {
             miscSummaryData["NEWTON"] = this->sub_step_report_.total_newton_iterations;
@@ -838,6 +843,29 @@ private:
 
     const Schedule& schedule() const
     { return simulator_.vanguard().schedule(); }
+
+    /// Time [s] this model has spent on simulation work, reported as the
+    /// EFF_CPU summary vector.
+    ///
+    /// This is TCPU (@p totalCpuTime, the wall-clock time of the setup and
+    /// execution timers) less the wall-clock time spent communicating with,
+    /// i.e. waiting for, the other models of a reservoir coupling run (see
+    /// ReservoirCoupling::WaitTimer). Both use the same clock and every wait
+    /// interval lies inside TCPU's execution timer, so EFF_CPU is in
+    /// [0, TCPU], nondecreasing, and equal to TCPU without coupling. Like
+    /// TCPU, the value is local to the rank (the I/O rank's is written).
+    double effectiveCpuTime_([[maybe_unused]] const double totalCpuTime) const
+    {
+#ifdef RESERVOIR_COUPLING_ENABLED
+        if (const auto* master = simulator_.reservoirCouplingMaster()) {
+            return master->waitTimer().excludeFrom(totalCpuTime);
+        }
+        if (const auto* slave = simulator_.reservoirCouplingSlave()) {
+            return slave->waitTimer().excludeFrom(totalCpuTime);
+        }
+#endif
+        return totalCpuTime;
+    }
 
     /// Collect the reservoir coupling data Summary::eval() needs: on a
     /// master, the slaves' group rates; on a slave, the injection targets and

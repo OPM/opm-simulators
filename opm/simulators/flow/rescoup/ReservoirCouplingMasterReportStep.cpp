@@ -208,6 +208,7 @@ void
 ReservoirCouplingMasterReportStep<Scalar>::
 receiveInjectionDataFromSlaves()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     auto num_slaves = this->numSlaves();
     this->logger().debug("Receiving injection data from slave processes");
     for (unsigned int i = 0; i < num_slaves; i++) {
@@ -264,6 +265,7 @@ void
 ReservoirCouplingMasterReportStep<Scalar>::
 receiveProductionDataFromSlaves()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     auto num_slaves = this->numSlaves();
     this->logger().debug("Receiving production data from slave processes");
     for (unsigned int i = 0; i < num_slaves; i++) {
@@ -324,6 +326,7 @@ void
 ReservoirCouplingMasterReportStep<Scalar>::
 sendCoupledNetworkActiveStatusToSlave(std::size_t slave_idx, bool active) const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     // Only rank 0 sends data to slaves. Other ranks in the master's MPI
     // communicator do not participate in master-slave communication.
     if (this->comm().rank() == 0) {
@@ -351,6 +354,7 @@ ReservoirCouplingMasterReportStep<Scalar>::
 sendInjectionTargetsToSlave(std::size_t slave_idx,
                             const std::vector<InjectionGroupTarget>& injection_targets) const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     // Only rank 0 sends data to slaves. Other ranks in the master's MPI communicator
     // do not participate in master-slave communication (no else branch needed).
     if (this->comm().rank() == 0) {
@@ -378,6 +382,7 @@ ReservoirCouplingMasterReportStep<Scalar>::
 sendMasterGroupNodePressuresToSlave(std::size_t slave_idx,
                                     const std::vector<MasterGroupNodePressure>& pressures) const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     // Only rank 0 sends data to slaves. Other ranks in the master's MPI communicator
     // do not participate in master-slave communication (no else branch needed).
     if (this->comm().rank() == 0) {
@@ -409,6 +414,7 @@ sendNumGroupConstraintsToSlave(std::size_t slave_idx,
                            std::size_t num_production_constraints,
                            std::size_t num_gas_lift_limits) const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     // Only rank 0 sends data to slaves. Other ranks in the master's MPI communicator
     // do not participate in master-slave communication (no else branch needed).
     if (this->comm().rank() == 0) {
@@ -447,6 +453,7 @@ sendNumMasterGroupNodePressuresToSlave(std::size_t slave_idx,
                                        std::size_t num_pressures,
                                        bool is_final) const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     // Only rank 0 sends data to slaves. Other ranks in the master's MPI communicator
     // do not participate in master-slave communication (no else branch needed).
     if (this->comm().rank() == 0) {
@@ -476,6 +483,7 @@ ReservoirCouplingMasterReportStep<Scalar>::
 sendGasLiftGroupLimitsToSlave(std::size_t slave_idx,
                               const std::vector<GasLiftGroupLimits>& gas_lift_limits) const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     // Only rank 0 sends data to slaves. Other ranks in the master's MPI communicator
     // do not participate in master-slave communication (no else branch needed).
     if (this->comm().rank() == 0) {
@@ -502,6 +510,7 @@ ReservoirCouplingMasterReportStep<Scalar>::
 sendProductionConstraintsToSlave(std::size_t slave_idx,
                              const std::vector<ProductionGroupConstraints>& production_constraints) const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     // Only rank 0 sends data to slaves. Other ranks in the master's MPI communicator
     // do not participate in master-slave communication (no else branch needed).
     if (this->comm().rank() == 0) {
