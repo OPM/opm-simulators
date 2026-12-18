@@ -447,3 +447,23 @@ BOOST_AUTO_TEST_CASE(InitialVariablesChecksTheComposition)
     BOOST_CHECK_CLOSE(s[0], 0.5, 1e-9);
     BOOST_CHECK_CLOSE(s[1], 0.2, 1e-9);
 }
+
+// A pure component is a valid initial state (ZMF = 1 for one component): the PT flash fails for exact zeros (all equilibrium
+// ratios are one), so the initial state and the solve keep every component at the floor of the Newton update.
+BOOST_AUTO_TEST_CASE(PureDecaneInitialState)
+{
+    using C = Context<2>;
+    const C::Point pt{1.0e5, 300.0, {0.0, 1.0}, 0};
+    const auto h = C::enthalpyOf(pt);
+    const auto state = C::solveAt(pt, h);
+    BOOST_CHECK_SMALL(state.temperature().value() - pt.T, 1e-5);
+}
+
+BOOST_AUTO_TEST_CASE(PureMethaneInitialState)
+{
+    using C = Context<2>;
+    const C::Point pt{1.0e5, 300.0, {1.0, 0.0}, 0};
+    const auto h = C::enthalpyOf(pt);
+    const auto state = C::solveAt(pt, h);
+    BOOST_CHECK_SMALL(state.temperature().value() - pt.T, 1e-5);
+}

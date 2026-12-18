@@ -102,6 +102,9 @@ struct CubicFlash
     static Scalar componentWeight(const unsigned compIdx)
     { return FluidSystem::molarMass(compIdx); }
     static constexpr Scalar newtonTolerance = 1e-7;
+    //! the lowest mole fraction of a component in a cell: the PT flash cannot take a pure component (all equilibrium ratios
+    //! are one), so the Newton update and the initial state keep every component at or above it
+    static constexpr Scalar compositionFloor = 1.0e-8;
 
     //! the initial state is given by PRESSURE, TEMPI and ZMF (the "saturation" of the problem: ZMF of component k of cell i is at k * numCells + i)
     static constexpr const char* saturationKeyword = "ZMF";
@@ -234,6 +237,23 @@ struct CubicFlash
             sum += s[k];
         }
         z[numComponents - 1] = 1.0 - sum;
+        // a pure component (or an absent one) is kept at the floor of the Newton update: the PT flash cannot take exact zeros
+        bool floored = false;
+        for (auto& zk : z) {
+            if (zk < compositionFloor) {
+                zk = T(compositionFloor);
+                floored = true;
+            }
+        }
+        if (floored) {
+            T total = 0.0;
+            for (const auto& zk : z) {
+                total += zk;
+            }
+            for (auto& zk : z) {
+                zk /= total;
+            }
+        }
         return z;
     }
 
@@ -508,7 +528,7 @@ struct CubicFlash
 
         // the mole fractions change by 0.2 at most each and stay positive, also that of the last component
         constexpr Scalar maxCompositionChange = 0.2;
-        constexpr Scalar zFloor = 1.0e-8;
+        constexpr Scalar zFloor = compositionFloor;
         Scalar sum = 0.0;
         for (int k = 0; k < numSwitchVariables; ++k) {
             s[k] = std::clamp(s[k], std::max(zFloor, s0[k] - maxCompositionChange), std::min(1.0 - zFloor, s0[k] + maxCompositionChange));
@@ -634,8 +654,15 @@ struct CubicFlash
         if (std::abs(sum - 1.0) > 1.0e-6) {
             throw std::invalid_argument("the mole fractions add up to " + std::to_string(sum) + ", not 1");
         }
+        // a pure component (or a component that is absent) is kept at the floor of the Newton update, so that the initial
+        // state is the same as the state that the first update would reach
+        Scalar floored = 0.0;
         for (auto& zi : z) {
-            zi /= sum;
+            zi = std::max(zi / sum, compositionFloor);
+            floored += zi;
+        }
+        for (auto& zi : z) {
+            zi /= floored;
         }
         CompositionalFluidState<Eval, FluidSystem> fs;
         fs.setEosRegionIndex(settings().eosRegionIdx);
