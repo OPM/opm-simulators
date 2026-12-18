@@ -551,6 +551,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_networkpressure.cpp
   tests/test_nonnc.cpp
   tests/test_norne_pvt.cpp
+  tests/test_nupcol_group_refresh.cpp
   tests/test_OilSatfuncConsistencyChecks.cpp
   tests/test_outputdir.cpp
   tests/test_parametersystem.cpp
@@ -830,6 +831,7 @@ list (APPEND TEST_DATA_FILES
   tests/GROUP_HIGHER_CONSTRAINTS_NETWORK.DATA
   tests/INJECTION_RATE_SCALING.DATA
   tests/INJECTION_TOPUP_PHASE_VALIDATION.DATA
+  tests/NUPCOL_GROUP_REFRESH.DATA
   tests/GLIFT1.DATA
   tests/GLIFT2.DATA
   tests/GLIFT3.DATA
