@@ -31,7 +31,9 @@
 #include <opm/simulators/linalg/GraphColoring.hpp>
 #include <opm/simulators/linalg/matrixblock.hh>
 
+#include <algorithm>
 #include <cassert>
+#include <numeric>
 
 namespace Opm
 {
@@ -410,12 +412,13 @@ apply (Domain& v, const Range& d)
         inv_[ i ].mv( rhs, vBlock);
     }
 
-    copyOwnerToAll( mv );
-
     if( relaxation_ ) {
         mv *= w_;
     }
     reorderBack(mv, v);
+
+    // The communication uses the original numbering of the rows.
+    copyOwnerToAll( v );
 }
 
 template<class Matrix, class Domain, class Range, class ParallelInfoT>
@@ -470,6 +473,20 @@ update()
         {
             ordering_ = reorderVerticesPreserving(colors, noColors, verticesPerColor,
                                                   graph);
+        }
+        // The colouring numbers interior and ghost rows alike. Order only the
+        // interior rows, in their colouring order, and keep the ghost rows
+        // last in their original order, so that the ghost-last factorization
+        // and apply() treat the interior rows only, as without an ordering.
+        if (interiorSize_ < A_->N()) {
+            std::vector<std::size_t> interiorRows(interiorSize_);
+            std::iota(interiorRows.begin(), interiorRows.end(), std::size_t{0});
+            std::ranges::sort(interiorRows, {},
+                              [this](const std::size_t row) { return ordering_[row]; });
+            for (std::size_t index = 0; index < interiorRows.size(); ++index) {
+                ordering_[interiorRows[index]] = index;
+            }
+            std::iota(ordering_.begin() + interiorSize_, ordering_.end(), interiorSize_);
         }
     }
 
@@ -535,7 +552,7 @@ update()
                 for (auto iter = A_->begin(); iter != A_->end(); ++iter)
                 {
                     auto newRow = newA.begin() + ordering_[iter.index()];
-                    for (auto&& [A_ij, j] : sparseRange(*newRow))
+                    for (auto&& [A_ij, j] : sparseRange(*iter))
                     {
                         (*newRow)[ordering_[j]] = A_ij;
                     }
