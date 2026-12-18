@@ -29,6 +29,8 @@
 #include <opm/simulators/timestepping/AdaptiveTimeStepping.hpp>
 #include <opm/simulators/timestepping/SimulatorTimer.hpp>
 
+#include <opm/common/Exceptions.hpp>
+
 #include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquifers.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
@@ -190,8 +192,6 @@ BOOST_AUTO_TEST_CASE(TuningMinimumAfterConvergedStep)
     Opm::AdaptiveSimulatorTimer timer(start, 13 * day, day, 0.18 * day, 1);
     ++timer;
 
-    // The controller for EXTNET_AC_MOD_REF suggests 0.06825 days after
-    // successfully advancing from day 1 to 1.18. TSMINZ is 0.1 days.
     const auto proposed = 0.06825 * day;
     const auto minimum = 0.1 * day;
     const auto next = applyTuningMinimum(timer, proposed, minimum);
@@ -204,14 +204,74 @@ BOOST_AUTO_TEST_CASE(TuningMinimumAfterConvergedStep)
 
 BOOST_AUTO_TEST_CASE(TuningMinimumOnRetry)
 {
-    using Opm::detail::applyTuningMinimum;
+    using Opm::detail::tuningRetryStep;
     using Opm::unit::day;
     const auto start = boost::posix_time::ptime(boost::gregorian::date(2003, 10, 1));
-    Opm::AdaptiveSimulatorTimer timer(start, 13 * day, day, 0.3 * day, 1);
-    // A failed 0.3 day step with TSFCNV = 0.1 must try the deck minimum.
     const double minimum = 0.1 * day;
-    BOOST_CHECK_EQUAL(applyTuningMinimum(timer, 0.03 * day, minimum), minimum);
-    BOOST_CHECK_EQUAL(applyTuningMinimum(timer, 0.15 * day, minimum), 0.15 * day);
+    const double choppable = 0.15 * day;
+    Opm::AdaptiveSimulatorTimer timer(start, day, day, 0.3 * day, 1, day, minimum);
+    timer.setLastStepFailed(true);
+    const auto retry = [&](double dt) {
+        return tuningRetryStep(timer, dt, minimum, choppable, "Newton failure");
+    };
+
+    BOOST_CHECK_EQUAL(retry(0.18 * day), 0.18 * day);
+    BOOST_CHECK_THROW(retry(timer.currentStepLength()), Opm::TimeSteppingBreakdown);
+    timer.provideTimeStepEstimate(retry(0.03 * day));
+    BOOST_CHECK_EQUAL(timer.currentStepLength(), minimum);
+    // The retry failed at TSMINZ. Even a smaller TSMCHP cannot allow another cut.
+    BOOST_CHECK_THROW(tuningRetryStep(timer, 0.01 * day, minimum, 0.05 * day, "failure"),
+                      Opm::TimeSteppingBreakdown);
+
+    // TSMCHP applies to the step before the cut.
+    timer.setCurrentStepLength(0.12 * day);
+    BOOST_CHECK_THROW(retry(0.012 * day), Opm::TimeSteppingBreakdown);
+    timer.setCurrentStepLength(choppable);
+    BOOST_CHECK_EQUAL(retry(0.015 * day), minimum);
+}
+
+BOOST_AUTO_TEST_CASE(TuningRetryMustAdvanceTime)
+{
+    const auto start = boost::posix_time::ptime(boost::gregorian::date(2003, 10, 1));
+    Opm::AdaptiveSimulatorTimer timer(start, 100.0, 1.0e16, 10.0, 1);
+    BOOST_CHECK_THROW(Opm::detail::tuningRetryStep(timer, 0.01, 0.1, 0.15, "failure"),
+                      Opm::TimeSteppingBreakdown);
+}
+
+BOOST_AUTO_TEST_CASE(TuningRetryNearReportBoundary)
+{
+    using Opm::unit::day;
+    const auto start = boost::posix_time::ptime(boost::gregorian::date(2003, 10, 1));
+    const double minimum = 0.1 * day;
+    for (const double remaining : {0.104 * day, 0.14 * day}) {
+        Opm::AdaptiveSimulatorTimer timer(start, remaining, day, remaining, 1, day, minimum);
+        timer.setLastStepFailed(true);
+        const double retry = Opm::detail::tuningRetryStep(timer, remaining * 0.1,
+                                                          minimum, minimum, "failure");
+        timer.provideTimeStepEstimate(retry);
+        BOOST_CHECK_EQUAL(timer.currentStepLength(), minimum);
+        ++timer;
+        timer.setLastStepFailed(false);
+        timer.provideTimeStepEstimate(minimum);
+        BOOST_CHECK_CLOSE(timer.currentStepLength(), remaining - minimum, 1e-9);
+        ++timer;
+        BOOST_CHECK(timer.done());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TuningMinimumAvoidsTwoShortSteps)
+{
+    using Opm::unit::day;
+    const auto start = boost::posix_time::ptime(boost::gregorian::date(2003, 10, 1));
+    const double minimum = 0.1 * day;
+    Opm::AdaptiveSimulatorTimer timer(start, 0.32 * day, day, 0.18 * day, 1, day, minimum);
+    ++timer;
+    timer.provideTimeStepEstimate(Opm::detail::applyTuningMinimum(timer, 0.06825 * day, minimum));
+    BOOST_CHECK_EQUAL(timer.currentStepLength(), minimum);
+
+    // Keep the existing balanced split when TUNING is disabled.
+    Opm::AdaptiveSimulatorTimer untuned(start, 0.14 * day, day, minimum, 1);
+    BOOST_CHECK_CLOSE(untuned.currentStepLength(), 0.07 * day, 1e-10);
 }
 
 BOOST_AUTO_TEST_CASE(TuningMinimumAtReportBoundary)

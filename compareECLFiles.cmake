@@ -1096,6 +1096,32 @@ add_test_runSimulator(
     $<TARGET_FILE:test_tuning_tsinit_nextstep>
 )
 
+# Force the controller to reject both the first step and the retry at
+# TSMINZ. Permission to continue after a Newton iteration limit does not
+# override a rejected step.
+add_test_runSimulator(
+  CASENAME
+    tuning_rejected_minimum
+  FILENAME
+    02_TUNING_TSINIT_NEXTSTEP
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  DIR
+    tuning
+  TEST_ARGS
+    --enable-tuning=true
+    --time-step-control=general3rdorder
+    --time-step-control-reject-completed-step=true
+    --time-step-control-tolerance=1e-12
+    --solver-continue-on-convergence-failure=true
+)
+set_tests_properties(runSimulator/tuning_rejected_minimum PROPERTIES
+  PASS_REGULAR_EXPRESSION "Cannot cut a failed step of 0[.]1 days.*Relative change in solution"
+  TIMEOUT 60
+)
+
 get_property(opm-common_EMBEDDED_PYTHON TARGET opmcommon PROPERTY EMBEDDED_PYTHON)
 if (opm-common_EMBEDDED_PYTHON)
   include (${CMAKE_CURRENT_SOURCE_DIR}/pyactionActionXComparisons.cmake)

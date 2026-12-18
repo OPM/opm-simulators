@@ -120,7 +120,8 @@ AdaptiveTimeStepping(double max_next_tstep,
     , max_growth_{tuning.TSFMAX}
     , max_time_step_{tuning.TSMAXZ} // 365.25
     , min_time_step_{tuning.TSMINZ} // 0.1;
-    , ignore_convergence_failure_{true}
+    , min_choppable_time_step_{tuning.TSMCHP}
+    , ignore_convergence_failure_{Parameters::Get<Parameters::SolverContinueOnConvergenceFailure>()}
     , solver_restart_max_{Parameters::Get<Parameters::SolverMaxRestarts>()} // 10
     , solver_verbose_{Parameters::Get<Parameters::SolverVerbosity>() > 0 && terminal_output} // 2
     , timestep_verbose_{Parameters::Get<Parameters::TimeStepVerbosity>() > 0 && terminal_output} // 2
@@ -173,6 +174,7 @@ operator==(const AdaptiveTimeStepping<TypeTag>& rhs) const
            this->max_growth_ == rhs.max_growth_ &&
            this->max_time_step_ == rhs.max_time_step_ &&
            this->min_time_step_ == rhs.min_time_step_ &&
+           this->min_choppable_time_step_ == rhs.min_choppable_time_step_ &&
            this->ignore_convergence_failure_ == rhs.ignore_convergence_failure_ &&
            this->solver_restart_max_== rhs.solver_restart_max_ &&
            this->solver_verbose_ == rhs.solver_verbose_ &&
@@ -237,6 +239,7 @@ serializeOp(Serializer& serializer)
     serializer(this->max_growth_);
     serializer(this->max_time_step_);
     serializer(this->min_time_step_);
+    serializer(this->min_choppable_time_step_);
     serializer(this->ignore_convergence_failure_);
     serializer(this->solver_restart_max_);
     serializer(this->solver_verbose_);
@@ -344,6 +347,7 @@ updateTUNING(double max_next_tstep, const Tuning& tuning)
     this->max_growth_ = tuning.TSFMAX;
     this->max_time_step_ = tuning.TSMAXZ;
     this->min_time_step_ = tuning.TSMINZ;
+    this->min_choppable_time_step_ = tuning.TSMCHP;
     updateNEXTSTEP(max_next_tstep);
     this->timestep_after_event_ = tuning.TMAXWC;
 }
@@ -409,6 +413,7 @@ serializationTestObject_()
     result.max_growth_ = 3.0;
     result.max_time_step_ = 4.0;
     result.min_time_step_ = 5.0;
+    result.min_choppable_time_step_ = 5.5;
     result.ignore_convergence_failure_ = true;
     result.solver_restart_max_ = 6;
     result.solver_verbose_ = true;
@@ -580,6 +585,15 @@ maxTimeStep_() const
 
 template <class TypeTag>
 template <class Solver>
+double
+AdaptiveTimeStepping<TypeTag>::SubStepper<Solver>::
+tuningMinimum_() const
+{
+    return Parameters::Get<Parameters::EnableTuning>() ? this->adaptive_time_stepping_.min_time_step_ : 0.0;
+}
+
+template <class TypeTag>
+template <class Solver>
 SimulatorReport
 AdaptiveTimeStepping<TypeTag>::SubStepper<Solver>::
 runStepOriginal_()
@@ -596,7 +610,8 @@ runStepOriginal_()
         elapsed,
         suggestedNextTimestep_(),
         report_step,
-        maxTimeStep_()
+        maxTimeStep_(),
+        tuningMinimum_()
     };
     SubStepIteration<Solver> substepIteration{*this, substep_timer, original_time_step, /*final_step=*/true};
     return substepIteration.run();
@@ -827,7 +842,8 @@ runStepReservoirCouplingMaster_()
             /*elapsedTime=*/current_time,
             /*timeStepEstimate=*/suggestedNextTimestep_(),
             /*reportStep=*/this->simulator_timer_.reportStepNum(),
-            maxTimeStep_()
+            maxTimeStep_(),
+            tuningMinimum_()
         };
         // Make the per-chunk timer log the enclosing report step's span and a
         // cumulative substep counter (see AdaptiveSimulatorTimer "report step
@@ -895,7 +911,8 @@ runStepReservoirCouplingSlave_()
             /*elapsed_time=*/current_time,
             /*time_step_estimate=*/suggestedNextTimestep_(),
             this->simulator_timer_.reportStepNum(),
-            maxTimeStep_()
+            maxTimeStep_(),
+            tuningMinimum_()
         };
         // Make the per-chunk timer log the enclosing report step's span and a
         // cumulative substep counter (see AdaptiveSimulatorTimer "report step
@@ -971,10 +988,14 @@ run()
         }
 
         maybeUpdateLastSubstepOfSyncTimestep_(dt);  // Needed for reservoir coupling
-        auto substep_report = runSubStep_();
+        bool iteration_limit_reached = false;
+        auto substep_report = runSubStep_(iteration_limit_reached);
         markFirstSubStepAsFinished_();  // Needed for reservoir coupling
 
-        if (substep_report.converged || checkContinueOnUnconvergedSolution_(dt)) {
+        // TUNING may accept an unconverged Newton iterate only by explicit
+        // request. Numerical exceptions and rejected steps are never usable.
+        if (substep_report.converged ||
+            ((!tuning || iteration_limit_reached) && checkContinueOnUnconvergedSolution_(dt))) {
             Dune::Timer perfTimer;
             perfTimer.start();
             // Pass substep to eclwriter for summary output
@@ -1031,10 +1052,10 @@ run()
                 dt_estimate = detail::applyTuningMinimum(this->substep_timer_, dt_estimate, minTimeStep_());
             }
             checkTimeStepCanAdvance_(dt_taken, dt_estimate);
+            this->substep_timer_.setLastStepFailed(false);
             setTimeStep_(dt_estimate);
 
             report.success.converged = this->substep_timer_.done();
-            this->substep_timer_.setLastStepFailed(false);
         }
         else { // in case of no convergence or time step tolerance test failure
             OPM_TIMEBLOCK(convergenceFailed);
@@ -1051,12 +1072,13 @@ run()
                     new_time_step = temp_time_step;
                 }
             }
-            // Try TSMINZ once if the cut would skip over it. Never retry
-            // a failed minimum step at the same size.
-            if (tuning && dt > minTimeStep_()) {
-                new_time_step = detail::applyTuningMinimum(this->substep_timer_, new_time_step, minTimeStep_());
+            if (tuning) {
+                new_time_step = detail::tuningRetryStep(
+                    this->substep_timer_, new_time_step, minTimeStep_(),
+                    adaptive_time_stepping_.min_choppable_time_step_, this->cause_of_failure_);
+            } else {
+                checkTimeStepMinLimit_(new_time_step);
             }
-            checkTimeStepMinLimit_(new_time_step);
             bool wells_shut = false;
             if (new_time_step > minTimeStepBeforeClosingWells_()) {
                 chopTimeStep_(new_time_step);
@@ -1088,17 +1110,16 @@ bool
 AdaptiveTimeStepping<TypeTag>::SubStepIteration<Solver>::
 checkContinueOnUnconvergedSolution_(double dt) const
 {
-    const bool continue_on_uncoverged_solution = ignoreConvergenceFailure_() && dt <= minTimeStep_();
-    if (continue_on_uncoverged_solution && solverVerbose_()) {
-        // NOTE: This method is only called if the solver failed to converge.
-        const auto msg = fmt::format(
-            "Solver failed to converge but timestep {} is smaller or equal to {}\n"
-            "which is the minimum threshold given by option --solver-min-time-step\n",
-            dt, minTimeStep_()
-        );
-        OpmLog::problem(msg);
+    if (!ignoreConvergenceFailure_() || dt > minTimeStep_()) {
+        return false;
     }
-    return continue_on_uncoverged_solution;
+    if (solverVerbose_()) {
+        OpmLog::problem(fmt::format(
+            "Continuing with an unconverged solution at {:.6g} days "
+            "(minimum {:.6g} days) as requested by --solver-continue-on-convergence-failure.",
+            dt / unit::day, minTimeStep_() / unit::day));
+    }
+    return true;
 }
 
 template<class TypeTag>
@@ -1167,25 +1188,11 @@ void
 AdaptiveTimeStepping<TypeTag>::SubStepIteration<Solver>::
 checkTimeStepMinLimit_(const double new_time_step) const
 {
-    using Meas = UnitSystem::measure;
-    // If we have restarted (i.e. cut the timestep) too
-    // much, we have failed and throw an exception.
     if (new_time_step < minTimeStep_()) {
-        std::string msg = "Solver failed to converge after cutting timestep to ";
-        if (Parameters::Get<Parameters::EnableTuning>()) {
-            const UnitSystem& unit_system = solver_().model().simulator().vanguard().eclState().getDeckUnitSystem();
-            msg += fmt::format(
-                "{:.3E} {}\nwhich is the minimum threshold given by the TUNING keyword\n",
-                unit_system.from_si(Meas::time, minTimeStep_()),
-                unit_system.name(Meas::time)
-            );
-        }
-        else {
-            msg += fmt::format(
-                "{:.3E} DAYS\nwhich is the minimum threshold given by option --solver-min-time-step\n",
-                minTimeStep_() / 86400.0
-            );
-        }
+        const auto msg = fmt::format(
+            "Solver failed to converge after cutting timestep to {:.3E} DAYS\n"
+            "which is the minimum threshold given by option --solver-min-time-step\n",
+            minTimeStep_() / unit::day);
         if (solverVerbose_()) {
             OpmLog::error(msg);
         }
@@ -1492,7 +1499,7 @@ template<class TypeTag>
 template<class Solver>
 SimulatorReportSingle
 AdaptiveTimeStepping<TypeTag>::SubStepIteration<Solver>::
-runSubStep_()
+runSubStep_(bool& iteration_limit_reached)
 {
     OPM_TIMEFUNCTION();
     SimulatorReportSingle substep_report;
@@ -1501,6 +1508,7 @@ runSubStep_()
             (const std::string& failure_reason, const std::exception& e, bool log_exception = true)
     {
         substep_report = solver_().failureReport();
+        substep_report.converged = false;
         // Keep the exception text: it carries the actual reason (e.g. which
         // equation had a too-large residual), which otherwise only surfaces
         // at debug verbosity while the PRT shows just the generic category.
@@ -1524,6 +1532,7 @@ runSubStep_()
         }
     }
     catch (const TooManyIterations& e) {
+        iteration_limit_reached = true;
         handleFailure("Solver convergence failure - Iteration limit reached", e);
     }
     catch (const TimeSteppingBreakdown& e) {

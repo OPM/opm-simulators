@@ -4,6 +4,7 @@
 #include <config.h>
 #include <opm/simulators/timestepping/AdaptiveTimeStepping.hpp>
 
+#include <opm/common/Exceptions.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
 
 #include <opm/input/eclipse/Units/Units.hpp>
@@ -14,6 +15,9 @@
 
 #include <boost/date_time.hpp>
 
+#include <fmt/format.h>
+
+#include <algorithm>
 #include <set>
 #include <sstream>
 
@@ -47,6 +51,26 @@ double applyTuningMinimum(const AdaptiveSimulatorTimer& timer,
         return estimate;
     }
     return minimum;
+}
+
+double tuningRetryStep(const AdaptiveSimulatorTimer& timer, const double estimate,
+                       const double minimum, const double min_choppable, const std::string& cause)
+{
+    const double failed = timer.currentStepLength();
+    if (failed <= minimum || failed < min_choppable) {
+        throw TimeSteppingBreakdown{fmt::format(
+            "Cannot cut a failed step of {:.6g} days (TSMINZ = {:.6g}, TSMCHP = {:.6g} days). {}",
+            failed / unit::day, minimum / unit::day, min_choppable / unit::day, cause)};
+    }
+
+    const double retry = std::max(estimate, minimum);
+    const double elapsed = timer.simulationTimeElapsed();
+    if (!(retry < failed && elapsed + retry > elapsed)) {
+        throw TimeSteppingBreakdown{fmt::format(
+            "Invalid retry of {:.6g} days after a failed step of {:.6g} days. {}",
+            retry / unit::day, failed / unit::day, cause)};
+    }
+    return retry;
 }
 
 std::set<std::string>
