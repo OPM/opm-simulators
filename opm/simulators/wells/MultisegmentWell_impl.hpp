@@ -976,6 +976,9 @@ namespace Opm
         // Pressure drawdown (also used to determine direction of flow)
         const Value drawdown = cell_press_at_perf - perf_press;
 
+        // GCC 14 ignores #pragma GCC novector if the loop condition calls a function.
+        const int numComp = this->numConservationQuantities();
+
         // producing perforations
         if (drawdown > 0.0) {
             // Do nothing if crossflow is not allowed
@@ -985,10 +988,10 @@ namespace Opm
 
             // compute component volumetric rates at standard conditions
             // GCC's alias-check versions of this loop round differently (FMA): results would depend on heap addresses
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
 #pragma GCC novector
 #endif
-            for (int comp_idx = 0; comp_idx < this->numConservationQuantities(); ++comp_idx) {
+            for (int comp_idx = 0; comp_idx < numComp; ++comp_idx) {
                 const Value cq_p = - Tw[comp_idx] * (mob_perfcells[comp_idx] * drawdown);
                 cq_s[comp_idx] = b_perfcells[comp_idx] * cq_p;
             }
@@ -1009,7 +1012,7 @@ namespace Opm
 
             // for injecting perforations, we use total mobility
             Value total_mob = mob_perfcells[0];
-            for (int comp_idx = 1; comp_idx < this->numConservationQuantities(); ++comp_idx) {
+            for (int comp_idx = 1; comp_idx < numComp; ++comp_idx) {
                 total_mob += mob_perfcells[comp_idx];
             }
 
@@ -1054,10 +1057,10 @@ namespace Opm
             }
             // injecting connections total volumerates at standard conditions
             // not loop-vectorised for reproducibility, see above
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
 #pragma GCC novector
 #endif
-            for (int componentIdx = 0; componentIdx < this->numConservationQuantities(); ++componentIdx) {
+            for (int componentIdx = 0; componentIdx < numComp; ++componentIdx) {
                 const Value cqt_i = - Tw[componentIdx] * (total_mob * drawdown);
                 Value cqt_is = cqt_i / volume_ratio;
                 cq_s[componentIdx] = cmix_s[componentIdx] * cqt_is;

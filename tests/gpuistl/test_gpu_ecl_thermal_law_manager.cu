@@ -52,7 +52,6 @@ using Scalar = double;
 // asks the fluid system whether the gas phase is active and what its
 // phase index is. Both are compile-time constants.
 struct DummyFluidSystem {
-    static constexpr int numPhases = 3;
     static constexpr int gasPhaseIdx = 2;
     OPM_HOST_DEVICE static constexpr bool phaseIsActive(int phaseIdx)
     {
