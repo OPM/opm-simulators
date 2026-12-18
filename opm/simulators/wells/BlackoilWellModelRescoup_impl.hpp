@@ -883,6 +883,10 @@ udqInputsAvailable_(const UDQDefine& def) const
             return true;
         case UDQVarType::SCALAR:
             return true;
+        case UDQVarType::TABLE_LOOKUP:
+            // The name of a UDT, not a summary vector.  What the lookup
+            // reads is its argument, checked below.
+            return true;
         default:
             // Field level vectors, and the time and date keywords, are
             // single values in the summary state.  Month names are not; the
