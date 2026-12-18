@@ -140,6 +140,16 @@ public:
                                const EvalWell& cq_s_effective,
                                Equations& eqns) const;
 
+    //! \brief Assemble equation for a perforation whose reservoir-side rate
+    //! (for C) differs from the well-side rate cq_s_effective.
+    void assemblePerforationEq(const int seg,
+                               const int local_perf_index,
+                               const int comp_idx,
+                               const int reservoir_eq_idx,
+                               const EvalWell& cq_s_effective,
+                               const EvalWell& reservoir_rate,
+                               Equations& eqns) const;
+
 private:
     const WellInterfaceIndices<FluidSystem,Indices>& well_; //!< Reference to well
 };
