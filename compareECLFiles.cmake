@@ -781,6 +781,22 @@ add_test_runSimulator(
     --enable-vtk-output=true
 )
 
+# Gas lift case on a grid given by DX, DY, DZ and TOPS (OLDTRAN is the default).
+add_test_runSimulator(
+  CASENAME
+    gaslift01
+  FILENAME
+    GASLIFT-01
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  DIR
+    gaslift
+  TEST_ARGS
+    --solver-max-time-step-in-days=1.0
+)
+
 # Analytic true-IMPES weights in two-phase models (oil-water and gas-water).
 add_test_runSimulator(
   CASENAME
