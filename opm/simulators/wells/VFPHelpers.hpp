@@ -148,6 +148,17 @@ public:
                                                      const std::vector<double>& values);
 
     /**
+     * As findInterpData(), but without extrapolation: outside the list the first or the last
+     * value is kept, with a derivative of zero. Used for the water, gas and lift gas ratios,
+     * which can be far outside the table when a well produces almost nothing.
+     *  @param value_in Value to find in values
+     *  @param values Sorted list of values to search for value in.
+     *  @return Data required to find the interpolated value
+     */
+    static detail::InterpData<Scalar> findInterpDataInRange(const Scalar value_in,
+                                                            const std::vector<double>& values);
+
+    /**
      * Whether the explicit water and gas fractions replace those of the present rates
      *  @param table Table that is used
      *  @param flo Rate in the type of the table, negative for producers
