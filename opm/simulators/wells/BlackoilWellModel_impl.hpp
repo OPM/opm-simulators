@@ -113,6 +113,8 @@ namespace Opm {
 
         this->alternative_well_rate_init_ =
             Parameters::Get<Parameters::AlternativeWellRateInit>();
+        this->action_keep_well_state_ =
+            Parameters::Get<Parameters::ActionKeepWellState>();
 
         using SourceDataSpan =
             typename PAvgDynamicSourceData<Scalar>::template SourceDataSpan<Scalar>;

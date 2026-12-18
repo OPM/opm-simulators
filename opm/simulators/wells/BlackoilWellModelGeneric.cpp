@@ -1066,8 +1066,24 @@ updateEclWellsConstraints(const int              timeStepIdx,
         // whether the well was SHUT before applying the action
         ws.was_shut_before_action_applied = (ws.status == WellStatus::SHUT);
 
+        // An open producer that stays an open producer only has its limits
+        // changed; its solution remains the best start for the next time step.
+        const bool keep = this->action_keep_well_state_
+            && ws.producer && well.isProducer()
+            && ws.status == WellStatus::OPEN
+            && well.getStatus() == Well::Status::OPEN;
+        const auto rates = ws.surface_rates;
+        const auto bhp = ws.bhp;
+        const auto thp = ws.thp;
+
         ws.updateStatus(well.getStatus());
         ws.update_type_and_targets(well, st);
+
+        if (keep) {
+            ws.surface_rates = rates;
+            ws.bhp = bhp;
+            ws.thp = thp;
+        }
     });
 }
 
