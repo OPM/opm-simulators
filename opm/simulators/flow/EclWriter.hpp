@@ -592,6 +592,14 @@ public:
             if (Parameters::Get<Parameters::EnableWriteAllSolutions>()) {
                 timeStepIdx = simulator_.timeStepIndex();
             }
+
+            // The current in-place volumes are not calculated until the
+            // first time step is complete.
+            const auto* initialInPlace = this->outputModule_->initialInplace();
+            const auto& inplace = ((reportStepNum == 0) && (initialInPlace != nullptr))
+                ? *initialInPlace
+                : this->inplace_;
+
             this->doWriteOutput(reportStepNum, timeStepIdx, isSubStep,
                                 isForcedFinalOutput,
                                 std::move(localCellData),
@@ -603,6 +611,7 @@ public:
                                 this->udqState(),
                                 this->summaryState(),
                                 this->simulator_.problem().thresholdPressure().getRestartVector(),
+                                initialInPlace, inplace,
                                 curTime, nextStepSize,
                                 Parameters::Get<Parameters::EclOutputDoublePrecision>(),
                                 isFlowsn, std::move(flowsn),
