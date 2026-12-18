@@ -754,6 +754,7 @@ list (APPEND TEST_DATA_FILES
   tests/DP_GRAVDR_OW.DATA
   tests/drsdt_initial_rs.DATA
   tests/equil_base.DATA
+  tests/msw_acceleration.DATA
   tests/numaquifer_equil_immobile.DATA
   tests/numaquifer_equil_mismatch.DATA
   tests/numaquifer_equil_tolerance.DATA
