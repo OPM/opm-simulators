@@ -48,6 +48,7 @@
 #include <cmath>
 #include <istream>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -254,7 +255,8 @@ public:
      * \param massRate Mass rate of each component per face area [kg/(m^2 s)], positive
      *                 out of the domain
      * \param insideFluidState Fluid state of the cell
-     * \param boundaryTemperature Temperature of the fluid that enters the domain [K]
+     * \param boundaryTemperature Temperature of the fluid that enters the domain [K]. If it
+     *                            is not given, the fluid has the temperature of the cell
      * \param pvtRegionIdx Index of the PVT region of the cell
      *
      * \return Heat rate per face area [W/m^2], positive out of the domain, with its
@@ -263,7 +265,7 @@ public:
     template <class MassRate, class FluidState>
     static Evaluation boundaryMassRateHeat(const MassRate& massRate,
                                            const FluidState& insideFluidState,
-                                           const Scalar boundaryTemperature,
+                                           const std::optional<Scalar>& boundaryTemperature,
                                            const unsigned pvtRegionIdx)
     {
         Evaluation heatRate = 0.0;
@@ -279,9 +281,9 @@ public:
                 continue;
             }
 
-            if (rate < 0.0) {
+            if (rate < 0.0 && boundaryTemperature) {
                 auto fs = insideFluidState;
-                fs.setTemperature(boundaryTemperature);
+                fs.setTemperature(*boundaryTemperature);
                 heatRate += rate * FluidSystem::enthalpy(fs, phaseIdx, pvtRegionIdx);
             }
             else {

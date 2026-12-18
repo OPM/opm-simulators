@@ -445,6 +445,7 @@ public:
                 bdyInfo.bcdata.type = type;
                 bdyInfo.bcdata.massRate = massrate;
                 bdyInfo.bcdata.exFluidState = exFluidState;
+                bdyInfo.bcdata.temperature = problem_().boundaryTemperature(bdyInfo.cell, bdyInfo.dir);
             }
         }
     }
@@ -602,7 +603,8 @@ private:
                                                          bfIndex,
                                                          bf.area(),
                                                          bf.integrationPos()[dimWorld - 1],
-                                                         exFluidState};
+                                                         exFluidState,
+                                                         problem_().boundaryTemperature(myIdx, dir_id)};
                         boundaryInfo_.push_back({myIdx, dir_id, bfIndex, bcdata});
                     }
                 }

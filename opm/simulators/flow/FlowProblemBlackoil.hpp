@@ -865,8 +865,8 @@ public:
             }
 
             if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
-                // RATE and THERMAL take only the temperature from the boundary.
-                if (bc.temperature && (bc.bctype == BCType::RATE || bc.bctype == BCType::THERMAL)) {
+                // THERMAL takes only the temperature from the boundary.
+                if (bc.temperature && bc.bctype == BCType::THERMAL) {
                     auto fluidState = initialFluidStates_[globalDofIdx];
                     fluidState.setTemperature(*bc.temperature);
                     return fluidState;
@@ -1035,8 +1035,7 @@ public:
                 values.setMassRate(massrate, pvtRegionIdx);
                 if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
                     const auto& fs = context.intensiveQuantities(spaceIdx, timeIdx).fluidState();
-                    const auto temperature = this->boundaryFluidState(globalDofIdx, indexInInside)
-                        .temperature(/*phaseIdx=*/0);
+                    const auto temperature = this->boundaryTemperature(globalDofIdx, indexInInside);
                     auto heatRate = BlackOilEnergyModule<TypeTag, energyModuleType>::
                         boundaryMassRateHeat(massrate, fs, temperature, pvtRegionIdx);
                     if (context.focusDofIndex() != interiorDofIdx) {

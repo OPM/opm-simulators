@@ -681,10 +681,11 @@ public:
      *
      * \param bdyFlux Flux of each conserved quantity per face area, positive out of the
      *                domain (output)
-     * \param bdyInfo Boundary condition of the face. The mass rate, the PVT region and
-     *                the temperature of the external fluid state are used
+     * \param bdyInfo Boundary condition of the face. The mass rate, the temperature and
+     *                the PVT region are used
      * \param insideIntQuants Intensive quantities of the cell. Fluid that leaves takes
-     *                        the enthalpy of the cell with it
+     *                        the enthalpy of the cell with it, and fluid that enters has
+     *                        the temperature of the cell if the boundary has none
      */
     template <class BoundaryConditionData>
     static void computeBoundaryFluxRate(RateVector& bdyFlux,
@@ -698,7 +699,7 @@ public:
                 (bdyFlux,
                  EnergyModule::boundaryMassRateHeat(bdyInfo.massRate,
                                                     insideIntQuants.fluidState(),
-                                                    bdyInfo.exFluidState.temperature(/*phaseIdx=*/0),
+                                                    bdyInfo.temperature,
                                                     bdyInfo.pvtRegionIdx));
         }
     }

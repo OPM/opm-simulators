@@ -98,6 +98,14 @@ std::unique_ptr<Simulator> startFirstStep(const char* deck)
     return simulator;
 }
 
+//! Gives cell 2 another temperature than the initial one. Water enters it without a given
+//! temperature, so it enters with the one that the cell has now.
+void warmCell2(Simulator& simulator)
+{
+    simulator.model().solution(/*timeIdx=*/0)[1][temperature] = celsius(45.0);
+    simulator.model().invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
+}
+
 //! Enthalpy per mass of a phase at the pressure and the composition of a cell.
 double enthalpy(Simulator& simulator, const unsigned cell, const unsigned phaseIdx, const double phaseTemperature)
 {
@@ -178,6 +186,7 @@ BOOST_AUTO_TEST_CASE(HeatOfBoundaryFaces)
     auto& model = simulator->model();
     model.linearizer().linearizeDomain();
     model.linearizer().updateBoundaryConditionData();
+    warmCell2(*simulator);
 
     unsigned checked = 0;
     for (const auto& face : model.linearizer().getBoundaryInfo()) {
@@ -200,7 +209,6 @@ BOOST_AUTO_TEST_CASE(HeatOfBoundaryFaces)
             const double cellTemperature = model.solution(/*timeIdx=*/0)[cell][temperature];
 
             if (cell < 2 || cell == 4 || cell == 6) {
-                // The initial temperature of cell 2 is the one of its boundary.
                 BOOST_CHECK_LT(massRate, 0.0);
                 const double entering = (cell == 1) ? cellTemperature : celsius(80.0);
                 BOOST_CHECK_CLOSE(heat().value(), massRate * enthalpy(*simulator, cell, phaseIdx, entering), 1e-8);
@@ -237,6 +245,7 @@ BOOST_AUTO_TEST_CASE(SameFluxWithoutTpfaLinearizer)
     auto& linearizer = simulator->model().linearizer();
     linearizer.linearizeDomain();
     linearizer.updateBoundaryConditionData();
+    warmCell2(*simulator);
 
     for (const auto& face : linearizer.getBoundaryInfo()) {
         // THERMAL is left out, because setThermalFlow() does not scale the energy flux.
