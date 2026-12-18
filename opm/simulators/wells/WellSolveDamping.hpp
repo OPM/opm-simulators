@@ -95,7 +95,21 @@ public:
     {
         this->restart();
         num_iterations_ = 0;
-        return FlagScope(active_, enable);
+        return FlagScope(active_, enable && allowed_ && !suspended_);
+    }
+
+    /// \brief Allows the damping, because a failed solve will be repeated without it.
+    /// \return Object that has to exist during the solves. The damping is not allowed without it.
+    [[nodiscard]] FlagScope allow()
+    {
+        return FlagScope(allowed_, true);
+    }
+
+    /// \brief Switches the damping off for all inner solves, also if they ask for it.
+    /// \return Object that has to exist during these solves.
+    [[nodiscard]] FlagScope suspend()
+    {
+        return FlagScope(suspended_, true);
     }
 
     /// \brief Starts again with the smallest delta, after a change of control or status of the well.
@@ -111,6 +125,26 @@ public:
     bool active() const
     {
         return active_;
+    }
+
+    /// \brief Whether the term was in the Newton matrix since the last call of resetUsed().
+    /// \return True if at least one iteration was damped.
+    bool used() const
+    {
+        return used_;
+    }
+
+    /// \brief Whether a failed solve has to be repeated without damping.
+    /// \return True if the solve was damped, and may be repeated.
+    bool repeatUndamped() const
+    {
+        return used_ && allowed_ && !suspended_;
+    }
+
+    /// \brief Forgets the damped iterations of earlier solves.
+    void resetUsed()
+    {
+        used_ = false;
     }
 
     /// \brief Updates delta for the current iterate.
@@ -143,11 +177,15 @@ public:
             active_ = false;
             return 0.0;
         }
+        used_ = true;
         return 1.0 / delta_;
     }
 
 private:
     bool active_{false};     //!< Whether the term is in the Newton matrix of the inner solve
+    bool allowed_{false};    //!< Whether a failed solve will be repeated without damping
+    bool suspended_{false};  //!< Whether the damping is off for all inner solves
+    bool used_{false};       //!< Whether an iteration was damped since the last reset
     Scalar delta_{0.0};      //!< Delta of the last iterate, zero before the first one
     Scalar last_norm_{0.0};  //!< Residual norm of the last iterate
     Scalar first_norm_{0.0}; //!< Residual norm of the first damped iterate of the solve

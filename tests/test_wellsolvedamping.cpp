@@ -47,6 +47,7 @@ double inverseDelta(Damping& damping, const double residual_norm)
 BOOST_AUTO_TEST_CASE(OnOnlyDuringASolveThatUsesIt)
 {
     Damping damping;
+    const auto allowed = damping.allow();
     BOOST_CHECK(!damping.active());
     {
         const auto scope = damping.startSolve(/*enable=*/false);
@@ -69,6 +70,7 @@ BOOST_AUTO_TEST_CASE(OnOnlyDuringASolveThatUsesIt)
 BOOST_AUTO_TEST_CASE(DeltaGrowsAsTheResidualFalls)
 {
     Damping damping;
+    const auto allowed = damping.allow();
     const auto scope = damping.startSolve(/*enable=*/true);
 
     // Delta starts at 0.1, whatever the residual is.
@@ -85,6 +87,7 @@ BOOST_AUTO_TEST_CASE(DeltaGrowsAsTheResidualFalls)
 BOOST_AUTO_TEST_CASE(DeltaHasBounds)
 {
     Damping damping;
+    const auto allowed = damping.allow();
     const auto scope = damping.startSolve(/*enable=*/true);
 
     // A growing residual does not make delta smaller than its first value.
@@ -101,6 +104,7 @@ BOOST_AUTO_TEST_CASE(DeltaHasBounds)
 BOOST_AUTO_TEST_CASE(DeltaStartsAgainAfterASwitch)
 {
     Damping damping;
+    const auto allowed = damping.allow();
     const auto scope = damping.startSolve(/*enable=*/true);
 
     BOOST_CHECK_CLOSE(inverseDelta(damping, 1.0), 1.0 / 0.1, tol);
@@ -115,6 +119,7 @@ BOOST_AUTO_TEST_CASE(DeltaStartsAgainAfterASwitch)
 BOOST_AUTO_TEST_CASE(GivesUpWithoutProgress)
 {
     Damping damping;
+    const auto allowed = damping.allow();
     {
         const auto scope = damping.startSolve(/*enable=*/true);
         inverseDelta(damping, 1.0);
@@ -144,9 +149,72 @@ BOOST_AUTO_TEST_CASE(GivesUpWithoutProgress)
 BOOST_AUTO_TEST_CASE(LeftOutWhereItCannotHelp)
 {
     Damping damping;
+    const auto allowed = damping.allow();
     const auto scope = damping.startSolve(/*enable=*/true);
 
     BOOST_CHECK_GT(inverseDelta(damping, 1.0), 0.0);
     BOOST_CHECK_EQUAL(damping.inverseDelta(0.9, [] { return true; }), 0.0);
     BOOST_CHECK(!damping.active());
+}
+
+BOOST_AUTO_TEST_CASE(RemembersDampedIterations)
+{
+    Damping damping;
+    const auto allowed = damping.allow();
+    {
+        // The term is left out at the first iterate, so no iteration is damped.
+        const auto scope = damping.startSolve(/*enable=*/true);
+        damping.inverseDelta(1.0, [] { return true; });
+        BOOST_CHECK(!damping.used());
+    }
+    {
+        const auto scope = damping.startSolve(/*enable=*/true);
+        inverseDelta(damping, 1.0);
+        BOOST_CHECK(damping.used());
+        damping.inverseDelta(1.0, [] { return true; });
+    }
+    // Also after the solve, and in the next one.
+    BOOST_CHECK(damping.used());
+    {
+        const auto scope = damping.startSolve(/*enable=*/false);
+        BOOST_CHECK(damping.used());
+    }
+    damping.resetUsed();
+    BOOST_CHECK(!damping.used());
+}
+
+BOOST_AUTO_TEST_CASE(CanBeSuspended)
+{
+    Damping damping;
+    const auto allowed = damping.allow();
+    {
+        const auto undamped = damping.suspend();
+        const auto scope = damping.startSolve(/*enable=*/true);
+        BOOST_CHECK(!damping.active());
+    }
+    const auto scope = damping.startSolve(/*enable=*/true);
+    BOOST_CHECK(damping.active());
+}
+
+BOOST_AUTO_TEST_CASE(OnlyIfAFailedSolveIsRepeated)
+{
+    Damping damping;
+    {
+        const auto scope = damping.startSolve(/*enable=*/true);
+        BOOST_CHECK(!damping.active());
+    }
+
+    {
+        const auto allowed = damping.allow();
+        const auto scope = damping.startSolve(/*enable=*/true);
+        BOOST_CHECK(!damping.repeatUndamped());
+        inverseDelta(damping, 1.0);
+        BOOST_CHECK(damping.repeatUndamped());
+
+        // the repeated solve is not repeated again
+        const auto undamped = damping.suspend();
+        BOOST_CHECK(!damping.repeatUndamped());
+    }
+    BOOST_CHECK(damping.used());
+    BOOST_CHECK(!damping.repeatUndamped());
 }

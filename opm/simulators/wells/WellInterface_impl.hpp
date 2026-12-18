@@ -673,6 +673,11 @@ namespace Opm
         const auto imode_orig = ws.injection_cmode;
         // keep the well state to be able to restore it if the solve fails badly
         const auto ws_before_solve = ws;
+        // and the status, to be able to repeat the solve without damping
+        const auto well_status_before_solve = this->wellStatus_;
+        const auto operability_before_solve = this->operability_status_;
+        this->solve_damping_.resetUsed();
+        const auto damping_allowed = this->solve_damping_.allow();
         bool converged = false;
         bool solve_threw = false;
         try {
@@ -715,6 +720,23 @@ namespace Opm
             } catch (const NumericalProblem&) {
                 // keep the cached equations, the next solve of the well handles non-finite values
             }
+        }
+        // The damping must not be the reason that a well cannot be solved. If a solve with damping failed,
+        // repeat it without damping from the same start.
+        if (!converged && this->solve_damping_.repeatUndamped()) {
+            deferred_logger.debug(fmt::format("    Well {} did not converge with damping, solving it again without", this->name()));
+            well_state.well(this->indexOfWell()) = ws_before_solve;
+            this->wellStatus_ = well_status_before_solve;
+            this->operability_status_ = operability_before_solve;
+            try {
+                this->updatePrimaryVariables(groupStateHelper);
+                this->assembleWellEqWithoutIteration(simulator, groupStateHelper, dt, inj_controls, prod_controls,
+                                                     well_state, /*solving_with_zero_rate=*/false);
+            } catch (const NumericalProblem&) {
+                // keep the cached equations, as above
+            }
+            const auto undamped = this->solve_damping_.suspend();
+            return this->iterateWellEquations(simulator, dt, groupStateHelper, well_state);
         }
         if (converged) {
             // Add debug info for switched controls
@@ -950,6 +972,12 @@ namespace Opm
                     );
                 }
             }
+        }
+
+        if (!converged && this->solve_damping_.repeatUndamped()) {
+            // First repeat the solve without damping, see iterateWellEquations(). Only if that fails
+            // too, use explicit fractions or stop the well.
+            return false;
         }
 
         if (!converged) {
