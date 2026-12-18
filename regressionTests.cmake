@@ -129,6 +129,25 @@ add_test_compareECLFiles(
     compositional/aquifers
 )
 
+add_test_compareECLFiles(
+  CASENAME
+    diffusion_compositional
+  FILENAME
+    COMP_DIFFUSE
+  SIMULATOR
+    flow_comp
+  DEV_SIMULATOR
+    flow_comp3_2p
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/diffusion
+)
+
 # Cover oil-, water-, gas- and liquid-rate controls, and switching an open injector
 # between gas and water while its wellbore still contains the previous fluid.
 # The default absolute tolerance exceeds the 0.1-0.4 sm3/day rates checked.

@@ -280,6 +280,12 @@ struct EnableDispersion<TypeTag, TTag::FlowCompProblem<NumComp, EnableWater>> {
     static constexpr bool value = false;
 };
 
+//! Molecular diffusion is compiled in; DIFFUSE in the deck switches it on
+template<class TypeTag, int NumComp, bool EnableWater>
+struct EnableDiffusion<TypeTag, TTag::FlowCompProblem<NumComp, EnableWater>> {
+    static constexpr bool value = true;
+};
+
 template<class TypeTag, int NumComp, bool EnableWater>
 struct EnableBrine<TypeTag, TTag::FlowCompProblem<NumComp, EnableWater>> {
     static constexpr bool value = false;
