@@ -137,6 +137,19 @@ BlackoilAquiferModel<TypeTag>::cachedConnectionInfluxRate(unsigned globalSpaceId
 }
 
 template <typename TypeTag>
+template <class FluidState>
+typename FluidState::ValueType
+BlackoilAquiferModel<TypeTag>::cachedConnectionHeatRate(unsigned globalSpaceIdx,
+                                                        const FluidState& fs) const
+{
+    typename FluidState::ValueType rate{0};
+    for (const auto& aquifer : this->aquifers) {
+        rate += aquifer->cachedConnectionHeatRate(globalSpaceIdx, fs);
+    }
+    return rate;
+}
+
+template <typename TypeTag>
 void
 BlackoilAquiferModel<TypeTag>::endIteration()
 {}

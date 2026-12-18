@@ -575,6 +575,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_standardwell_energy.cpp
   tests/test_stoppedwells.cpp
   tests/test_tarjan.cpp
+  tests/test_temp_source_heat.cpp
   tests/test_ThreePointHorizontalSatfuncConsistencyChecks.cpp
   tests/test_timer.cpp
   tests/test_tpsa_conversions.cpp
@@ -770,6 +771,7 @@ list (APPEND TEST_DATA_FILES
   tests/VFPPROD1
   tests/VFPPROD2
   tests/msw.data
+  tests/TEMP_SOURCE_HEAT.DATA
   tests/TESTTIMER.DATA
   tests/TESTWELLMODEL.DATA
   tests/WELL_ENERGY_COUPLING.DATA

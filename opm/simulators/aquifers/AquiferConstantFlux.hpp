@@ -30,6 +30,8 @@
 
 #include <cassert>
 #include <numeric>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace Opm {
@@ -167,6 +169,23 @@ public:
     }
 
 private:
+    /// Surface volume rate that addToSource() stored in the last flow Newton
+    /// iteration, positive into the cell, and the temperature of the aquifer if it
+    /// has one.
+    ///
+    /// \param[in] cellIdx Cell.
+    /// \return Rate and temperature.
+    std::pair<Scalar, std::optional<Scalar>>
+    cachedConnectionInflow_(const unsigned cellIdx) const override
+    {
+        const int idx = this->cellToConnectionIdx_[cellIdx];
+        if (idx < 0) {
+            return {Scalar{0}, std::nullopt};
+        }
+
+        return {getValue(this->connection_flux_[idx]), this->aquifer_data_.temperature};
+    }
+
     const std::vector<Aquancon::AquancCell>& connections_;
 
     // Active component index of the aquifer's phase, for offsetting conti0EqIdx.
