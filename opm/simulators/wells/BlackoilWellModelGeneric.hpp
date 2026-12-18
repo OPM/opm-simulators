@@ -114,6 +114,16 @@ public:
                              const NewtonIterationContext& iter_ctx);
 
     virtual ~BlackoilWellModelGeneric() = default;
+    /// Leaf cell of a connection: its own LGR when it carries a grid number,
+    /// the global grid otherwise.
+    virtual int compressedIndexForConnection(const Connection& conn) const
+    {
+        if (conn.get_lgr_level() > 0) {
+            throw std::runtime_error("compressedIndexForConnection: LGR connections need a CpGrid vanguard");
+        }
+        return this->compressedIndexForInterior(conn.global_index());
+    }
+
     virtual int compressedIndexForInteriorLGR([[maybe_unused]] const std::string& lgr_tag,
                                               [[maybe_unused]] const Connection& conn) const
     {
@@ -168,6 +178,32 @@ public:
     WellState<Scalar, IndexTraits>& wellState()
     {
         return this->active_wgstate_.well_state;
+    }
+
+    /*
+      Snapshot / restore the full active well+group state (well_state,
+      group_state, well_test_state).  Used to make a throwaway setup
+      iteration state-neutral: the geomechanics fracture coupling re-runs a
+      parent nonlinear iteration purely for its per-step setup side-effects
+      and then restores solution(0) and the storage cache -- but that
+      iteration also solves the wells, mutating the WGState.  For a
+      MultisegmentWell that leaves the segment state inconsistent with the
+      restored solution (the reported rate collapses to zero while the
+      perforations keep injecting).  Wrapping the setup iteration in
+      snapshotWGState()/restoreWGState() reverses the well solve too.
+      Uses a separate local copy on purpose -- NOT last_valid_wgstate_,
+      which is reserved for timestep-cut recovery.
+    */
+    WGState<Scalar, IndexTraits> snapshotWGState() const
+    {
+        return this->active_wgstate_;
+    }
+
+    void restoreWGState(WGState<Scalar, IndexTraits> wgstate)
+    {
+        this->active_wgstate_ = std::move(wgstate);
+        // Update helper pointers to reference the restored active state.
+        this->group_state_helper_.updateState(this->wellState(), this->groupState());
     }
 
     /*
@@ -495,6 +531,11 @@ protected:
     void registerNewParallelWells(int reportStepIdx);
     void initializeWellProdIndCalculators();
     void initializeWellPerfData();
+
+    /// Well models that add connections at run time may accept connection
+    /// cells missing from the grid; by default that is an error.
+    virtual bool continueOnMissingWellConnections() const
+    { return false; }
 
     bool wasDynamicallyShutThisTimeStep(const std::size_t well_index) const;
 
