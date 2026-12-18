@@ -32,7 +32,6 @@
 
 #include <opm/models/blackoil/blackoilenergymodules.hh>
 #include <opm/models/blackoil/blackoillocalresidualtpfa.hh>
-#include <opm/models/blackoil/blackoilonephaseindices.hh>
 #include <opm/models/discretization/common/tpfalinearizer.hh>
 
 #include <opm/simulators/flow/FlowProblemBlackoil.hpp>
@@ -46,7 +45,7 @@
 namespace Opm::Properties {
 
 namespace TTag {
-    //! Water and heat, with the linearizer that flow uses.
+    //! Oil, gas, water and heat, with the linearizer that flow uses.
     struct TestBoundaryHeatTypeTag {
         using InheritsFrom = std::tuple<TestTypeTag>;
     };
@@ -64,24 +63,6 @@ template<class TypeTag>
 struct LocalResidual<TypeTag, TTag::TestBoundaryHeatTypeTag>
 { using type = BlackOilLocalResidualTPFA<TypeTag>; };
 
-template<class TypeTag>
-struct Indices<TypeTag, TTag::TestBoundaryHeatTypeTag>
-{
-private:
-    using FluidSystem = GetPropType<TTag::TestTypeTag, Properties::FluidSystem>;
-
-public:
-    using type = BlackOilOnePhaseIndices<getPropValue<TypeTag, Properties::EnableSolvent>(),
-                                         getPropValue<TypeTag, Properties::EnableExtbo>(),
-                                         getPropValue<TypeTag, Properties::EnablePolymer>(),
-                                         /*numEnergyVars=*/1,
-                                         getPropValue<TypeTag, Properties::EnableFoam>(),
-                                         getPropValue<TypeTag, Properties::EnableBrine>(),
-                                         /*PVOffset=*/0,
-                                         FluidSystem::waterCompIdx,
-                                         getPropValue<TypeTag, Properties::EnableBioeffects>()>;
-};
-
 } // namespace Opm::Properties
 
 using TypeTag = Opm::Properties::TTag::TestBoundaryHeatTypeTag;
@@ -90,15 +71,17 @@ BOOST_GLOBAL_FIXTURE(SimulatorFixture);
 
 namespace {
 
+using BoundaryRateVector = Opm::GetPropType<TypeTag, Opm::Properties::BoundaryRateVector>;
 using Evaluation = Opm::GetPropType<TypeTag, Opm::Properties::Evaluation>;
 using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
 using Indices = Opm::GetPropType<TypeTag, Opm::Properties::Indices>;
+using LocalResidual = Opm::GetPropType<TypeTag, Opm::Properties::LocalResidual>;
 using RateVector = Opm::GetPropType<TypeTag, Opm::Properties::RateVector>;
 using Simulator = Opm::GetPropType<TypeTag, Opm::Properties::Simulator>;
 
-constexpr int waterEq = Indices::conti0EqIdx;
 constexpr int energyEq = Indices::contiEnergyEqIdx;
 constexpr int pressure = Indices::pressureSwitchIdx;
+constexpr int composition = Indices::compositionSwitchIdx;
 constexpr int temperature = Indices::temperatureIdx;
 
 constexpr double celsius(const double degrees) { return degrees + Opm::unit::degCelsiusOffset; }
@@ -115,12 +98,49 @@ std::unique_ptr<Simulator> startFirstStep(const char* deck)
     return simulator;
 }
 
-//! Enthalpy per mass of water at the pressure of a cell.
-double enthalpy(Simulator& simulator, const unsigned cell, const double cellTemperature)
+//! Enthalpy per mass of a phase at the pressure and the composition of a cell.
+double enthalpy(Simulator& simulator, const unsigned cell, const unsigned phaseIdx, const double phaseTemperature)
 {
     auto fs = simulator.model().intensiveQuantities(cell, /*timeIdx=*/0).fluidState();
-    fs.setTemperature(cellTemperature);
-    return Opm::getValue(FluidSystem::enthalpy(fs, FluidSystem::waterPhaseIdx, /*regionIdx=*/0));
+    fs.setTemperature(phaseTemperature);
+    return Opm::getValue(FluidSystem::enthalpy(fs, phaseIdx, /*regionIdx=*/0));
+}
+
+//! Flux through a boundary face as the TPFA linearizer computes it.
+template <class Face>
+RateVector fluxOfLinearizer(Simulator& simulator, const Face& face)
+{
+    RateVector flux;
+    LocalResidual::computeBoundaryFlux(flux, simulator.problem(), face.bcdata,
+                                       simulator.model().intensiveQuantities(face.cell, /*timeIdx=*/0),
+                                       face.cell);
+    return flux;
+}
+
+//! Flux through a boundary face from FlowProblemBlackoil::boundary(), which the TPFA
+//! linearizer does not use.
+template <class Face>
+BoundaryRateVector fluxOfProblem(Simulator& simulator, const Face& face)
+{
+    BoundaryRateVector flux;
+    Opm::GetPropType<TypeTag, Opm::Properties::ElementContext> elemCtx(simulator);
+    for (const auto& element : elements(simulator.gridView())) {
+        elemCtx.updateAll(element);
+        if (elemCtx.globalSpaceIndex(/*dofIdx=*/0, /*timeIdx=*/0) != face.cell) {
+            continue;
+        }
+        elemCtx.setFocusDofIndex(0);
+
+        Opm::GetPropType<TypeTag, Opm::Properties::BoundaryContext> context(elemCtx);
+        if (context.intersection(0).neighbor()) {
+            context.increment();
+        }
+        for (unsigned i = 0; i < face.bfIndex; ++i) {
+            context.increment();
+        }
+        simulator.problem().boundary(flux, context, face.bfIndex, /*timeIdx=*/0);
+    }
+    return flux;
 }
 
 //! Compares the derivatives of a heat rate with central differences.
@@ -129,7 +149,7 @@ void checkDerivatives(Simulator& simulator, const unsigned cell, const HeatRate&
 {
     auto& model = simulator.model();
     const Evaluation heat = heatRate();
-    for (const int var : {pressure, temperature}) {
+    for (const int var : {pressure, composition, temperature}) {
         auto& unknown = model.solution(/*timeIdx=*/0)[cell][var];
         const auto original = unknown;
         const double step = 1e-4 * original;
@@ -141,7 +161,7 @@ void checkDerivatives(Simulator& simulator, const unsigned cell, const HeatRate&
         const double expected = (at(original + step) - at(original - step)) / (2.0 * step);
         at(original);
 
-        BOOST_TEST_CONTEXT((var == pressure ? "pressure" : "temperature")) {
+        BOOST_TEST_CONTEXT("unknown " << var) {
             const double rounding = 1e-11 * std::abs(heat.value()) / step;
             BOOST_CHECK_SMALL(heat.derivative(var) - expected, 1e-6 * std::abs(expected) + rounding);
         }
@@ -152,7 +172,6 @@ void checkDerivatives(Simulator& simulator, const unsigned cell, const HeatRate&
 
 BOOST_AUTO_TEST_CASE(HeatOfBoundaryFaces)
 {
-    using LocalResidual = Opm::GetPropType<TypeTag, Opm::Properties::LocalResidual>;
     constexpr double scaling = Opm::getPropValue<TypeTag, Opm::Properties::BlackOilEnergyScalingFactor>();
 
     const auto simulator = startFirstStep("BOUNDARY_HEAT.DATA");
@@ -168,29 +187,27 @@ BOOST_AUTO_TEST_CASE(HeatOfBoundaryFaces)
         ++checked;
 
         const unsigned cell = face.cell;
-        const auto flux = [&] {
-            RateVector result;
-            LocalResidual::computeBoundaryFlux(result, simulator->problem(), face.bcdata,
-                                               model.intensiveQuantities(cell, /*timeIdx=*/0), cell);
-            return result;
-        };
-        const auto heat = [&] { return Evaluation(flux()[energyEq] / scaling); };
+        const unsigned phaseIdx = (cell < 4) ? FluidSystem::waterPhaseIdx
+                                : (cell < 6) ? FluidSystem::oilPhaseIdx : FluidSystem::gasPhaseIdx;
+        const unsigned massEq = Indices::conti0EqIdx
+            + FluidSystem::canonicalToActiveCompIdx(FluidSystem::solventComponentIndex(phaseIdx));
+        const auto heat = [&] { return Evaluation(fluxOfLinearizer(*simulator, face)[energyEq] / scaling); };
 
         BOOST_TEST_CONTEXT("cell " << cell + 1) {
             // Fluxes are positive out of the domain.
-            const double massRate = flux()[waterEq].value()
-                * FluidSystem::referenceDensity(FluidSystem::waterPhaseIdx, /*regionIdx=*/0);
+            const double massRate = fluxOfLinearizer(*simulator, face)[massEq].value()
+                * FluidSystem::referenceDensity(phaseIdx, /*regionIdx=*/0);
             const double cellTemperature = model.solution(/*timeIdx=*/0)[cell][temperature];
 
-            if (cell < 2) {
+            if (cell < 2 || cell == 4 || cell == 6) {
                 // The initial temperature of cell 2 is the one of its boundary.
                 BOOST_CHECK_LT(massRate, 0.0);
-                const double entering = (cell == 0) ? celsius(80.0) : cellTemperature;
-                BOOST_CHECK_CLOSE(heat().value(), massRate * enthalpy(*simulator, cell, entering), 1e-8);
+                const double entering = (cell == 1) ? cellTemperature : celsius(80.0);
+                BOOST_CHECK_CLOSE(heat().value(), massRate * enthalpy(*simulator, cell, phaseIdx, entering), 1e-8);
             }
-            else if (cell == 2) {
+            else if (cell != 3) {
                 BOOST_CHECK_GT(massRate, 0.0);
-                BOOST_CHECK_CLOSE(heat().value(), massRate * enthalpy(*simulator, cell, cellTemperature), 1e-8);
+                BOOST_CHECK_CLOSE(heat().value(), massRate * enthalpy(*simulator, cell, phaseIdx, cellTemperature), 1e-8);
             }
             else {
                 // Heat conduction only. It enters the cell, and there is none if the
@@ -211,5 +228,31 @@ BOOST_AUTO_TEST_CASE(HeatOfBoundaryFaces)
             checkDerivatives(*simulator, cell, heat);
         }
     }
-    BOOST_CHECK_EQUAL(checked, 4U);
+    BOOST_CHECK_EQUAL(checked, 8U);
+}
+
+BOOST_AUTO_TEST_CASE(SameFluxWithoutTpfaLinearizer)
+{
+    const auto simulator = startFirstStep("BOUNDARY_HEAT.DATA");
+    auto& linearizer = simulator->model().linearizer();
+    linearizer.linearizeDomain();
+    linearizer.updateBoundaryConditionData();
+
+    for (const auto& face : linearizer.getBoundaryInfo()) {
+        // THERMAL is left out, because setThermalFlow() does not scale the energy flux.
+        if (face.bcdata.type != Opm::BCType::RATE) {
+            continue;
+        }
+
+        BOOST_TEST_CONTEXT("cell " << face.cell + 1) {
+            const auto expected = fluxOfLinearizer(*simulator, face);
+            const auto flux = fluxOfProblem(*simulator, face);
+            for (int eq = 0; eq < Indices::numEq; ++eq) {
+                BOOST_CHECK_CLOSE(flux[eq].value(), expected[eq].value(), 1e-8);
+                for (int var = 0; var < Indices::numEq; ++var) {
+                    BOOST_CHECK_CLOSE(flux[eq].derivative(var), expected[eq].derivative(var), 1e-8);
+                }
+            }
+        }
+    }
 }
