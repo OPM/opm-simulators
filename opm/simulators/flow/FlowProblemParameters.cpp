@@ -95,6 +95,8 @@ void registerFlowProblemParameters()
     Parameters::Register<Parameters::TracerSolver>
         ("Linear solver for the tracer equations: 'istl' (Dune-ISTL solver) "
          "or 'reorder' (solve cell-by-cell in the order of the flow)");
+    Parameters::Register<Parameters::TracerLinearSolverReduction<Scalar>>
+        ("Relative reduction of the residual at which the ISTL tracer solver stops");
     Parameters::Register<Parameters::TracerReorderRetrySteps>
         ("Number of time steps that use the ISTL solver in tracer after the reorder solver "
          "failed for the tracers of a phase, before the reorder solver is tried again");

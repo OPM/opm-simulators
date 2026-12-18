@@ -356,7 +356,7 @@ bool GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
 linearSolve_(const TracerMatrix& M, TracerVector& x, TracerVector& b)
 {
     x = 0.0;
-    Scalar tolerance = 1e-2;
+    Scalar tolerance = linearSolverReduction_;
     int maxIter = 100;
 
     int verbosity = 0;
@@ -411,7 +411,7 @@ bool GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
 linearSolveBatchwise_(const TracerMatrix& M, std::vector<TracerVector>& x, std::vector<TracerVector>& b)
 {
     OPM_TIMEBLOCK(tracerSolve);
-    const Scalar tolerance = 1e-2;
+    const Scalar tolerance = linearSolverReduction_;
     const int maxIter = 100;
     const int verbosity = 0;
 

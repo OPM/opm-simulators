@@ -80,6 +80,10 @@ struct ConserveInnerEnergyThermal { static constexpr bool value = false; };
 // Linear solver for the tracer equations: "istl" or "reorder"
 struct TracerSolver { static constexpr auto value = "istl"; };
 
+// Relative residual reduction of the ISTL tracer solver
+template<class Scalar>
+struct TracerLinearSolverReduction { static constexpr Scalar value = 1e-2; };
+
 // Time steps that use the ISTL tracer solver after the reorder solver failed for a tracer batch
 struct TracerReorderRetrySteps { static constexpr int value = 10; };
 

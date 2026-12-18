@@ -158,6 +158,19 @@ public:
         }
         this->useReorderSolver_ = solver == "reorder";
 
+        this->linearSolverReduction_ =
+            Parameters::Get<Parameters::TracerLinearSolverReduction<Scalar>>();
+        if (!(this->linearSolverReduction_ > 0.0)) {
+            throw std::invalid_argument("The residual reduction of the ISTL tracer solver must be "
+                                        "positive, got "
+                                        + std::to_string(this->linearSolverReduction_));
+        }
+        if (solver != "istl" &&
+            Parameters::IsSet<Parameters::TracerLinearSolverReduction<Scalar>>()) {
+            OpmLog::warning("Tracer model: --tracer-linear-solver-reduction is only used in the "
+                            "time steps where the tracers are solved with ISTL");
+        }
+
         // The reorder solver cannot be used for diffusion/dispersion fluxes
         if (this->useReorderSolver_) {
             bool hasDispersion = false;

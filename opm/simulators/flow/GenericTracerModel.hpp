@@ -172,6 +172,8 @@ protected:
     CellConnectivity tracerConnectivity_;
     bool useReorderSolver_ = false;
 
+    Scalar linearSolverReduction_ = 1e-2;
+
     std::vector<TracerVector> tracerConcentration_;
     std::vector<TracerVectorSingle> freeTracerConcentration_;
     std::vector<TracerVectorSingle> solTracerConcentration_;
