@@ -102,6 +102,10 @@ public:
 
     void updateTUNINGDP(const TuningDp& tuning_dp);
 
+    /// Apply a CVCRIT keyword.  Only the compositional model uses it, so this
+    /// warns once that the keyword is ignored.
+    virtual void updateCVCRIT(const Cvcrit& cvcrit);
+
     void updateSolution(const GlobalEqVector& dx);
 
     template <class LogFailure>
@@ -164,6 +168,7 @@ protected:
     const Grid& grid_;
     bool terminal_output_;
     bool enable_state_rollback_ = false;
+    bool cvcrit_warning_issued_ = false;
     ModelParameters param_;
     WellModel& well_model_;
     SimulatorReportSingle failureReport_;
