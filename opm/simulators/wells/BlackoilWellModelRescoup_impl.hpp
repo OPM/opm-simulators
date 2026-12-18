@@ -879,9 +879,15 @@ udqInputsAvailable_(const UDQDefine& def) const
         case UDQVarType::REGION_VAR:
             return summary_state.has_region_var(key);
         case UDQVarType::SEGMENT_VAR:
-            // A missing segment vector reads as undefined, not as an error.
-            return true;
+            // A segment vector not yet in the summary state is an error
+            // when read, not undefined: before the first end-of-step
+            // summary evaluation there are no segment values at all.
+            return summary_state.has_segment_var(key);
         case UDQVarType::SCALAR:
+            return true;
+        case UDQVarType::TABLE_LOOKUP:
+            // The name of a UDT, not a summary vector.  What the lookup
+            // reads is its argument, checked below.
             return true;
         default:
             // Field level vectors, and the time and date keywords, are
