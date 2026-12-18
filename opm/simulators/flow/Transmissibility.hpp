@@ -287,6 +287,8 @@ protected:
 
     void extractPermeability_(const std::function<unsigned int(unsigned int)>& map);
 
+    void zeroNumericalAquiferPermeability_();
+
     void applyDualPorosityPermScaling_(const std::function<unsigned int(unsigned int)>& map);
 
     void extractPorosity_();
