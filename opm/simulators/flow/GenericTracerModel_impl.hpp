@@ -356,7 +356,7 @@ bool GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
 linearSolve_(const TracerMatrix& M, TracerVector& x, TracerVector& b)
 {
     x = 0.0;
-    Scalar tolerance = 1e-2;
+    Scalar tolerance = linearSolverReduction_;
     int maxIter = 100;
 
     int verbosity = 0;
@@ -411,7 +411,7 @@ bool GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
 linearSolveBatchwise_(const TracerMatrix& M, std::vector<TracerVector>& x, std::vector<TracerVector>& b)
 {
     OPM_TIMEBLOCK(tracerSolve);
-    const Scalar tolerance = 1e-2;
+    const Scalar tolerance = linearSolverReduction_;
     const int maxIter = 100;
     const int verbosity = 0;
 
@@ -474,6 +474,8 @@ template<class Grid, class GridView, class DofMapper, class Stencil, class Fluid
 bool GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
 linearSolveReorder_(const TracerMatrix& M, std::vector<TracerVector>& x, std::vector<TracerVector>& b)
 {
+    // In parallel runs, each rank solves only its own cells, with the inflow from other ranks
+    // lagged, so mass is not conserved exactly at rank boundaries
     OPM_TIMEBLOCK(tracerSolveReorder);
     for (auto& v : x) {
         v = 0.0;
@@ -499,13 +501,21 @@ linearSolveReorder_(const TracerMatrix& M, std::vector<TracerVector>& x, std::ve
         return false;
     }
 
+    // The overlap rows give no update, so the overlap cells take it from the owning rank
+    syncOverlap_(x);
+    return true;
+}
+
+template<class Grid, class GridView, class DofMapper, class Stencil, class FluidSystem, class Scalar>
+void GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
+syncOverlap_(std::vector<TracerVector>& x) const
+{
     // The overlap cells get the solution of the rank that owns them
-    if (comm.size() > 1) {
+    if (gridView_.comm().size() > 1) {
         auto handle = VectorVectorDataHandle<GridView, std::vector<TracerVector>>(x, gridView_);
         gridView_.communicate(handle, Dune::InteriorBorder_All_Interface,
                               Dune::ForwardCommunication);
     }
-    return true;
 }
 
 } // namespace Opm
