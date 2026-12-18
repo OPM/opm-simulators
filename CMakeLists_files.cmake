@@ -511,6 +511,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_cubicflash.cpp
   tests/test_deferredlogger.cpp
   tests/test_dilu.cpp
+  tests/test_finiteresidualmetrics.cpp
   tests/test_group_control_retention.cpp
   tests/test_group_higher_constraints.cpp
   tests/test_injection_rate_scaling.cpp
@@ -942,6 +943,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/models/common/directionalmobility.hh
   opm/models/common/energymodule.hh
   opm/models/common/enthalpyenergyterms.hh
+  opm/models/common/finiteresidualmetrics.hh
   opm/models/common/flux.hh
   opm/models/common/forchheimerfluxmodule.hh
   opm/models/common/multiphasebaseextensivequantities.hh

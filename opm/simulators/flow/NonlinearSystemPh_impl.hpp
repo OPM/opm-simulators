@@ -31,6 +31,7 @@
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
 
+#include <opm/models/common/finiteresidualmetrics.hh>
 #include <opm/models/utils/parametersystem.hpp>
 
 #include <opm/simulators/linalg/FlowLinearSolverParameters.hpp>
@@ -327,7 +328,8 @@ reservoirResidualMetrics() const
     const auto& residual = model.linearizer().residual();
     const auto& constraintsMap = model.linearizer().constraintsMap();
 
-    std::vector<Scalar> residualMetrics(numEq, 0.0);
+    // the last element is the flag of a non-finite residual, reduced with the metrics
+    std::vector<Scalar> residualMetrics(numEq + 1, 0.0);
 
     // Ghost-cell residuals may omit fluxes from neighbors beyond the overlap.
     // Use the owning rank's residual to assess convergence.
@@ -344,15 +346,16 @@ reservoirResidualMetrics() const
 
         const auto& localResidual = residual[dofIdx];
         for (int eqIdx = 0; eqIdx < numEq; ++eqIdx) {
-            residualMetrics[eqIdx] = std::max(
-                residualMetrics[eqIdx],
-                std::abs(localResidual[eqIdx] * model.eqWeight(dofIdx, eqIdx)));
+            accumulateResidualMetric(residualMetrics[eqIdx], residualMetrics[numEq],
+                                     Scalar(localResidual[eqIdx] * model.eqWeight(dofIdx, eqIdx)));
         }
     }
 
     if (this->grid_.comm().size() > 1 && !residualMetrics.empty()) {
         this->grid_.comm().max(residualMetrics.data(), residualMetrics.size());
     }
+    // a residual that is not finite on any rank makes the metrics NaN, so that every rank rejects the step
+    applyNonFiniteFlag(residualMetrics);
 
     return residualMetrics;
 }
