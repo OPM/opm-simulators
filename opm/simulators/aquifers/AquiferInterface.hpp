@@ -31,6 +31,7 @@
 
 #include <fmt/format.h>
 
+#include <optional>
 #include <stdexcept>
 
 namespace Opm::Concepts
@@ -56,6 +57,8 @@ public:
     using RateVector = GetPropType<TypeTag, Properties::RateVector>;
     using Simulator = GetPropType<TypeTag, Properties::Simulator>;
     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+    using Evaluation = GetPropType<TypeTag, Properties::Evaluation>;
+    using IntensiveQuantities = GetPropType<TypeTag, Properties::IntensiveQuantities>;
 
     // Constructor
     AquiferInterface(int aqID,
@@ -132,6 +135,33 @@ protected:
             return FluidSystem::oilPhaseIdx;
 
         return FluidSystem::waterPhaseIdx;
+    }
+
+    //! Heat that the flow between the aquifer and a cell carries.
+    //!
+    //! \param[in] inflow Surface volume rate, positive into the cell.
+    //!
+    //! \param[in] intQuants Properties of the cell.
+    //!
+    //! \param[in] temperature Temperature of the aquifer.  Water that enters
+    //!   the cell has the temperature of the cell if this is not given.
+    //!
+    //! \return Heat per unit time, positive into the cell, with its derivatives.
+    Evaluation heatRate_(const Evaluation& inflow,
+                         const IntensiveQuantities& intQuants,
+                         const std::optional<Scalar>& temperature) const
+    {
+        const auto phaseIdx = this->phaseIdx_();
+        const unsigned pvtRegionIdx = intQuants.pvtRegionIndex();
+
+        auto fs = intQuants.fluidState();
+        if (temperature.has_value() && inflow > 0) {
+            fs.setTemperature(*temperature);
+            fs.setEnthalpy(phaseIdx, FluidSystem::enthalpy(fs, phaseIdx, pvtRegionIdx));
+        }
+
+        return inflow * fs.enthalpy(phaseIdx)
+            * FluidSystem::referenceDensity(phaseIdx, pvtRegionIdx);
     }
 
     const int aquiferID_{};

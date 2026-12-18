@@ -506,6 +506,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_compwell_schedule_stop.cpp
   tests/test_compwell_zero_rate_targets.cpp
   tests/test_cnv_relaxation.cpp
+  tests/test_constant_flux_aquifer_heat.cpp
   tests/test_convergenceoutputconfiguration.cpp
   tests/test_convergencereport.cpp
   tests/test_deferredlogger.cpp
@@ -744,6 +745,7 @@ list (APPEND TEST_DATA_FILES
   tests/COMP_EXPLICIT_SATURATIONS_SCALED.DATA
   tests/COMP_EXPLICIT_SOIL_RTEMP.DATA
   tests/COMP_EXPLICIT_SOIL_SGAS.DATA
+  tests/CONSTANT_FLUX_AQUIFER_HEAT.DATA
   tests/DP_GRAVDR_GO.DATA
   tests/DP_GRAVDR_OW.DATA
   tests/drsdt_initial_rs.DATA

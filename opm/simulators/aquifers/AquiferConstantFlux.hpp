@@ -48,6 +48,7 @@ public:
     static_assert(Concepts::HasBlackoilComponents<FluidSystem>,
                   "Constant-flux aquifers need the black-oil components");
 
+    static constexpr EnergyModules energyModuleType = getPropValue<TypeTag, Properties::EnergyModuleType>();
     static constexpr int numEq = BlackoilIndices::numEq;
     using Eval = GetPropType<TypeTag, Properties::Evaluation>;
     AquiferConstantFlux(const std::vector<Aquancon::AquancCell>& connections,
@@ -145,6 +146,13 @@ public:
 
         rates[BlackoilIndices::conti0EqIdx + this->activeCompIdx_]
                 += this->connection_flux_[idx] / model.dofTotalVolume(cellIdx);
+
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            rates[BlackoilIndices::contiEnergyEqIdx]
+                += this->heatRate_(this->connection_flux_[idx],
+                                   model.intensiveQuantities(cellIdx, timeIdx),
+                                   this->aquifer_data_.temperature) / model.dofTotalVolume(cellIdx);
+        }
     }
 
     template<class Serializer>
