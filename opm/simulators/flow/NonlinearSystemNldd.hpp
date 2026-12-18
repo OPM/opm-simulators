@@ -441,10 +441,9 @@ public:
                     ++num_skipped;
                 }
                 step_newtons += dr.total_newton_iterations;
-                // Accumulate local reports per domain
-                domain_reports_accumulated_[i] += dr;
-                // Accumulate local reports per rank
-                local_reports_accumulated_ += dr;
+                // Totals only: operator+= would also keep every report in stepreports.
+                domain_reports_accumulated_[i].aggregateTotals(dr);
+                local_reports_accumulated_.aggregateTotals(dr);
             }
             num_local_newtons = step_newtons;
         }
