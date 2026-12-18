@@ -1225,14 +1225,15 @@ BOOST_AUTO_TEST_CASE(ThpLimitedRatesHonourWeldraw)
     const auto unlimited = (*well)->computeWellRatesAtThpLimitProd(*simulator, group_state_helper,
                                                                    well_state, thp);
     BOOST_REQUIRE(unlimited.has_value());
-    const double max_rate = 0.5 * liquid(*unlimited);
+    const double max_rate = 0.5 * liquid(unlimited->rates);
     BOOST_REQUIRE_GT(max_rate, 0.0);
 
     well_state.well("B-1H").weldraw_max_rate = max_rate;
     const auto limited = (*well)->computeWellRatesAtThpLimitProd(*simulator, group_state_helper,
                                                                  well_state, thp);
     BOOST_REQUIRE(limited.has_value());
-    BOOST_CHECK_CLOSE(liquid(*limited), max_rate, 1e-6);
+    BOOST_CHECK(!limited->flowing_bhp);
+    BOOST_CHECK_CLOSE(liquid(limited->rates), max_rate, 1e-6);
 }
 
 // The rates of a producer against a THP are cut back to its reservoir volume limit.
@@ -1270,13 +1271,15 @@ BOOST_AUTO_TEST_CASE(ThpLimitedRatesHonourResv)
     const auto controls = (*well)->wellEcl().productionControls(summary_state);
     BOOST_REQUIRE(controls.hasControl(Opm::Well::ProducerCMode::RESV));
 
-    const auto rates = (*well)->computeWellRatesAtThpLimitProd(*simulator, group_state_helper,
-                                                               well_model.wellState(),
-                                                               controls.thp_limit);
-    BOOST_REQUIRE(rates.has_value());
-    std::vector<double> coeff(rates->size(), 1.0);
-    (*well)->rateConverter().calcCoeff(/*fipreg*/ 0, (*well)->pvtRegionIdx(), *rates, coeff);
-    const double resv = -std::inner_product(rates->begin(), rates->end(), coeff.begin(), 0.0);
+    const auto solution = (*well)->computeWellRatesAtThpLimitProd(*simulator, group_state_helper,
+                                                                  well_model.wellState(),
+                                                                  controls.thp_limit);
+    BOOST_REQUIRE(solution.has_value());
+    BOOST_CHECK(!solution->flowing_bhp);
+    const auto& rates = solution->rates;
+    std::vector<double> coeff(rates.size(), 1.0);
+    (*well)->rateConverter().calcCoeff(/*fipreg*/ 0, (*well)->pvtRegionIdx(), rates, coeff);
+    const double resv = -std::inner_product(rates.begin(), rates.end(), coeff.begin(), 0.0);
     BOOST_CHECK_CLOSE(resv, controls.resv_rate, 1e-6);
 }
 
@@ -1315,6 +1318,15 @@ struct ManifoldFixture
         model.network().update(/*mandatory_network_balance=*/true, helper.deferredLogger());
     }
 
+    void skipInnerIterations()
+    {
+        auto& problem = simulator->problem();
+        while (problem.iterationContext().shouldRunInnerWellIterations(
+                   model.param().max_niter_inner_well_iter_)) {
+            problem.advanceIteration();
+        }
+    }
+
     double oilRate(const std::string& well) const
     {
         return -model.wellState().well(well).surface_rates[oil] * Opm::unit::day;
@@ -1329,6 +1341,49 @@ BOOST_FIXTURE_TEST_CASE(ManifoldInheritsTargetWithEfficiency, ManifoldFixture)
     balance(Mode::FLD);
     BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 200.0, 1e-4);
     BOOST_CHECK_CLOSE(oilRate("WELL-A"), 800.0, 1e-4);
+}
+
+BOOST_FIXTURE_TEST_CASE(ManifoldRestoresFlowingSolution, ManifoldFixture)
+{
+    // Leave 50 Sm3/day of MANI's own target for the THP-controlled well.
+    model.wellState().well("WELL-A2").surface_rates[oil] = -50.0 / Opm::unit::day;
+    auto& ws = model.wellState().well("WELL-A");
+    BOOST_REQUIRE(ws.production_cmode == Opm::Well::ProducerCMode::THP);
+
+    // Mimic a failed local iterate. With inner well iterations disabled the
+    // network must itself pass the producing solution to the well.
+    skipInnerIterations();
+    ws.bhp += 20.0 * Opm::unit::barsa;
+    ws.thp += 20.0 * Opm::unit::barsa;
+    std::ranges::fill(ws.surface_rates, 0.0);
+    balance(Mode::ORAT);
+
+    // This table needs a constant 10 bar of lift pressure.
+    const double thp = model.groupState().well_group_thp("MANI");
+    BOOST_CHECK_CLOSE(ws.bhp, thp + 10.0 * Opm::unit::barsa, 1e-4);
+    BOOST_CHECK_CLOSE(ws.thp, thp, 1e-4);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A"), 50.0, 1e-4);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 50.0, 1e-4);
+}
+
+BOOST_FIXTURE_TEST_CASE(ManifoldCorrectsFlowWithinPressureTolerance, ManifoldFixture)
+{
+    auto& fixed = model.wellState().well("WELL-A2");
+    fixed.surface_rates[oil] = -50.0 / Opm::unit::day;
+    skipInnerIterations();
+    balance(Mode::ORAT);
+    BOOST_REQUIRE_CLOSE(oilRate("WELL-A"), 50.0, 1e-4);
+    const auto old_thp = model.wellState().well("WELL-A").thp;
+
+    // The change in the fixed contribution calls for a pressure correction
+    // smaller than NETBALAN's 1 bar, but a material change in the flowing rate.
+    fixed.surface_rates[oil] = -60.0 / Opm::unit::day;
+    balance(Mode::ORAT);
+    const auto& ws = model.wellState().well("WELL-A");
+    BOOST_CHECK_GT(ws.thp, old_thp);
+    BOOST_CHECK_LT(ws.thp - old_thp, Opm::unit::barsa);
+    BOOST_CHECK_CLOSE(ws.bhp, ws.thp + 10.0 * Opm::unit::barsa, 1e-4);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A"), 40.0, 1e-4);
 }
 
 BOOST_FIXTURE_TEST_CASE(ManifoldFixedProductionExceedsTarget, ManifoldFixture)

@@ -2634,7 +2634,7 @@ namespace Opm
     }
 
     template<typename TypeTag>
-    std::optional<std::vector<typename WellInterface<TypeTag>::Scalar>>
+    std::optional<typename WellInterface<TypeTag>::ThpSolution>
     WellInterface<TypeTag>::
     computeWellRatesAtThpLimitProd(const Simulator& simulator,
                                    const GroupStateHelperType& groupStateHelper,
@@ -2680,10 +2680,13 @@ namespace Opm
             }
             return std::pair{rates, scale};
         };
-        const auto frates = [&inflow](const Scalar bhp) {
+        const auto limited_inflow = [&inflow](const Scalar bhp) {
             auto [rates, scale] = inflow(bhp);
-            std::ranges::transform(rates, rates.begin(), [scale](const Scalar rate) { return scale * rate; });
-            return rates;
+            if (scale < 1.0) {
+                std::ranges::transform(rates, rates.begin(),
+                                       [scale](const Scalar rate) { return scale * rate; });
+            }
+            return std::pair{std::move(rates), scale};
         };
         const auto producing = [&inflow](const Scalar bhp) {
             const auto rates = inflow(bhp).first;
@@ -2696,7 +2699,7 @@ namespace Opm
         const auto previous_thp_limit = this->getDynamicThpLimit();
         this->setDynamicThpLimit(thp_limit);
         const auto excess = [&](const Scalar bhp) {
-            auto rates = frates(bhp);
+            auto rates = limited_inflow(bhp).first;
             this->adaptRatesForVFP(rates);
             return WellBhpThpCalculator(*this).
                 calculateBhpFromThp(well_state, rates, this->well_ecl_, summary_state,
@@ -2757,7 +2760,10 @@ namespace Opm
         if (!bhp.has_value()) {
             return std::nullopt;
         }
-        return frates(*bhp);
+        auto [rates, scale] = limited_inflow(*bhp);
+        const bool flowing = scale == 1.0 && *bhp > controls.bhp_limit
+            && std::accumulate(rates.begin(), rates.end(), Scalar{0.0}) < 0.0;
+        return ThpSolution{std::move(rates), flowing ? bhp : std::nullopt};
     }
 
     template <typename TypeTag>

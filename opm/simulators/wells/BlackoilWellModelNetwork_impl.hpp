@@ -43,11 +43,14 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace Opm {
 
@@ -362,7 +365,9 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
             }
 
             // Evaluate only the wells whose rates depend on the common THP.
-            const auto group_rate = [&](const Scalar thp) {
+            using ThpSolution = typename WellInterface<TypeTag>::ThpSolution;
+            std::map<std::string, ThpSolution> solutions;
+            const auto group_rate = [&](const Scalar thp, const bool save_solution = false) {
                 Scalar rate{0.0};
                 for (const auto& well : well_model_) {
                     if (!takes_common_thp(well) || stopped.contains(well->name())) {
@@ -372,10 +377,19 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                     if (ws.status != Well::Status::OPEN) {
                         continue;
                     }
-                    const auto rates = well->computeWellRatesAtThpLimitProd(simulator, group_state_helper,
-                                                                           well_state, thp);
-                    if (rates.has_value() && well_state.wellIsOwned(well->indexOfWell(), well->name())) {
-                        rate += contribution(well, ws, *rates);
+                    auto solution = well->computeWellRatesAtThpLimitProd(
+                        simulator, group_state_helper, well_state, thp);
+                    if (!solution) {
+                        if (save_solution) {
+                            stopped.insert(well->name());
+                        }
+                        continue;
+                    }
+                    if (well_state.wellIsOwned(well->indexOfWell(), well->name())) {
+                        rate += contribution(well, ws, solution->rates);
+                    }
+                    if (save_solution && solution->flowing_bhp) {
+                        solutions.emplace(well->name(), std::move(*solution));
                     }
                 }
                 return fixed_rate + comm.sum(rate);
@@ -441,6 +455,7 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                                                        "meets or exceeds the target, closing the choke",
                                                        nodeName));
             }
+            Scalar solved_rate{0.0};
             bool solve = has_target && !choke_closed;
             while (solve) {
                 bool target_met = true;
@@ -454,21 +469,11 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                 this->well_group_thp_calc_[nodeName] = *manifold_thp;
                 well_group_thp = std::max(*manifold_thp, nodal_pressure);
 
-                solve = false;
-                for (const auto& well : well_model_) {
-                    if (!takes_common_thp(well) || stopped.contains(well->name())
-                        || well_state.well(well->indexOfWell()).status != Well::Status::OPEN)
-                    {
-                        continue;
-                    }
-                    if (!well->computeWellRatesAtThpLimitProd(simulator, group_state_helper,
-                                                              well_state, *manifold_thp))
-                    {
-                        stopped.insert(well->name());
-                        solve = !target_met;
-                    }
-                }
-                solve = comm.max(static_cast<int>(solve)) > 0;
+                const auto num_stopped = stopped.size();
+                solutions.clear();
+                solved_rate = group_rate(well_group_thp, /*save_solution=*/true);
+                const bool retry = !target_met && stopped.size() > num_stopped;
+                solve = comm.max(static_cast<int>(retry)) > 0;
             }
 
             // The network pressure tolerance can be too coarse for a steep
@@ -487,6 +492,12 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                     > thp_tolerance * target)) {
                 group_state.update_well_group_thp(nodeName, well_group_thp);
             }
+
+            // Check whether a pressure change allowed by NETBALAN can
+            // change the manifold rate by more than its rate tolerance.
+            const bool steep = has_target && !choke_closed && well_group_thp > nodal_pressure
+                && std::abs(group_rate(well_group_thp + balance.pressure_tolerance()) - solved_rate)
+                    > thp_tolerance * target;
 
             // A well that cannot flow at the common THP is kept stopped: reopened
             // as the pressure around it recovers, it would stop again once that
@@ -537,6 +548,21 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                 // control, so the auto-choke group THP is not imposed on it.
                 if (well->wellEcl().vfp_table_number() > 0) {
                     well->setDynamicThpLimit(well_group_thp);
+                    // Starting on the zero-flow branch can strand a producer
+                    // there. On a steep curve even a flowing iterate within the
+                    // pressure tolerance can miss the group's rate target.
+                    auto& ws = well_state.well(well->indexOfWell());
+                    const auto it = solutions.find(well->name());
+                    if (!choke_closed && it != solutions.end() && !well->wellIsStopped()
+                        && ws.production_cmode == Well::ProducerCMode::THP
+                        && !well->wellEcl().isMultiSegment()
+                        && (steep || std::accumulate(ws.surface_rates.begin(),
+                                                     ws.surface_rates.end(), Scalar{0.0}) >= 0.0)) {
+                        ws.bhp = *it->second.flowing_bhp;
+                        ws.surface_rates = std::move(it->second.rates);
+                        ws.thp = well_group_thp;
+                        well->updatePrimaryVariables(group_state_helper);
+                    }
                 }
                 // Wells on rate control may have to switch to the new THP limit
                 // before the network sees their rates.
