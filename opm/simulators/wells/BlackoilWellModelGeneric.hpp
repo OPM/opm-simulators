@@ -763,6 +763,20 @@ private:
     ///   GroupState::communicate_rates(), which makes those rates global.
     void updateGasConsumption_(const int reportStepIdx);
 
+    /// @brief After NUPCOL, refresh the NUPCOL well state when the production
+    ///   of a group whose injection target follows it has changed by more than
+    ///   the NUPCOL group rate tolerance.
+    /// @param reportStepIdx The current report step.
+    /// @param nupcol The number of Newton iterations that update the group
+    ///   targets (NUPCOL).
+    void updateNupcolWGStateOnGroupRateChange_(const int reportStepIdx, const int nupcol);
+
+    /// @brief The group's production rate, summed over the phases and the ranks.
+    /// @param group The producing group.
+    /// @param res_rates Sum reservoir rates if true, surface rates if false.
+    /// @return The rate in SI units.
+    Scalar groupProductionRate_(const Group& group, const bool res_rates);
+
     template <typename Iter, typename Body>
     void wellUpdateLoop(Iter first, Iter last, const int timeStepIdx, Body&& body);
 

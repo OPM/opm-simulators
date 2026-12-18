@@ -20,6 +20,7 @@
 #include <config.h>
 #include <opm/simulators/wells/GroupStateHelper.hpp>
 #include <opm/simulators/wells/GroupControlRetention.hpp>
+#include <opm/simulators/wells/SlaveInjectionTarget.hpp>
 
 #include <opm/common/TimingMacros.hpp>
 #include <opm/input/eclipse/Schedule/GasLiftOpt.hpp>
@@ -37,6 +38,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -525,28 +527,69 @@ getInjectionGroupTarget(
     {
         auto [master_target, master_cmode] =
             this->reservoirCouplingSlave().masterInjectionTarget(group.name(), injection_phase);
-        auto filter = this->getInjectionFilterFlag_(group.name(), injection_phase);
-        using FilterFlag = ReservoirCoupling::GrupSlav::FilterFlag;
-        if (filter == FilterFlag::MAST) {
+        // Under BOTH, a defaulted or missing GCONINJE item must not take part in
+        // the minimum; SALE of a GCONSALE group is a limit of its own.
+        const bool is_sale_mode = injection_phase == Phase::GAS
+            && cmode == Group::InjectionCMode::SALE
+            && this->schedule_[this->report_step_].gconsale().has(group.name());
+        using GroupStateHelpers::InjectionTargetSource;
+        switch (GroupStateHelpers::injectionTargetSource(
+                    this->getInjectionFilterFlag_(group.name(), injection_phase),
+                    group.has_control(injection_phase, cmode), is_sale_mode))
+        {
+        case InjectionTargetSource::Master:
             return master_target;
+        case InjectionTargetSource::MinOfBoth:
+            return std::min(master_target,
+                            this->getInjectionGroupTargetForMode_(
+                                group, injection_phase, resv_coeff, cmode));
+        case InjectionTargetSource::Own:
+            break;
         }
-        if (filter == FilterFlag::BOTH) {
-            // Without a control of its own for this phase and control mode, the
-            // slave's GCONINJE must not take part in the minimum: its item is zero
-            // when defaulted, and without a GCONINJE record for the phase there is
-            // no target to read at all.
-            if (!group.has_control(injection_phase, cmode)) {
-                return master_target;
-            }
-            Scalar slave_target = this->getInjectionGroupTargetForMode_(
-                group, injection_phase, resv_coeff, cmode);
-            return std::min(master_target, slave_target);
-        }
-        // FilterFlag::SLAV: fall through to non-reservoir coupling logic below
     }
 #endif
 
     return this->getInjectionGroupTargetForMode_(group, injection_phase, resv_coeff, cmode);
+}
+
+template <typename Scalar, typename IndexTraits>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::
+getSalesInjectionTarget(const Group& group) const
+{
+    const int pos = this->phaseToActivePhaseIdx(Phase::GAS);
+    if (pos < 0) {
+        return Scalar{0};
+    }
+
+    const auto& gconsale = this->schedule_[this->report_step_].gconsale();
+    const Scalar sales_target = gconsale.has(group.name())
+        ? static_cast<Scalar>(gconsale.get(group.name(), this->summary_state_).sales_target)
+        : Scalar{0};
+
+    // Gas import and consumption are already included in the REIN rates.
+    const Scalar inj_rate = this->groupState().injection_rein_rates(group.name())[pos]
+        - sales_target;
+    return std::max(inj_rate, Scalar{0});
+}
+
+template <typename Scalar, typename IndexTraits>
+bool
+GroupStateHelper<Scalar, IndexTraits>::
+injectsAtMasterTargetOnly([[maybe_unused]] const Group& group,
+                          [[maybe_unused]] const Phase injection_phase) const
+{
+#ifdef RESERVOIR_COUPLING_ENABLED
+    return this->isReservoirCouplingSlave()
+        && this->reservoirCouplingSlave().hasMasterInjectionTarget(group.name(), injection_phase)
+        // The group's own limit here is its sales target, in SALE.
+        && GroupStateHelpers::injectionTargetSource(
+               this->getInjectionFilterFlag_(group.name(), injection_phase),
+               /*has_inje_control=*/false, /*sale_mode=*/true)
+               == GroupStateHelpers::InjectionTargetSource::Master;
+#else
+    return false;
+#endif
 }
 
 template <typename Scalar, typename IndexTraits>
@@ -2400,17 +2443,7 @@ getInjectionGroupTargetForMode_(
     }
     case Group::InjectionCMode::SALE: {
         assert(pos == this->phaseUsage().canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx) );
-        Scalar sales_target = 0;
-        if (this->schedule_[this->report_step_].gconsale().has(group.name())) {
-            const auto& gconsale
-                = this->schedule_[this->report_step_].gconsale().get(group.name(), this->summary_state_);
-            sales_target = gconsale.sales_target;
-        }
-        // Gas injection rate = Total gas production rate + gas import rate - gas consumption rate - sales rate;
-        // Gas import and consumption is already included in the REIN rates
-        Scalar inj_rate = this->groupState().injection_rein_rates(group.name())[pos];
-        inj_rate -= sales_target;
-        return inj_rate;
+        return this->getSalesInjectionTarget(group);
     }
     default:
         OPM_DEFLOG_THROW(std::logic_error,

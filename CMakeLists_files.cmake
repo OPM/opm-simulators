@@ -529,6 +529,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_flashphasepresence.cpp
   tests/test_flexiblesolver.cpp
   tests/test_GasSatfuncConsistencyChecks.cpp
+  tests/test_gconsale.cpp
   tests/test_gconsump.cpp
   tests/test_glift1.cpp
   tests/test_graphcoloring.cpp
@@ -572,6 +573,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_SatfuncConsistencyChecks_parallel.cpp
   tests/test_NumericalAquiferEquilibrationCheck.cpp
   tests/test_SatfuncConsistencyCheckManager.cpp
+  tests/test_slave_injection_target.cpp
   tests/test_standardwell_energy.cpp
   tests/test_stoppedwells.cpp
   tests/test_tarjan.cpp
@@ -821,6 +823,7 @@ list (APPEND TEST_DATA_FILES
   tests/options_system_cprw_approx_wells.json
   tests/options_system_cprw_approx_wells_bad_outer.json
   tests/options_system_cprw_complete.json
+  tests/GCONSALE.DATA
   tests/GCONSUMP.DATA
   tests/GCONSUMP_COMPLEX.DATA
   tests/GROUP_HIGHER_CONSTRAINTS.DATA
@@ -1469,6 +1472,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/wells/RunningStatistics.hpp
   opm/simulators/wells/RuntimePerforation.hpp
   opm/simulators/wells/SingleWellState.hpp
+  opm/simulators/wells/SlaveInjectionTarget.hpp
   opm/simulators/wells/StandardWell.hpp
   opm/simulators/wells/StandardWell_impl.hpp
   opm/simulators/wells/StandardWellAssemble.hpp

@@ -1622,6 +1622,75 @@ updateGasConsumptionFromWellState(const int reportStepIdx)
 }
 
 template<typename Scalar, typename IndexTraits>
+Scalar BlackoilWellModelGeneric<Scalar, IndexTraits>::
+groupProductionRate_(const Group& group, const bool res_rates)
+{
+    const int np = this->wellState().numPhases();
+    Scalar rate = 0.0;
+    for (int phaseIdx = 0; phaseIdx < np; ++phaseIdx) {
+        rate += this->groupStateHelper().sumWellPhaseRates(res_rates,
+                                                           group,
+                                                           phaseIdx,
+                                                           /*is_injector=*/false);
+    }
+    // sum contributions from owned wells to everybody
+    return comm_.sum(rate);
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelGeneric<Scalar, IndexTraits>::
+updateNupcolWGStateOnGroupRateChange_(const int reportStepIdx, const int nupcol)
+{
+    auto& group_state_helper = this->groupStateHelper();
+    for (const auto& gr_name : schedule().groupNames(reportStepIdx)) {
+        for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
+            if (!this->groupState().has_injection_control(gr_name, phase)) {
+                continue;
+            }
+            const auto inj_cmode = this->groupState().injection_control(gr_name, phase);
+            // A sales group needs its current surplus also in other modes, to
+            // switch back to SALE.
+            const bool is_sales_gas = phase == Phase::GAS
+                && schedule()[reportStepIdx].gconsale().has(gr_name);
+            if (!is_sales_gas &&
+                inj_cmode != Group::InjectionCMode::VREP &&
+                inj_cmode != Group::InjectionCMode::REIN &&
+                inj_cmode != Group::InjectionCMode::SALE)
+            {
+                continue;
+            }
+            OPM_TIMEBLOCK(extraIterationsAfterNupcol);
+            const bool is_vrep = inj_cmode == Group::InjectionCMode::VREP;
+            const Group& group = schedule().getGroup(gr_name, reportStepIdx);
+            Scalar gr_rate_nupcol = 0.0;
+            {
+                // Temporarily use the nupcol well state for all helper functions
+                // At the end of this scope, the well state will be restored to its original value
+                auto guard = group_state_helper.pushWellState(this->nupcolWellState());
+                gr_rate_nupcol = this->groupProductionRate_(group, /*res_rates=*/is_vrep);
+            }
+            const Scalar gr_rate = this->groupProductionRate_(group, /*res_rates=*/is_vrep);
+
+            Scalar small_rate = 1e-12; // m3/s
+            Scalar denominator = (0.5*gr_rate_nupcol + 0.5*gr_rate);
+            Scalar rel_change = denominator > small_rate ? std::abs( (gr_rate_nupcol - gr_rate) / denominator) : 0.0;
+            const Scalar tol_nupcol = param_.nupcol_group_rate_tolerance_;
+            if ( rel_change > tol_nupcol) {
+                this->updateNupcolWGState();
+                if (comm_.rank() == 0) {
+                    const std::string control_str = is_sales_gas
+                        ? std::string{"SALE"} : Group::InjectionCMode2String(inj_cmode);
+                    const std::string msg = fmt::format("Group production relative change {} larger than tolerance {} "
+                                            "at iteration {}. Update {} for Group {} even if iteration is larger than {} given by NUPCOL." ,
+                                            rel_change, tol_nupcol, iter_ctx_.iteration(), control_str, gr_name, nupcol);
+                    group_state_helper.deferredLogger().debug(msg);
+                }
+            }
+        }
+    }
+}
+
+template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelGeneric<Scalar, IndexTraits>::
 updateAndCommunicateGroupData(const int reportStepIdx,
                               const bool update_wellgrouptarget)
@@ -1652,61 +1721,7 @@ updateAndCommunicateGroupData(const int reportStepIdx,
         OPM_TIMEBLOCK(updateNupcol);
         this->updateNupcolWGState();
     } else {
-        for (const auto& gr_name : schedule().groupNames(reportStepIdx)) {
-            for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
-                if (this->groupState().has_injection_control(gr_name, phase)) {
-                    if (this->groupState().injection_control(gr_name, phase) == Group::InjectionCMode::VREP ||
-                        this->groupState().injection_control(gr_name, phase) == Group::InjectionCMode::REIN)
-                    {
-		        OPM_TIMEBLOCK(extraIterationsAfterNupcol);
-                        const bool is_vrep = this->groupState().injection_control(gr_name, phase) == Group::InjectionCMode::VREP;
-                        const Group& group = schedule().getGroup(gr_name, reportStepIdx);
-                        const int np = this->wellState().numPhases();
-                        Scalar gr_rate_nupcol = 0.0;
-                        {
-                            // Temporarily use the nupcol well state for all helper functions
-                            // At the end of this scope, the well state will be restored to its original value
-                            auto guard = group_state_helper.pushWellState(this->nupcolWellState());
-                            for (int phaseIdx = 0; phaseIdx < np; ++phaseIdx) {
-                                gr_rate_nupcol += group_state_helper.sumWellPhaseRates(
-                                    /*res_rates=*/is_vrep,
-                                    group,
-                                    phaseIdx,
-                                    /*is_injector=*/false
-                                );
-                            }
-                        }
-                        Scalar gr_rate = 0.0;
-                        for (int phaseIdx = 0; phaseIdx < np; ++phaseIdx) {
-                            gr_rate += group_state_helper.sumWellPhaseRates(
-                                /*res_rates=*/is_vrep,
-                                group,
-                                phaseIdx,
-                                /*is_injector=*/false
-                            );
-                        }
-                        // sum contributions from owned wells to everybody
-                        gr_rate_nupcol = comm_.sum(gr_rate_nupcol);
-                        gr_rate = comm_.sum(gr_rate);
-
-                        Scalar small_rate = 1e-12; // m3/s
-                        Scalar denominator = (0.5*gr_rate_nupcol + 0.5*gr_rate);
-                        Scalar rel_change = denominator > small_rate ? std::abs( (gr_rate_nupcol - gr_rate) / denominator) : 0.0;
-                        const Scalar tol_nupcol = param_.nupcol_group_rate_tolerance_;
-                        if ( rel_change > tol_nupcol) {
-                            this->updateNupcolWGState();
-                            if (comm_.rank() == 0) {
-                                const std::string control_str = is_vrep? "VREP" : "REIN";
-                                const std::string msg = fmt::format("Group prodution relative change {} larger than tolerance {} "
-                                                        "at iteration {}. Update {} for Group {} even if iteration is larger than {} given by NUPCOL." ,
-                                                        rel_change, tol_nupcol, iter_ctx_.iteration(), control_str, gr_name, nupcol);
-                                group_state_helper.deferredLogger().debug(msg);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        this->updateNupcolWGStateOnGroupRateChange_(reportStepIdx, nupcol);
     }
     {
         constexpr int num_configs = 4;
