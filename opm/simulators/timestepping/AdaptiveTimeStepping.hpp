@@ -62,6 +62,15 @@ struct StepReport;
 namespace detail {
     void logTimer(const AdaptiveSimulatorTimer& substep_timer);
 
+    /// Bound a controller estimate by TSMINZ before the timer
+    /// clips it to the remaining report interval.
+    double applyTuningMinimum(const AdaptiveSimulatorTimer& timer,
+                              double estimate, double minimum);
+
+    /// Check the failed step against TSMCHP and return a strictly shorter retry.
+    double tuningRetryStep(const AdaptiveSimulatorTimer& timer, double estimate,
+                           double minimum, double min_choppable, const std::string& cause);
+
     std::set<std::string>
     consistentlyFailingWells(const std::vector<StepReport>& sr,
                              bool requireRepeatedFailures);
@@ -191,6 +200,7 @@ private:
         bool maybeUpdateTuning_(double elapsed, double substep_length, int sub_step_number) const;
 
         double maxTimeStep_() const;
+        double tuningMinimum_() const;
 
         /// Standalone (non-rescoup) substep loop.  One pass through
         /// \ref SubStepIteration covers the whole report step.
@@ -297,7 +307,7 @@ private:
         void checkTimeStepCanAdvance_(double current_time_step,
                                       double new_time_step) const;
         double restartFactor_() const;
-        SimulatorReportSingle runSubStep_();
+        SimulatorReportSingle runSubStep_(bool& iteration_limit_reached);
         int solverRestartMax_() const;
         double suggestedNextTimestep_() const;
         void setSuggestedNextStep_(double step);
@@ -435,6 +445,7 @@ protected:
     double max_growth_{};                    //!< factor that limits the maximum growth of a time step
     double max_time_step_{};                 //!< maximal allowed time step size in days
     double min_time_step_{};                 //!< minimal allowed time step size before throwing
+    double min_choppable_time_step_{};       //!< TSMCHP applies to the step before a cut
     bool ignore_convergence_failure_{false}; //!< continue instead of stop when minimum time step is reached
     int solver_restart_max_{};               //!< how many restart of solver are allowed
     bool solver_verbose_{false};             //!< solver verbosity

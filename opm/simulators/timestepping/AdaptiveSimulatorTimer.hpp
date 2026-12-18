@@ -48,12 +48,14 @@ namespace Opm
         ///  \param last_step_taken Last suggested time step
         ///  \param report_step Current report step index
         ///  \param max_time_step    maximum time step allowed
+        ///  \param min_time_step    floor for splitting the remaining interval (zero disables it)
         AdaptiveSimulatorTimer(const boost::posix_time::ptime simulation_start_time,
                                const double step_length,
                                const double elapsed_time,
                                const double last_step_taken,
                                const int report_step,
-                               const double max_time_step = std::numeric_limits<double>::max());
+                               const double max_time_step = std::numeric_limits<double>::max(),
+                               const double min_time_step = 0.0);
 
         /// \brief advance time by currentStepLength
         AdaptiveSimulatorTimer& operator++ ();
@@ -140,6 +142,7 @@ namespace Opm
         const double total_time_;
         const int report_step_;
         const double max_time_step_;
+        const double min_time_step_;
 
         double current_time_;
         double dt_;
