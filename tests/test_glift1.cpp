@@ -41,6 +41,8 @@
 #include <opm/simulators/wells/WellState.hpp>
 
 #include <algorithm>
+#include <memory>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
@@ -1180,4 +1182,294 @@ BOOST_AUTO_TEST_CASE(StoppedWellWithoutBhpAtThpLimit)
                             "bhp at the THP limit with ALQ " << test_alq);
         BOOST_CHECK(well.wellIsStopped());
     }
+}
+
+// The rates of a producer against a THP are cut back to the WELDRAW drawdown limit held in the
+// well state, a liquid rate limit for an oil well.
+BOOST_AUTO_TEST_CASE(ThpLimitedRatesHonourWeldraw)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    using IndexTraits = typename FluidSystem::IndexTraitsType;
+    using WellModel = Opm::BlackoilWellModel<TypeTag>;
+
+    auto simulator = Opm::initSimulator<TypeTag>("GLIFT1.DATA", "test_glift1_weldraw",
+                                                 /*threads=*/2);
+    simulator->model().applyInitialSolution();
+    simulator->setEpisodeIndex(-1);
+    simulator->setEpisodeLength(0.0);
+    simulator->startNextEpisode(/*episodeStartTime=*/0.0, /*episodeLength=*/1e30);
+    simulator->setTimeStepSize(43200);
+    simulator->problem().resetIterationForNewTimestep();
+    WellModel& well_model = simulator->problem().wellModel();
+
+    well_model.beginReportStep(0);
+    well_model.beginTimeStep();
+    const auto& group_state_helper = well_model.groupStateHelper();
+    auto logger_guard = group_state_helper.pushLogger();
+    well_model.calculateExplicitQuantities();
+
+    const auto& wells = well_model.localNonshutWells();
+    const auto well = std::ranges::find_if(wells,
+                                           [](const auto& w) { return w->name() == "B-1H"; });
+    BOOST_REQUIRE(well != wells.end());
+    auto& well_state = well_model.wellState();
+    const auto& pu = well_state.phaseUsageInfo();
+    const auto liquid = [&pu](const std::vector<double>& rates) {
+        return -rates[pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx)]
+               - rates[pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx)];
+    };
+    const auto& summary_state = simulator->vanguard().summaryState();
+    const double thp = (*well)->wellEcl().productionControls(summary_state).thp_limit;
+
+    const auto unlimited = (*well)->computeWellRatesAtThpLimitProd(*simulator, group_state_helper,
+                                                                   well_state, thp);
+    BOOST_REQUIRE(unlimited.has_value());
+    const double max_rate = 0.5 * liquid(unlimited->rates);
+    BOOST_REQUIRE_GT(max_rate, 0.0);
+
+    well_state.well("B-1H").weldraw_max_rate = max_rate;
+    const auto limited = (*well)->computeWellRatesAtThpLimitProd(*simulator, group_state_helper,
+                                                                 well_state, thp);
+    BOOST_REQUIRE(limited.has_value());
+    BOOST_CHECK(!limited->flowing_bhp);
+    BOOST_CHECK_CLOSE(liquid(limited->rates), max_rate, 1e-6);
+}
+
+// The rates of a producer against a THP are cut back to its reservoir volume limit.
+BOOST_AUTO_TEST_CASE(ThpLimitedRatesHonourResv)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using WellModel = Opm::BlackoilWellModel<TypeTag>;
+
+    auto simulator = Opm::initSimulator<TypeTag>("GLIFT1_RESV.DATA", "test_glift1_resv",
+                                                 /*threads=*/2);
+    simulator->model().applyInitialSolution();
+    simulator->setEpisodeIndex(-1);
+    simulator->setEpisodeLength(0.0);
+    simulator->startNextEpisode(/*episodeStartTime=*/0.0, /*episodeLength=*/1e30);
+    simulator->setTimeStepSize(43200);
+    simulator->problem().resetIterationForNewTimestep();
+    WellModel& well_model = simulator->problem().wellModel();
+
+    // The limit is set in report step 1.
+    simulator->setEpisodeIndex(0);
+    well_model.beginReportStep(0);
+    well_model.commitWGState();
+    simulator->setEpisodeIndex(1);
+    well_model.beginReportStep(1);
+    well_model.beginTimeStep();
+    const auto& group_state_helper = well_model.groupStateHelper();
+    auto logger_guard = group_state_helper.pushLogger();
+    well_model.calculateExplicitQuantities();
+
+    const auto& wells = well_model.localNonshutWells();
+    const auto well = std::ranges::find_if(wells,
+                                           [](const auto& w) { return w->name() == "B-1H"; });
+    BOOST_REQUIRE(well != wells.end());
+    const auto& summary_state = simulator->vanguard().summaryState();
+    const auto controls = (*well)->wellEcl().productionControls(summary_state);
+    BOOST_REQUIRE(controls.hasControl(Opm::Well::ProducerCMode::RESV));
+
+    const auto solution = (*well)->computeWellRatesAtThpLimitProd(*simulator, group_state_helper,
+                                                                  well_model.wellState(),
+                                                                  controls.thp_limit);
+    BOOST_REQUIRE(solution.has_value());
+    BOOST_CHECK(!solution->flowing_bhp);
+    const auto& rates = solution->rates;
+    std::vector<double> coeff(rates.size(), 1.0);
+    (*well)->rateConverter().calcCoeff(/*fipreg*/ 0, (*well)->pvtRegionIdx(), rates, coeff);
+    const double resv = -std::inner_product(rates.begin(), rates.end(), coeff.begin(), 0.0);
+    BOOST_CHECK_CLOSE(resv, controls.resv_rate, 1e-6);
+}
+
+namespace {
+
+// At report step 1 WELL-A takes the common THP and WELL-A2 produces
+// 200 Sm3/day on individual oil rate control without a VFP table.
+struct ManifoldFixture
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    using Mode = Opm::Group::ProductionCMode;
+    static constexpr int step = 1;
+
+    std::unique_ptr<Opm::Simulator<TypeTag>> simulator = initSimulatorAtReportStep<TypeTag>(
+        "GROUP_HIGHER_CONSTRAINTS_NETWORK_MANI_ORAT.DATA", "test_manifold", step);
+    Opm::BlackoilWellModel<TypeTag>& model = simulator->problem().wellModel();
+    const int oil = model.phaseUsage().canonicalToActivePhaseIdx(
+        FluidSystem::IndexTraitsType::oilPhaseIdx);
+
+    ManifoldFixture()
+    {
+        auto logger = model.groupStateHelper().pushLogger();
+        model.calculateExplicitQuantities();
+        BOOST_REQUIRE_GT(model.getWell("WELL-A").wellEcl().vfp_table_number(), 0);
+        BOOST_REQUIRE_EQUAL(model.getWell("WELL-A2").wellEcl().vfp_table_number(), 0);
+        model.wellState().well("WELL-A2").surface_rates[oil] = -200.0 / Opm::unit::day;
+    }
+
+    void balance(const Mode mode)
+    {
+        auto& helper = model.groupStateHelper();
+        auto logger = helper.pushLogger();
+        model.groupState().production_control("MANI", mode);
+        model.updateAndCommunicateGroupData(step, /*update_wellgrouptarget=*/true);
+        model.network().update(/*mandatory_network_balance=*/true, helper.deferredLogger());
+    }
+
+    void skipInnerIterations()
+    {
+        auto& problem = simulator->problem();
+        while (problem.iterationContext().shouldRunInnerWellIterations(
+                   model.param().max_niter_inner_well_iter_)) {
+            problem.advanceIteration();
+        }
+    }
+
+    double oilRate(const std::string& well) const
+    {
+        return -model.wellState().well(well).surface_rates[oil] * Opm::unit::day;
+    }
+};
+
+} // anonymous namespace
+
+BOOST_FIXTURE_TEST_CASE(ManifoldInheritsTargetWithEfficiency, ManifoldFixture)
+{
+    // PLAT needs 800, so MANI at GEFAC 0.8 must deliver 1000 before scaling.
+    balance(Mode::FLD);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 200.0, 1e-4);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A"), 800.0, 1e-4);
+}
+
+BOOST_FIXTURE_TEST_CASE(ManifoldRestoresFlowingSolution, ManifoldFixture)
+{
+    // Leave 50 Sm3/day of MANI's own target for the THP-controlled well.
+    model.wellState().well("WELL-A2").surface_rates[oil] = -50.0 / Opm::unit::day;
+    auto& ws = model.wellState().well("WELL-A");
+    BOOST_REQUIRE(ws.production_cmode == Opm::Well::ProducerCMode::THP);
+
+    // Mimic a failed local iterate. With inner well iterations disabled the
+    // network must itself pass the producing solution to the well.
+    skipInnerIterations();
+    ws.bhp += 20.0 * Opm::unit::barsa;
+    ws.thp += 20.0 * Opm::unit::barsa;
+    std::ranges::fill(ws.surface_rates, 0.0);
+    balance(Mode::ORAT);
+
+    // This table needs a constant 10 bar of lift pressure.
+    const double thp = model.groupState().well_group_thp("MANI");
+    BOOST_CHECK_CLOSE(ws.bhp, thp + 10.0 * Opm::unit::barsa, 1e-4);
+    BOOST_CHECK_CLOSE(ws.thp, thp, 1e-4);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A"), 50.0, 1e-4);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 50.0, 1e-4);
+}
+
+BOOST_FIXTURE_TEST_CASE(ManifoldCorrectsFlowWithinPressureTolerance, ManifoldFixture)
+{
+    auto& fixed = model.wellState().well("WELL-A2");
+    fixed.surface_rates[oil] = -50.0 / Opm::unit::day;
+    skipInnerIterations();
+    balance(Mode::ORAT);
+    BOOST_REQUIRE_CLOSE(oilRate("WELL-A"), 50.0, 1e-4);
+    const auto old_thp = model.wellState().well("WELL-A").thp;
+
+    // The change in the fixed contribution calls for a pressure correction
+    // smaller than NETBALAN's 1 bar, but a material change in the flowing rate.
+    fixed.surface_rates[oil] = -60.0 / Opm::unit::day;
+    balance(Mode::ORAT);
+    const auto& ws = model.wellState().well("WELL-A");
+    BOOST_CHECK_GT(ws.thp, old_thp);
+    BOOST_CHECK_LT(ws.thp - old_thp, Opm::unit::barsa);
+    BOOST_CHECK_CLOSE(ws.bhp, ws.thp + 10.0 * Opm::unit::barsa, 1e-4);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A"), 40.0, 1e-4);
+}
+
+BOOST_FIXTURE_TEST_CASE(ManifoldFixedProductionExceedsTarget, ManifoldFixture)
+{
+    // MANI's own target of 100 is already exceeded by the fixed producer.
+    const auto& controlled = model.getWell("WELL-A");
+    balance(Mode::ORAT);
+    BOOST_CHECK(controlled.wellIsStopped());
+    BOOST_CHECK(controlled.isOperableAndSolvable());
+    BOOST_CHECK_SMALL(oilRate("WELL-A"), 1e-8);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 200.0, 1e-4);
+
+    // Returning to the parent target must release the choke.
+    balance(Mode::FLD);
+    BOOST_CHECK(!controlled.wellIsStopped());
+    BOOST_CHECK_CLOSE(oilRate("WELL-A"), 800.0, 1e-4);
+}
+
+BOOST_FIXTURE_TEST_CASE(ManifoldReservoirVolumeTarget, ManifoldFixture)
+{
+    const auto voidage = [this](const std::string& name) {
+        const auto& well = model.getWell(name);
+        const auto& rates = model.wellState().well(name).surface_rates;
+        std::vector<double> reservoir_rates(rates.size());
+        well.rateConverter().calcReservoirVoidageRates(/*fipreg=*/0, well.pvtRegionIdx(),
+                                                        rates, reservoir_rates);
+        return -std::accumulate(reservoir_rates.begin(), reservoir_rates.end(), 0.0)
+            * Opm::unit::day;
+    };
+
+    // Both the fixed and the THP-controlled well contribute reservoir volumes.
+    balance(Mode::RESV);
+    BOOST_CHECK_CLOSE(oilRate("WELL-A2"), 200.0, 1e-4);
+    BOOST_CHECK_CLOSE(voidage("WELL-A") + voidage("WELL-A2"), 600.0, 1e-4);
+
+    // The inherited target of 720 includes MANI's efficiency factor of 0.8.
+    model.groupState().production_control("PLAT", Mode::RESV);
+    balance(Mode::FLD);
+    BOOST_CHECK_CLOSE(voidage("WELL-A") + voidage("WELL-A2"), 900.0, 1e-4);
+}
+
+BOOST_FIXTURE_TEST_CASE(ManifoldRetainsSolvedPressureWithinTolerance, ManifoldFixture)
+{
+    balance(Mode::FLD);
+    auto& state = model.groupState();
+    const double thp = state.well_group_thp("MANI");
+    // A small correction need not trigger another outer network iteration,
+    // but the pressure imposed on the well must still be the solved one.
+    state.update_well_group_thp("MANI", thp + 0.05 * Opm::unit::barsa);
+    balance(Mode::FLD);
+    BOOST_CHECK_CLOSE(state.well_group_thp("MANI"), thp, 1e-6);
+    const auto limit = model.getWell("WELL-A").getDynamicThpLimit();
+    BOOST_REQUIRE(limit.has_value());
+    BOOST_CHECK_CLOSE(*limit, thp, 1e-6);
+}
+
+BOOST_FIXTURE_TEST_CASE(ManifoldCachedPressureCannotLiftWell, ManifoldFixture)
+{
+    // Leave only ten Sm3/day of the 100 Sm3/day target for WELL-A.
+    model.wellState().well("WELL-A2").surface_rates[oil] = -90.0 / Opm::unit::day;
+    balance(Mode::ORAT);
+    auto& state = model.groupState();
+    const double thp = state.well_group_thp("MANI");
+    const double cached = thp + 0.9 * Opm::unit::barsa;
+
+    // The cached pressure is within NETBALAN's pressure tolerance but
+    // above the highest THP at which WELL-A can produce.
+    const auto& wells = model.localNonshutWells();
+    const auto well = std::ranges::find_if(wells,
+                                           [](const auto& w) { return w->name() == "WELL-A"; });
+    BOOST_REQUIRE(well != wells.end());
+    {
+        auto& helper = model.groupStateHelper();
+        auto logger = helper.pushLogger();
+        BOOST_REQUIRE(!(*well)->computeWellRatesAtThpLimitProd(
+            *simulator, helper, model.wellState(), cached));
+    }
+    state.update_well_group_thp("MANI", cached);
+    model.wellState().well("WELL-A2").surface_rates[oil] = -90.0 / Opm::unit::day;
+    balance(Mode::ORAT);
+    const auto imposed = state.well_group_thp("MANI");
+    BOOST_CHECK_LT(imposed, cached);
+    auto& helper = model.groupStateHelper();
+    auto logger = helper.pushLogger();
+    BOOST_CHECK((*well)->computeWellRatesAtThpLimitProd(
+        *simulator, helper, model.wellState(), imposed).has_value());
+    BOOST_CHECK(!(*well)->wellIsStopped());
+    BOOST_CHECK_GT(oilRate("WELL-A"), 0.0);
 }

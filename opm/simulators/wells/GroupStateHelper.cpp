@@ -770,18 +770,27 @@ getAutoChokeGroupProductionTargetRate(const Group& bottom_group,
     const std::size_t local_reduction_level = this->getLocalReductionLevel_(
         chain, /*is_production_group=*/true, Phase::OIL);
 
-    // Delegate to applyReductionsAndFractions_ with no addback.  Addback is not
-    // needed because autochoke wells are excluded from reductions via the
-    // !group.as_choke() check in updateGroupTargetReductionRecursive_().
+    // Autochoke wells are excluded from reductions via the !group.as_choke()
+    // check in updateGroupTargetReductionRecursive_(). An autochoke group
+    // below its share has no group controlled wells, though, and its rate is
+    // then reduced above it like that of a group under individual control:
+    // add it back, or the group would be chasing its own rate.
+    const bool addback = this->groupControlledWells(bottom_group.name(),
+                                                    /*always_included_child=*/"",
+                                                    /*is_production_group=*/true,
+                                                    /*injection_phase=*/Phase::OIL) == 0;
+    const Scalar current_rate_available = addback
+        ? tcalc.calcModeRateFromRates(this->groupState().production_rates(bottom_group.name()))
+        : Scalar(0.0);
     const Scalar target = this->applyReductionsAndFractions_(chain,
                                                               orig_target,
-                                                              /*current_rate_available=*/Scalar(0.0),
+                                                              current_rate_available,
                                                               local_reduction_level,
                                                               /*is_production_group=*/true,
                                                               /*injection_phase=*/Phase::OIL,
                                                               localReduction,
                                                               localFraction,
-                                                              /*do_addback=*/false);
+                                                              addback);
     // Avoid negative target rates coming from too large local reductions.
     const Scalar target_rate = std::max(Scalar(0.0), target / efficiencyFactor);
 
@@ -1563,7 +1572,8 @@ updateNONEProductionGroups()
         return;
     }
 
-    const auto targeted = this->collectTargetedProductionGroups_();
+    auto targeted = this->collectTargetedProductionGroups_();
+    targeted.merge(this->collectManifoldTargetGroups_());
 
     const std::size_t num_gpc = prod_group_controls.size();
     std::vector<std::string> gnames;
@@ -2237,6 +2247,57 @@ collectTargetedProductionGroups_() const
     return targeted;
 }
 
+template <typename Scalar, typename IndexTraits>
+Group::ProductionCMode
+GroupStateHelper<Scalar, IndexTraits>::
+getManifoldControlMode(const Group& manifold) const
+{
+    const auto cmode = this->groupState().production_control(manifold.name());
+    return cmode == Group::ProductionCMode::NONE
+        ? manifold.productionControls(this->summary_state_).cmode
+        : cmode;
+}
+
+// Called from updateNONEProductionGroups().
+// - For each sub-sea manifold group in the production network, finds the group
+//   whose target the manifold's common THP honours by the control modes the
+//   THP solve takes it from: getManifoldControlMode() for the manifold, and
+//   above the manifold the current modes, as getAutoChokeGroupProductionTargetRate()
+//   does.
+template <typename Scalar, typename IndexTraits>
+std::unordered_set<std::string>
+GroupStateHelper<Scalar, IndexTraits>::
+collectManifoldTargetGroups_() const
+{
+    std::unordered_set<std::string> targeted;
+    const auto& network = this->schedule_[this->report_step_].network();
+    if (!network.active()) {
+        return targeted;
+    }
+    const auto& group_state = this->groupState();
+    const auto no_target = [](const Group::ProductionCMode cmode) {
+        return cmode == Group::ProductionCMode::FLD || cmode == Group::ProductionCMode::NONE;
+    };
+    for (const auto& node : network.node_names()) {
+        if (!network.node(node).as_choke() || !this->schedule_.hasGroup(node, this->report_step_)) {
+            continue;
+        }
+        const Group* group = &this->schedule_.getGroup(node, this->report_step_);
+        if (!no_target(this->getManifoldControlMode(*group))) {
+            targeted.insert(node);
+            continue;
+        }
+        do {
+            group = &this->schedule_.getGroup(group->parent(), this->report_step_);
+        } while (no_target(group_state.production_control(group->name()))
+                 && group->productionGroupControlAvailable());
+        if (!no_target(group_state.production_control(group->name()))) {
+            targeted.insert(group->name());
+        }
+    }
+    return targeted;
+}
+
 // Called from checkGroupProductionConstraints() which is called during well model assemble to check
 // if the group's individual control should be updated.
 template<typename Scalar, typename IndexTraits>
@@ -2613,12 +2674,9 @@ sumProductionRateForControlMode_(const Group& group,
             pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx), /*injector=*/false);
         break;
     case Group::ProductionCMode::RESV:
-        rate = this->sumWellResRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx), /*injector=*/false);
-        rate += this->sumWellResRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx), /*injector=*/false);
-        rate += this->sumWellResRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx), /*injector=*/false);
+        for (int phase = 0; phase < this->numPhases(); ++phase) {
+            rate += this->sumWellResRates(group, phase, /*injector=*/false);
+        }
         break;
     default:
         break;
@@ -3123,11 +3181,6 @@ GroupStateHelper<Scalar, IndexTraits>::isAutoChokeGroupUnderperforming_(const Gr
     // TODO: The issue with missing handling of reductions should be fixed by refactoring the auto choke
     // target calculation below to use the more accurate
     // getAutoChokeGroupProductionTargetRate() function.
-    const auto num_phases = this->numPhases();
-    std::vector<Scalar> resv_coeff(num_phases, 1.0);
-    GroupStateHelpers::TargetCalculator<Scalar, IndexTraits> tcalc{*this,
-                                                                   resv_coeff,
-                                                                   control_group};
     const Scalar control_group_target = this->getProductionGroupTarget(control_group);
 
     // Sum guide rates of the control group's FLD children. The control group's
@@ -3138,7 +3191,9 @@ GroupStateHelper<Scalar, IndexTraits>::isAutoChokeGroupUnderperforming_(const Gr
         const auto child_ctrl = this->groupState().production_control(child);
         if (child_ctrl == Group::ProductionCMode::FLD
             || child_ctrl == Group::ProductionCMode::NONE) {
-            if (this->guide_rate_.has(child)) {
+            // A group has no rates before its first group data update, e.g.
+            // after a chopped first time step.
+            if (this->guide_rate_.has(child) && this->groupState().has_production_rates(child)) {
                 control_group_guide_rate += this->guide_rate_.get(
                     child, this->getProductionGuideTargetMode(control_group),
                     this->getProductionGroupRateVector(child));
@@ -3166,13 +3221,8 @@ GroupStateHelper<Scalar, IndexTraits>::isAutoChokeGroupUnderperforming_(const Gr
     const Scalar target_rate = control_group_target * group_guide_rate
                              / control_group_guide_rate / accumulated_efficiency;
 
-    // Calculate current rate for this group
-    std::vector<Scalar> rates(num_phases, 0.0);
-    for (int phase_pos = 0; phase_pos < num_phases; ++phase_pos) {
-        rates[phase_pos] = this->sumWellSurfaceRates(group, phase_pos, /*injector=*/false);
-    }
-    this->comm_.sum(rates.data(), rates.size());
-    const Scalar current_rate = tcalc.calcModeRateFromRates(rates);
+    const auto mode = this->groupState().production_control(control_group_name);
+    const Scalar current_rate = this->sumProductionRateForControlMode_(group, mode);
 
     // If underperforming, wells should be excluded from GCW count
     return current_rate < target_rate;

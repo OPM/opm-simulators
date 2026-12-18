@@ -215,6 +215,23 @@ public:
                                             Scalar bhp,
                                             const SummaryState& summary_state,
                                             const Scalar alq_value);
+
+    struct ThpSolution {
+        std::vector<Scalar> rates;
+        // Only an unconstrained intersection of inflow and lift curves
+        // provides a BHP consistent with both the rates and the given THP.
+        std::optional<Scalar> flowing_bhp;
+    };
+
+    /// Surface rates of a producer against the given THP limit, from its
+    /// inflow at the current reservoir state, honouring its BHP and rate
+    /// limits. None if the well cannot flow against that THP.
+    std::optional<ThpSolution>
+    computeWellRatesAtThpLimitProd(const Simulator& simulator,
+                                   const GroupStateHelperType& groupStateHelper,
+                                   const WellStateType& well_state,
+                                   const Scalar thp_limit);
+
     /// using the solution x to recover the solution xw for wells and applying
     /// xw to update Well State
     virtual void recoverWellSolutionAndUpdateWellState(const Simulator& simulator,
