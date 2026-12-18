@@ -587,6 +587,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_vfpproperties.cpp
   tests/test_SystemCprwPressureStage.cpp
   tests/test_MswCprWellDiagonal.cpp
+  tests/test_MswCyclePeriod.cpp
   tests/test_WellMatrixMerger.cpp
   tests/test_WellPerformanceEventTracker.cpp
   tests/test_WaterSatfuncConsistencyChecks.cpp

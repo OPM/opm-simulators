@@ -29,6 +29,7 @@
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
+#include <opm/simulators/wells/MSWellHelpers.hpp>
 #include <opm/simulators/wells/VFPHelpers.hpp>
 #include <opm/simulators/wells/VFPProperties.hpp>
 #include <opm/simulators/wells/WellBhpThpCalculator.hpp>
@@ -36,6 +37,7 @@
 #include <opm/simulators/wells/WellInterfaceGeneric.hpp>
 #include <opm/simulators/wells/WellState.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 #include <fmt/format.h>
@@ -145,42 +147,28 @@ segmentNumberToIndex(const int segment_number) const
 }
 
 template<typename Scalar, typename IndexTraits>
-bool
+void
 MultisegmentWellGeneric<Scalar, IndexTraits>::
-update_relaxation_factor(const std::vector<Scalar>& measure_history, Scalar& relaxation_factor, bool& regularize, DeferredLogger& deferred_logger) const
+update_relaxation_factor(const std::vector<Scalar>& measure_history,
+                         const Scalar relaxation_reduction,
+                         const Scalar min_relaxation_factor,
+                         const int max_cycle_period,
+                         Scalar& relaxation_factor,
+                         bool& regularize,
+                         DeferredLogger& deferred_logger) const
 {
-    const auto it = measure_history.size() - 1;
-    if ( it < 2 ) {
-        return false;
+    // Values of the residual measure that agree within this tolerance are taken as repeated.
+    constexpr Scalar cycle_rel_tol = 0.05;
+    const int period = mswellhelpers::cyclePeriod(measure_history, max_cycle_period, cycle_rel_tol);
+    if (period == 0) {
+        return;
     }
-    const Scalar F0 = measure_history[it];
-    const Scalar F1 = measure_history[it - 1];
-    const Scalar F2 = measure_history[it - 2];
-    const Scalar d1 = std::abs((F0 - F2) / F0);
-    const Scalar d2 = std::abs((F0 - F1) / F0);
-
-    const Scalar oscillaton_rel_tol = 0.2;
-    bool oscillate = (d1 < oscillaton_rel_tol) && (oscillaton_rel_tol < d2);
-    if (!oscillate)
-        return false;
-
-    const Scalar min_relaxation_factor = 0.6;
-    std::ostringstream sstr;
-    if (relaxation_factor == min_relaxation_factor) {
-        sstr << " well " << baseif_.name() << " observes severe oscillation. Terminates after " << it << "iterations.\n";
-
-    }
-    const Scalar reduction_mutliplier = 0.9;
-    relaxation_factor = std::max(relaxation_factor * reduction_mutliplier, min_relaxation_factor);
-
-    if (relaxation_factor == min_relaxation_factor) {
-        return true;
-    }
-    sstr << " well " << baseif_.name() << " observes oscillation in inner iteration " << it << "\n";
-    sstr << " relaxation_factor is " << relaxation_factor << "\n";
+    relaxation_factor = std::max(relaxation_factor * relaxation_reduction, min_relaxation_factor);
     regularize = true;
-    deferred_logger.debug(sstr.str());
-    return false;
+    deferred_logger.debug(fmt::format(" well {} observes oscillation with period {} in inner "
+                                      "iteration {}, the relaxation factor is now {}",
+                                      baseif_.name(), period, measure_history.size() - 1,
+                                      relaxation_factor));
 }
 
 template<typename Scalar, typename IndexTraits>
