@@ -28,8 +28,6 @@
 #define OPM_PH_WELL_MODEL_HPP
 
 #include <opm/common/ErrorMacros.hpp>
-#include <opm/common/OpmLog/KeywordLocation.hpp>
-#include <opm/common/utility/OpmInputError.hpp>
 #include <opm/output/data/Wells.hpp>
 
 #include <opm/input/eclipse/Schedule/Events.hpp>
@@ -40,7 +38,6 @@
 
 #include <opm/models/discretization/common/baseauxiliarymodule.hh>
 
-#include <opm/simulators/flow/FlowGenericVanguard.hpp>
 #include <opm/simulators/timestepping/SimulatorReport.hpp>
 
 #include <algorithm>
@@ -104,9 +101,7 @@ public:
         const auto reportStep = static_cast<std::size_t>(std::max(0, simulator_.episodeIndex()));
         for (const auto& well : schedule.getWells(reportStep)) {
             if (well.getStatus() == WellStatus::OPEN) {
-                throw OpmInputError("Well " + well.name() + ": wells are not supported by the pressure-enthalpy model yet; use SOURCE",
-                                    KeywordLocation{"WELSPECS",
-                                                    FlowGenericVanguard::canonicalDeckPath(simulator_.vanguard().caseName()), 0});
+                throw std::runtime_error("Well " + well.name() + ": wells are not supported by the pressure-enthalpy model yet; use SOURCE");
             }
         }
     }
