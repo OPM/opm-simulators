@@ -271,11 +271,14 @@ public:
                 continue;
             }
 
-            auto fs = insideFluidState;
             if (rate < 0.0) {
+                auto fs = insideFluidState;
                 fs.setTemperature(boundaryTemperature);
+                heatRate += rate * FluidSystem::enthalpy(fs, phaseIdx, pvtRegionIdx);
             }
-            heatRate += rate * FluidSystem::enthalpy(fs, phaseIdx, pvtRegionIdx);
+            else {
+                heatRate += rate * FluidSystem::enthalpy(insideFluidState, phaseIdx, pvtRegionIdx);
+            }
         }
         return heatRate;
     }
