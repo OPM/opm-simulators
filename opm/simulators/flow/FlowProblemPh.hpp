@@ -40,6 +40,10 @@
 #include <opm/material/fluidstates/SimpleModularFluidState.hpp>
 #include <opm/material/thermal/EclThermalLawManager.hpp>
 
+#include <opm/input/eclipse/EclipseState/Tables/SgfnTable.hpp>
+#include <opm/input/eclipse/EclipseState/Tables/SgofTable.hpp>
+#include <opm/input/eclipse/EclipseState/Tables/SlgofTable.hpp>
+#include <opm/input/eclipse/EclipseState/Tables/TableContainer.hpp>
 #include <opm/input/eclipse/Schedule/Source.hpp>
 
 #include <opm/common/OpmLog/OpmLog.hpp>
@@ -246,6 +250,10 @@ public:
         if (eclState.getSimulationConfig().rock_config().active()) {
             throw std::runtime_error("Rock compaction (ROCKCOMP) is not supported by the pressure-enthalpy model");
         }
+        checkNoCapillaryPressure_(eclState);
+        if (eclState.getSimulationConfig().bcconfig().size() > 0) {
+            throw std::runtime_error("Boundary conditions (BCCON) are not supported by the pressure-enthalpy model yet");
+        }
         this->initializeModelProperties_();
 
         if (enableEclOutput_) {
@@ -326,11 +334,8 @@ public:
         if (!context.intersection(spaceIdx).boundary())
             return;
 
+        // boundary conditions (BCCON) are refused in finishInit()
         values.setNoFlow();
-
-        if (this->nonTrivialBoundaryConditions()) {
-            throw std::runtime_error("boundary conditions are not supported by the pressure-enthalpy model yet");
-        }
     }
 
     template <class Context>
@@ -409,8 +414,9 @@ public:
                 energyRate = getValue(mass) > 0.0 ? massRate * energy / mass : Evaluation(0.0);
             }
             else {
-                const Scalar T = temperature.value_or(getValue(fs.temperature(0)));
-                energyRate = massRate * injectionEnthalpy(Evaluation(T));
+                // without TEMP the injection is at the temperature of the cell, with its derivatives
+                const Evaluation T = temperature ? Evaluation(*temperature) : fs.temperature(0);
+                energyRate = massRate * injectionEnthalpy(T);
             }
             rate[Indices::contiEnergyEqIdx] += energyRate * energyScale;
         };
@@ -557,6 +563,31 @@ protected:
     void handleUreaBC(const BCState::BCFace&, RateVector&) const override {}
 
 private:
+    //! The phases of the flash are at the same pressure, so a nonzero gas-oil capillary pressure would be ignored without a
+    //! message: the saturation functions of the deck must have none.
+    template <class Table>
+    static void checkNoCapillaryPressure_(const TableContainer& tables, const std::string& keyword)
+    {
+        for (std::size_t tableIdx = 0; tableIdx < tables.size(); ++tableIdx) {
+            if (!tables.hasTable(tableIdx)) {
+                continue;
+            }
+            const auto& pc = tables.template getTable<Table>(tableIdx).getPcogColumn();
+            if (pc.min() != 0.0 || pc.max() != 0.0) {
+                throw std::runtime_error("Nonzero gas-oil capillary pressure in " + keyword + " table " +
+                                         std::to_string(tableIdx + 1) + " is not supported by the pressure-enthalpy model");
+            }
+        }
+    }
+
+    static void checkNoCapillaryPressure_(const EclipseState& eclState)
+    {
+        const auto& tables = eclState.getTableManager();
+        checkNoCapillaryPressure_<SgofTable>(tables.getSgofTables(), "SGOF");
+        checkNoCapillaryPressure_<SlgofTable>(tables.getSlgofTables(), "SLGOF");
+        checkNoCapillaryPressure_<SgfnTable>(tables.getSgfnTables(), "SGFN");
+    }
+
     //! The components of all SOURCE records, in every report step, have to be components of the flash: checked, and the
     //! component index of each name found, before the run starts (so that the assembly only looks them up).
     void validateSource_()
