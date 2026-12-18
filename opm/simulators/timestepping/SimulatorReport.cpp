@@ -614,13 +614,18 @@ namespace Opm
                this->stepreports == rhs.stepreports;
     }
 
-    void SimulatorReport::operator+=(const SimulatorReportSingle& sr)
+    void SimulatorReport::aggregateTotals(const SimulatorReportSingle& sr)
     {
         if (sr.converged) {
             success += sr;
         } else {
             failure += sr;
         }
+    }
+
+    void SimulatorReport::operator+=(const SimulatorReportSingle& sr)
+    {
+        aggregateTotals(sr);
         stepreports.push_back(sr);
     }
 

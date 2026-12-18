@@ -441,11 +441,9 @@ public:
                     ++num_skipped;
                 }
                 step_newtons += dr.total_newton_iterations;
-                // Totals only: SimulatorReport::operator+= also stores each report in stepreports.
-                auto& per_domain = domain_reports_accumulated_[i];
-                (dr.converged ? per_domain.success : per_domain.failure) += dr;
-                (dr.converged ? local_reports_accumulated_.success
-                              : local_reports_accumulated_.failure) += dr;
+                // Totals only: operator+= would also keep every report in stepreports.
+                domain_reports_accumulated_[i].aggregateTotals(dr);
+                local_reports_accumulated_.aggregateTotals(dr);
             }
             num_local_newtons = step_newtons;
         }
