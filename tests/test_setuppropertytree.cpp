@@ -193,3 +193,28 @@ BOOST_AUTO_TEST_CASE(CprPreSmoothIsReadAndValidated)
     }
     Opm::Parameters::reset();
 }
+
+// --ilu-redblack and --ilu-reorder-spheres reach the ILU preconditioner of the
+// tree, as --ilu-relaxation and --ilu-fillin-level do.
+BOOST_AUTO_TEST_CASE(IluRedBlackOptionsReachTheIluPreconditioner)
+{
+    Opm::Parameters::reset();
+    Opm::FlowLinearSolverParameters::registerParameters();
+    Opm::Parameters::SetDefault<Opm::Parameters::IluRedblack>(true);
+    Opm::Parameters::SetDefault<Opm::Parameters::IluReorderSpheres>(true);
+    Opm::Parameters::endRegistration();
+
+    Opm::FlowLinearSolverParameters p;
+    p.init(false);
+    const auto ilu0 = Opm::setupILU("ilu0", p);
+    BOOST_CHECK_EQUAL(ilu0.get<std::string>("preconditioner.type"), "paroverilu0");
+    BOOST_CHECK(ilu0.get<bool>("preconditioner.redblack", false));
+    BOOST_CHECK(ilu0.get<bool>("preconditioner.reorder_spheres", false));
+    Opm::Parameters::reset();
+
+    // Both are off by default.
+    const Opm::FlowLinearSolverParameters defaults;
+    const auto plain = Opm::setupILU("ilu0", defaults);
+    BOOST_CHECK(!plain.get<bool>("preconditioner.redblack", false));
+    BOOST_CHECK(!plain.get<bool>("preconditioner.reorder_spheres", false));
+}
