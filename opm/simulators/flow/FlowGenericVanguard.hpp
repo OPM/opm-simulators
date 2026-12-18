@@ -76,9 +76,17 @@ struct ActionParsingStrictness { static constexpr auto value = "normal"; };
 /// represented by one vertex in the graph, see GridEnums.hpp
 struct PartitionMethod { static constexpr auto value = "zoltanwell"; };
 struct AddCorners { static constexpr bool value = false; };
+struct AddCornersByVertex { static constexpr bool value = false; };
 struct NumOverlap { static constexpr int value = 1; };
 struct EdgeConformal { static constexpr bool value = false; };
 struct MinpvMergeCells { static constexpr bool value = false; };
+struct EdgeConformalMergeTolerance { static constexpr double value = 0.0; };
+
+/// Refine a CpGrid's LGRs with upstream's trilinear code or the corner-point conforming builder.
+struct LgrBackend { static constexpr auto value = "trilinear"; };
+/// Conforming backend only: refine before load balancing and distribute the refined leaf.
+/// "auto" follows the backend: on with Conforming, off with Trilinear; "true" or "false" chooses.
+struct RefineBeforeRedistribute { static constexpr auto value = "auto"; };
 
 struct SchedRestart{ static constexpr bool value = false; };
 struct SerialPartitioning{ static constexpr bool value = false; };
@@ -281,10 +289,21 @@ public:
     /// the cells above and below connected across them.
     bool minpvMergeCells() const
     { return minpvMergeCells_; }
+    double edgeConformalMergeTolerance() const
+    { return edgeConformalMergeTolerance_; }
+
+    bool refineBeforeRedistribute() const
+    { return refineBeforeRedistribute_; }
+
+    const std::string& lgrBackend() const
+    { return lgrBackend_; }
 
 #if HAVE_MPI
     bool addCorners() const
     { return addCorners_; }
+
+    bool addCornersByVertex() const
+    { return addCornersByVertex_; }
 
     int numOverlap() const
     { return numOverlap_; }
@@ -397,9 +416,13 @@ protected:
     bool ownersFirst_;
     bool edgeConformal_;
     bool minpvMergeCells_;
+    double edgeConformalMergeTolerance_;
+    bool refineBeforeRedistribute_;
+    std::string lgrBackend_;
 
 #if HAVE_MPI
     bool addCorners_;
+    bool addCornersByVertex_;
     int numOverlap_;
 
     Dune::PartitionMethod partitionMethod_;
