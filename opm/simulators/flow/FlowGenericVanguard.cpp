@@ -308,7 +308,7 @@ void FlowGenericVanguard::updateOutputDir_(std::string outputDir,
     // the eclState is supposed to be immutable here, IMO.
     ioConfig.setOutputDir(outputDir);
 
-    // Eclipse-compatible restart files lack the solvent injection fraction,
+    // Solvent restarts need the extra keywords for the injection fraction,
     // connection rates and cumulative volumes. Respect an explicit opt-out.
     if (eclState_->runspec().phases().active(Phase::SOLVENT)
         && !Parameters::IsSet<Parameters::EnableOpmRstFile>()) {
@@ -491,19 +491,18 @@ template<class Scalar>
 void FlowGenericVanguard::registerParameters_()
 {
     Parameters::Register<Parameters::EclDeckFileName>
-        ("The name of the file which contains the ECL deck to be simulated");
+        ("Name of the input deck file");
     Parameters::Register<Parameters::EclOutputInterval>
-        ("The number of report steps that ought to be skipped between two writes of ECL results");
+        ("Number of report steps to skip between writes of the result files");
     Parameters::Register<Parameters::EnableDryRun>
         ("Specify if the simulation ought to be actually run, or just pretended to be");
     Parameters::Register<Parameters::EnableEclOutput>
-        ("Write binary output which is compatible with the commercial Eclipse simulator");
+        ("Write binary output files");
     Parameters::Register<Parameters::EnableOpmRstFile>
-        ("Include OPM-specific keywords in the ECL restart file to "
-         "enable restart of OPM simulators from these files. Enabled by default "
-         "for SOLVENT decks to preserve the injection fraction, rates and totals.");
+        ("Include OPM-specific keywords in restart files. Enabled by default for "
+         "SOLVENT decks to preserve the injection fraction, rates and totals.");
     Parameters::Register<Parameters::IgnoreKeywords>
-        ("List of Eclipse keywords which should be ignored. As a ':' separated string.");
+        ("Colon-separated list of deck keywords to ignore.");
     Parameters::Register<Parameters::ParsingStrictness>
         ("Set strictness of parsing process. Available options are "
          "normal (stop for critical errors), "
