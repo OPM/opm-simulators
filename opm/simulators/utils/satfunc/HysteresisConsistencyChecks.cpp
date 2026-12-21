@@ -34,6 +34,7 @@
 #include <array>
 #include <cmath>
 #include <initializer_list>
+#include <vector>
 
 namespace {
 
@@ -43,38 +44,40 @@ namespace {
     template <typename Scalar>
     constexpr Scalar landEpsilon = Scalar{1.0e-12};
 
+    /// Tolerance for the connate water warning.
+    template <typename Scalar>
+    constexpr Scalar connateTolerance = Scalar{1.0e-6};
+
+    /// Properties of the end-points, for selecting the suggested
+    /// corrections.  The first three are corrections which resolve a
+    /// critical violation.
+    enum Flag : unsigned {
+        FixConnateWater = 1u << 0,  //!< Copy SWL (SWCR, SGU) to ISWL (...)
+        FixCriticalGas = 1u << 1,   //!< Copy SGCR to ISGCR
+        FixCriticalOil = 1u << 2,   //!< Copy SOWCR to ISOWCR
+        GasOilIswlBelow = 1u << 3,  //!< ISWL < SWL in the gas-oil system
+        GasOilIsgcrBelow = 1u << 4, //!< ISGCR < SGCR in the gas-oil system
+    };
+
+    constexpr auto allFlags = std::array {
+        FixConnateWater, FixCriticalGas, FixCriticalOil, GasOilIswlBelow, GasOilIsgcrBelow
+    };
+
     template <typename Scalar>
     bool allFinite(std::initializer_list<Scalar> values)
     {
         return std::ranges::all_of(values, [](const Scalar v) { return std::isfinite(v); });
     }
 
+    template <typename Scalar>
+    bool below(const Scalar imbibition, const Scalar drainage)
+    {
+        return imbibition - drainage < -landEpsilon<Scalar>;
+    }
+
 } // Anonymous namespace
 
 // ---------------------------------------------------------------------------
-
-template <typename Scalar>
-std::string Opm::Satfunc::PhaseChecks::Hysteresis::CriticalGasGO<Scalar>::
-description() const
-{
-    return fmt::format("Killough hysteresis, gas-oil, {}: imbibition critical gas "
-                       "saturation not below drainage (both including connate water)",
-                       this->regions());
-}
-
-template <typename Scalar>
-unsigned Opm::Satfunc::PhaseChecks::Hysteresis::CriticalGasGO<Scalar>::
-fixes() const
-{
-    auto result = unsigned{Fix::None};
-    if (this->iswl_ < this->swl_) {
-        result |= Fix::ConnateWater;
-    }
-    if (this->isgcr_ < this->sgcr_) {
-        result |= Fix::CriticalGas;
-    }
-    return result;
-}
 
 template <typename Scalar>
 void Opm::Satfunc::PhaseChecks::Hysteresis::CriticalGasGO<Scalar>::
@@ -88,19 +91,11 @@ testImpl(const EclEpsScalingPointsInfo<Scalar>& imbibition)
     // These are the critical non-wetting saturations Sncrd and Sncri of
     // the gas-oil system in EclHysteresisTwoPhaseLawParams.
     if (! allFinite({this->swl_, this->sgcr_, this->iswl_, this->isgcr_}) ||
-        ((this->isgcr_ + this->iswl_) - (this->sgcr_ + this->swl_) < -landEpsilon<Scalar>))
+        below(this->isgcr_ + this->iswl_, this->sgcr_ + this->swl_))
     {
         this->setViolated();
         this->setCritical();
     }
-}
-
-template <typename Scalar>
-std::string Opm::Satfunc::PhaseChecks::Hysteresis::CriticalOilOW<Scalar>::
-description() const
-{
-    return fmt::format("Killough hysteresis, oil-water, {}: imbibition critical oil "
-                       "saturation not below drainage", this->regions());
 }
 
 template <typename Scalar>
@@ -111,19 +106,11 @@ testImpl(const EclEpsScalingPointsInfo<Scalar>& imbibition)
     this->isowcr_ = imbibition.Sowcr;
 
     if (! allFinite({this->sowcr_, this->isowcr_}) ||
-        (this->isowcr_ - this->sowcr_ < -landEpsilon<Scalar>))
+        below(this->isowcr_, this->sowcr_))
     {
         this->setViolated();
         this->setCritical();
     }
-}
-
-template <typename Scalar>
-std::string Opm::Satfunc::PhaseChecks::Hysteresis::CriticalGasGW<Scalar>::
-description() const
-{
-    return fmt::format("Killough hysteresis, gas-water, {}: imbibition critical gas "
-                       "saturation not below drainage", this->regions());
 }
 
 template <typename Scalar>
@@ -134,7 +121,7 @@ testImpl(const EclEpsScalingPointsInfo<Scalar>& imbibition)
     this->isgcr_ = imbibition.Sgcr;
 
     if (! allFinite({this->sgcr_, this->isgcr_}) ||
-        (this->isgcr_ - this->sgcr_ < -landEpsilon<Scalar>))
+        below(this->isgcr_, this->sgcr_))
     {
         this->setViolated();
         this->setCritical();
@@ -166,30 +153,23 @@ isApplicable(const EclipseState& eclipseState)
 
 template <typename Scalar>
 Opm::Satfunc::PhaseChecks::HysteresisConsistencyCheckManager<Scalar>::
-RegionPair::RegionPair(std::string regionsArg,
-                       std::unique_ptr<SatfuncCheckPointInterface<Scalar>> drainageArg,
-                       std::unique_ptr<SatfuncCheckPointInterface<Scalar>> imbibitionArg,
-                       const std::size_t numSamplePoints)
-    : regions         { std::move(regionsArg) }
-    , drainagePoint   { std::move(drainageArg) }
-    , imbibitionPoint { std::move(imbibitionArg) }
-    , checks          { "Grid Block", numSamplePoints }
-{}
-
-template <typename Scalar>
-Opm::Satfunc::PhaseChecks::HysteresisConsistencyCheckManager<Scalar>::
 HysteresisConsistencyCheckManager(const std::size_t    numSamplePoints,
                                   const EclipseState&  eclipseState,
                                   const LocalToGlobal& localToGlobal)
     : localToGlobal_ { localToGlobal }
     , gridDims_      { eclipseState.gridDims() }
     , drainage_      { std::make_shared<EclEpsScalingPointsInfo<Scalar>>() }
+    , checks_        { "Grid Block", numSamplePoints }
 {
     const auto& rspec = eclipseState.runspec();
     const auto& phases = rspec.phases();
 
-    this->checkConnateWater_ = phases.active(Phase::OIL) && phases.active(Phase::WATER);
-    this->gasOil_ = phases.active(Phase::OIL) && phases.active(Phase::GAS);
+    const auto oil = phases.active(Phase::OIL);
+    const auto gas = phases.active(Phase::GAS);
+    const auto water = phases.active(Phase::WATER);
+    this->gasOil_ = oil && gas;
+    this->oilWater_ = oil && water;
+    this->gasWater_ = gas && water && ! oil;
 
     this->rtep_ = satfunc::getRawTableEndpoints
         (eclipseState.getTableManager(), phases,
@@ -198,123 +178,53 @@ HysteresisConsistencyCheckManager(const std::size_t    numSamplePoints,
     this->rfunc_ = satfunc::getRawFunctionValues
         (eclipseState.getTableManager(), phases, this->rtep_);
 
-    if (rspec.endpointScaling()) {
-        this->drainageProps_ = std::make_unique<EclEpsGridProperties>(eclipseState, false);
-        this->imbibitionProps_ = std::make_unique<EclEpsGridProperties>(eclipseState, true);
-    }
-
     // IMBNUM is read unconditionally, which gives its default (1) if it is
-    // not in the deck, like for the imbibition end-points and the material
+    // not in the deck, like for the imbibition end-points of the material
     // law (EclEpsGridProperties).
     const auto& fp = eclipseState.fieldProps();
     const auto* satnum = &fp.get_int("SATNUM");
     const auto* imbnum = &fp.get_int("IMBNUM");
 
-    this->addRegionPair(eclipseState, "SATNUM/IMBNUM", satnum, imbnum, numSamplePoints);
-
-    // Directional relative permeabilities: the drainage region of direction
-    // d is KRNUMd, or SATNUM if not given, and the imbibition region is
-    // IMBNUMd, or IMBNUM if not given (EclMaterialLaw::InitParams).
-    // Directions without any of them coincide with SATNUM/IMBNUM.
-    for (const auto* dir : {"X", "Y", "Z"}) {
-        const auto krnum = fmt::format("KRNUM{}", dir);
-        const auto imbnumDir = fmt::format("IMBNUM{}", dir);
-        const auto hasKrnum = fp.has_int(krnum);
-        const auto hasImbnum = fp.has_int(imbnumDir);
-        if (! hasKrnum && ! hasImbnum) {
-            continue;
-        }
-
-        this->addRegionPair(eclipseState,
-                            fmt::format("{}/{}",
-                                        hasKrnum ? krnum : "SATNUM",
-                                        hasImbnum ? imbnumDir : "IMBNUM"),
-                            hasKrnum ? &fp.get_int(krnum) : satnum,
-                            hasImbnum ? &fp.get_int(imbnumDir) : imbnum,
-                            numSamplePoints);
-    }
-}
-
-template <typename Scalar>
-void Opm::Satfunc::PhaseChecks::HysteresisConsistencyCheckManager<Scalar>::
-addRegionPair(const EclipseState&     eclipseState,
-              std::string             regions,
-              const std::vector<int>* drainageRegion,
-              const std::vector<int>* imbibitionRegion,
-              const std::size_t       numSamplePoints)
-{
     using UEP = typename UnscaledSatfuncCheckPoint<Scalar>::UnscaledEndPoints;
     const auto regIdxOffset = 1; // Region indices are one-based.
     const auto unscaledEndPoints = UEP { &this->rtep_, &this->rfunc_ };
 
     auto drainageUnscaled = std::make_unique<UnscaledSatfuncCheckPoint<Scalar>>
-        (drainageRegion, regIdxOffset, unscaledEndPoints);
+        (satnum, regIdxOffset, unscaledEndPoints);
     auto imbibitionUnscaled = std::make_unique<UnscaledSatfuncCheckPoint<Scalar>>
-        (imbibitionRegion, regIdxOffset, unscaledEndPoints);
+        (imbnum, regIdxOffset, unscaledEndPoints);
 
-    std::unique_ptr<SatfuncCheckPointInterface<Scalar>> drainagePoint{};
-    std::unique_ptr<SatfuncCheckPointInterface<Scalar>> imbibitionPoint{};
-    if (this->drainageProps_ != nullptr) {
-        drainagePoint = std::make_unique<ScaledSatfuncCheckPoint<Scalar>>
-            (*drainageUnscaled, &eclipseState, this->drainageProps_.get(), this->localToGlobal_);
-        imbibitionPoint = std::make_unique<ScaledSatfuncCheckPoint<Scalar>>
-            (*imbibitionUnscaled, &eclipseState, this->imbibitionProps_.get(), this->localToGlobal_);
+    if (rspec.endpointScaling()) {
+        this->drainageProps_ = std::make_unique<EclEpsGridProperties>(eclipseState, false);
+        this->imbibitionProps_ = std::make_unique<EclEpsGridProperties>(eclipseState, true);
+
+        this->drainagePoint_ = std::make_unique<ScaledSatfuncCheckPoint<Scalar>>
+            (*drainageUnscaled, &eclipseState, this->drainageProps_.get(), localToGlobal);
+        this->imbibitionPoint_ = std::make_unique<ScaledSatfuncCheckPoint<Scalar>>
+            (*imbibitionUnscaled, &eclipseState, this->imbibitionProps_.get(), localToGlobal);
     }
     else {
-        drainagePoint = std::move(drainageUnscaled);
-        imbibitionPoint = std::move(imbibitionUnscaled);
+        this->drainagePoint_ = std::move(drainageUnscaled);
+        this->imbibitionPoint_ = std::move(imbibitionUnscaled);
     }
-
-    auto& pair = this->pairs_.emplace_back(std::move(regions),
-                                           std::move(drainagePoint),
-                                           std::move(imbibitionPoint),
-                                           numSamplePoints);
-
-    const auto& phases = eclipseState.runspec().phases();
-    const auto oil = phases.active(Phase::OIL);
-    const auto gas = phases.active(Phase::GAS);
-    const auto water = phases.active(Phase::WATER);
 
     namespace HChecks = Hysteresis;
-
-    auto addCheck = [&pair](std::unique_ptr<HChecks::DrainageImbibitionCheckBase<Scalar>> check)
-    {
-        pair.checkPtrs.push_back(check.get());
-        pair.checks.addCheck(std::move(check));
-    };
-
     const std::shared_ptr<const EclEpsScalingPointsInfo<Scalar>> drainage = this->drainage_;
 
-    pair.checks.resetCheckSet();
-    if (oil && gas) {
-        addCheck(std::make_unique<HChecks::CriticalGasGO<Scalar>>(drainage, pair.regions));
+    this->checks_.resetCheckSet();
+    if (this->gasOil_) {
+        this->checks_.addCheck(std::make_unique<HChecks::CriticalGasGO<Scalar>>(drainage));
     }
-    if (oil && water) {
-        addCheck(std::make_unique<HChecks::CriticalOilOW<Scalar>>(drainage, pair.regions));
+    if (this->oilWater_) {
+        this->checks_.addCheck(std::make_unique<HChecks::CriticalOilOW<Scalar>>(drainage));
     }
-    if (gas && water && ! oil) {
-        addCheck(std::make_unique<HChecks::CriticalGasGW<Scalar>>(drainage, pair.regions));
+    if (this->gasWater_) {
+        this->checks_.addCheck(std::make_unique<HChecks::CriticalGasGW<Scalar>>(drainage));
     }
-    pair.checks.finaliseCheckSet();
+    this->checks_.finaliseCheckSet();
 
-    pair.checks.setPointIDFormatCallback([this](const std::size_t globalCell)
+    this->checks_.setPointIDFormatCallback([this](const std::size_t globalCell)
     { return this->formatCell(globalCell); });
-}
-
-template <typename Scalar>
-bool Opm::Satfunc::PhaseChecks::HysteresisConsistencyCheckManager<Scalar>::
-anyFailedCriticalChecks() const
-{
-    return std::ranges::any_of(this->pairs_, [](const auto& pair)
-                               { return pair.checks.anyFailedCriticalChecks(); });
-}
-
-template <typename Scalar>
-bool Opm::Satfunc::PhaseChecks::HysteresisConsistencyCheckManager<Scalar>::
-anyWarnings() const
-{
-    return std::ranges::any_of(this->pairs_, [](const auto& pair)
-                               { return pair.connateCount > 0; });
 }
 
 template <typename Scalar>
@@ -325,67 +235,74 @@ reportFailures(const ReportRecordOutput& emitReportRecord) const
         return;
     }
 
-    for (const auto& pair : this->pairs_) {
-        pair.checks.reportFailures(SatfuncConsistencyChecks<Scalar>::ViolationLevel::Critical,
-                                   emitReportRecord);
-    }
+    this->checks_.reportFailures(SatfuncConsistencyChecks<Scalar>::ViolationLevel::Critical,
+                                 emitReportRecord);
 }
 
 template <typename Scalar>
 void Opm::Satfunc::PhaseChecks::HysteresisConsistencyCheckManager<Scalar>::
 reportWarnings(const ReportRecordOutput& emitReportRecord) const
 {
-    if (! this->isRoot_) {
+    if (! this->isRoot_ || (this->connateCount_ == 0)) {
         return;
     }
 
-    for (const auto& pair : this->pairs_) {
-        if (pair.connateCount == 0) {
-            continue;
-        }
+    auto message = fmt::format("Killough hysteresis: the imbibition connate water "
+                               "saturation differs from the drainage one in cell {} "
+                               "(SWL = {:.6g}, ISWL = {:.6g})",
+                               this->formatCell(this->connateFirst_),
+                               this->connateSwl_, this->connateIswl_);
 
-        auto message = fmt::format("Killough hysteresis, {}: the imbibition connate water "
-                                   "saturation differs from the drainage one in cell {} "
-                                   "(SWL = {:.6g}, ISWL = {:.6g})",
-                                   pair.regions, this->formatCell(pair.connateFirst),
-                                   pair.connateSwl, pair.connateIswl);
-
-        if (const auto others = pair.connateCount - 1; others > 0) {
-            message += fmt::format(" and in {} further cell{}",
-                                   others, (others == 1) ? "" : "s");
-        }
-
-        emitReportRecord(message + '.');
+    if (const auto others = this->connateCount_ - 1; others > 0) {
+        message += fmt::format(" and in {} further cell{}",
+                               others, (others == 1) ? "" : "s");
     }
+
+    emitReportRecord(message + '.');
 }
 
 template <typename Scalar>
 std::string Opm::Satfunc::PhaseChecks::HysteresisConsistencyCheckManager<Scalar>::
 suggestedFix() const
 {
-    namespace HChecks = Hysteresis;
-
-    auto fixes = this->fixes_;
+    auto fixes = this->flags_ & (FixConnateWater | FixCriticalGas | FixCriticalOil);
     if (this->anyWarnings()) {
-        fixes |= HChecks::Fix::ConnateWater;
+        fixes |= FixConnateWater;
     }
 
-    if (fixes == HChecks::Fix::None) {
+    if (fixes == 0) {
         return {};
     }
 
+    // The copies apply to all cells.  In the gas-oil system, copying SWL
+    // only leaves cells with ISGCR < SGCR inconsistent, and copying SGCR
+    // only leaves cells with ISWL < SWL inconsistent, so include the other
+    // copy as well in these cases.
+    if (this->gasOil_) {
+        for (bool changed = true; changed; ) {
+            const auto before = fixes;
+            if (((fixes & FixConnateWater) != 0) && ((this->flags_ & GasOilIsgcrBelow) != 0)) {
+                fixes |= FixCriticalGas;
+            }
+            if (((fixes & FixCriticalGas) != 0) && ((this->flags_ & GasOilIswlBelow) != 0)) {
+                fixes |= FixConnateWater;
+            }
+            changed = (fixes != before);
+        }
+    }
+
     std::string copies;
-    if ((fixes & HChecks::Fix::ConnateWater) != 0) {
+    if ((fixes & FixConnateWater) != 0) {
         // SWCR and SGU are usually scaled together with SWL.
         copies += "      SWL ISWL /\n      SWCR ISWCR /\n";
         if (this->gasOil_) {
             copies += "      SGU ISGU /\n";
         }
     }
-    if ((fixes & HChecks::Fix::CriticalGas) != 0) {
+    if ((fixes & FixCriticalGas) != 0) {
         copies += "      SGCR ISGCR /\n";
     }
-    if ((fixes & HChecks::Fix::CriticalOil) != 0) {
+    if ((fixes & FixCriticalOil) != 0) {
         copies += "      SOWCR ISOWCR /\n";
     }
 
@@ -393,13 +310,13 @@ suggestedFix() const
                            "end-points, for example in the PROPS section:\n"
                            "    COPY\n{}    /\n", copies);
 
-    if ((fixes & (HChecks::Fix::CriticalGas | HChecks::Fix::CriticalOil)) != 0) {
+    if ((fixes & (FixCriticalGas | FixCriticalOil)) != 0) {
         msg += "or imbibition critical saturations above the drainage ones, to model trapping.\n";
     }
 
     msg += "The imbibition curves are scaled by the imbibition end-point keywords "
-           "(ISWL, ISGCR, ...) only, and keep the end-points of the imbibition tables "
-           "(IMBNUM, IMBNUMX, ...) where these are not given.";
+           "(ISWL, ISGCR, ...) only, and keep the end-points of the IMBNUM tables "
+           "where these are not given.";
 
     return msg;
 }
@@ -411,31 +328,50 @@ runCellChecks(const int cellIdx)
     const auto pointID = this->localToGlobal_(cellIdx);
 
     auto imbibition = EclEpsScalingPointsInfo<Scalar>{};
-    for (auto& pair : this->pairs_) {
-        pair.drainagePoint->populateCheckPoint(cellIdx, *this->drainage_);
-        pair.imbibitionPoint->populateCheckPoint(cellIdx, imbibition);
+    this->drainagePoint_->populateCheckPoint(cellIdx, *this->drainage_);
+    this->imbibitionPoint_->populateCheckPoint(cellIdx, imbibition);
 
-        pair.checks.checkEndpoints(pointID, imbibition);
+    this->checks_.checkEndpoints(pointID, imbibition);
 
-        for (const auto* check : pair.checkPtrs) {
-            if (check->isViolated()) {
-                this->fixes_ |= check->fixes();
+    const auto& drainage = *this->drainage_;
+
+    if (this->gasOil_) {
+        const auto iswlBelow = below(imbibition.Swl, drainage.Swl);
+        const auto isgcrBelow = below(imbibition.Sgcr, drainage.Sgcr);
+        if (iswlBelow) {
+            this->flags_ |= GasOilIswlBelow;
+        }
+        if (isgcrBelow) {
+            this->flags_ |= GasOilIsgcrBelow;
+        }
+        if (below(imbibition.Sgcr + imbibition.Swl, drainage.Sgcr + drainage.Swl)) {
+            // At least one of the two terms is below.
+            if (imbibition.Swl < drainage.Swl) {
+                this->flags_ |= FixConnateWater;
+            }
+            if (imbibition.Sgcr < drainage.Sgcr) {
+                this->flags_ |= FixCriticalGas;
             }
         }
+    }
 
-        if (! this->checkConnateWater_) {
-            continue;
-        }
+    if (this->oilWater_ && below(imbibition.Sowcr, drainage.Sowcr)) {
+        this->flags_ |= FixCriticalOil;
+    }
 
-        const auto swl = this->drainage_->Swl;
-        const auto iswl = imbibition.Swl;
-        constexpr auto tolerance = Scalar{1.0e-6};
-        if (! allFinite({swl, iswl}) || (std::abs(iswl - swl) > tolerance)) {
-            ++pair.connateCount;
-            if (pointID < pair.connateFirst) {
-                pair.connateFirst = pointID;
-                pair.connateSwl = swl;
-                pair.connateIswl = iswl;
+    if (this->gasWater_ && below(imbibition.Sgcr, drainage.Sgcr)) {
+        this->flags_ |= FixCriticalGas;
+    }
+
+    if (this->oilWater_) {
+        if (! allFinite({drainage.Swl, imbibition.Swl}) ||
+            (std::abs(imbibition.Swl - drainage.Swl) > connateTolerance<Scalar>))
+        {
+            ++this->connateCount_;
+            if (pointID < this->connateFirst_) {
+                this->connateFirst_ = pointID;
+                this->connateSwl_ = drainage.Swl;
+                this->connateIswl_ = imbibition.Swl;
             }
         }
     }
@@ -445,51 +381,44 @@ template <typename Scalar>
 void Opm::Satfunc::PhaseChecks::HysteresisConsistencyCheckManager<Scalar>::
 collectFailures(const Parallel::Communication& comm)
 {
-    namespace HChecks = Hysteresis;
+    this->checks_.collectFailures(this->root_, comm);
 
-    for (auto& pair : this->pairs_) {
-        pair.checks.collectFailures(this->root_, comm);
+    // Union of the flags over all ranks.
+    auto hasFlag = std::array<int, allFlags.size()>{};
+    for (std::size_t i = 0; i < allFlags.size(); ++i) {
+        hasFlag[i] = (this->flags_ & allFlags[i]) != 0;
     }
-
-    // Union of the fixes over all ranks.
-    constexpr auto allFixes = std::array {
-        HChecks::Fix::ConnateWater, HChecks::Fix::CriticalGas, HChecks::Fix::CriticalOil
-    };
-    auto hasFix = std::array<int, allFixes.size()>{};
-    for (std::size_t i = 0; i < allFixes.size(); ++i) {
-        hasFix[i] = (this->fixes_ & allFixes[i]) != 0;
-    }
-    comm.max(hasFix.data(), static_cast<int>(hasFix.size()));
-    for (std::size_t i = 0; i < allFixes.size(); ++i) {
-        if (hasFix[i] != 0) {
-            this->fixes_ |= allFixes[i];
+    comm.max(hasFlag.data(), static_cast<int>(hasFlag.size()));
+    for (std::size_t i = 0; i < allFlags.size(); ++i) {
+        if (hasFlag[i] != 0) {
+            this->flags_ |= allFlags[i];
         }
     }
 
     // Connate water warnings: total count on all ranks, first cell on the
-    // root.
-    for (auto& pair : this->pairs_) {
-        comm.sum(&pair.connateCount, 1);
+    // root.  The point IDs are gathered as such, so that the sentinel of
+    // ranks without warnings compares as the largest ID.
+    comm.sum(&this->connateCount_, 1);
 
-        const auto send = std::array {
-            static_cast<double>(pair.connateFirst),
-            static_cast<double>(pair.connateSwl),
-            static_cast<double>(pair.connateIswl),
-        };
-        auto recv = std::vector<double>(this->isRoot_ ? send.size() * comm.size() : 0);
-        comm.gather(send.data(), recv.data(), static_cast<int>(send.size()), this->root_);
+    const auto size = static_cast<std::size_t>(comm.size());
+    auto firstIDs = std::vector<std::size_t>(this->isRoot_ ? size : 0);
+    comm.gather(&this->connateFirst_, firstIDs.data(), 1, this->root_);
 
-        if (! this->isRoot_) {
-            continue;
-        }
+    const auto values = std::array {
+        static_cast<double>(this->connateSwl_), static_cast<double>(this->connateIswl_)
+    };
+    auto allValues = std::vector<double>(this->isRoot_ ? values.size() * size : 0);
+    comm.gather(values.data(), allValues.data(), static_cast<int>(values.size()), this->root_);
 
-        for (std::size_t r = 0; r < recv.size(); r += send.size()) {
-            const auto first = static_cast<std::size_t>(recv[r]);
-            if (recv[r] < static_cast<double>(pair.connateFirst)) {
-                pair.connateFirst = first;
-                pair.connateSwl = static_cast<Scalar>(recv[r + 1]);
-                pair.connateIswl = static_cast<Scalar>(recv[r + 2]);
-            }
+    if (! this->isRoot_) {
+        return;
+    }
+
+    for (std::size_t r = 0; r < size; ++r) {
+        if (firstIDs[r] < this->connateFirst_) {
+            this->connateFirst_ = firstIDs[r];
+            this->connateSwl_ = static_cast<Scalar>(allValues[2*r + 0]);
+            this->connateIswl_ = static_cast<Scalar>(allValues[2*r + 1]);
         }
     }
 }

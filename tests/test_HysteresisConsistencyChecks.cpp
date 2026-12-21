@@ -30,15 +30,23 @@
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
+
+#include <opm/material/fluidmatrixinteractions/EclMaterialLawManager.hpp>
+#include <opm/material/fluidmatrixinteractions/EclMultiplexerMaterialParams.hpp>
+#include <opm/material/fluidmatrixinteractions/MaterialTraits.hpp>
 
 #include <dune/common/parallel/mpihelper.hh>
 
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -224,6 +232,80 @@ END
         return text.find(part) != std::string::npos;
     }
 
+    template <class HystParams>
+    bool landConstantNegative(const HystParams& params)
+    {
+        return params.Sncri() - params.Sncrd() < -1.0e-12;
+    }
+
+    // Whether Land's trapping constant is negative in any cell and
+    // direction of the material law initialised from the deck.
+    bool materialLawLandConstantNegative(const Opm::EclipseState& es)
+    {
+        using MaterialTraits = Opm::ThreePhaseMaterialTraits<Scalar, 0, 1, 2, true, true>;
+        using Approach = Opm::EclMultiplexerApproach;
+
+        const auto lookup = [](const Opm::FieldPropsManager& fp,
+                               const std::string& keyword,
+                               const bool needsTranslation)
+        {
+            auto values = fp.get_int(keyword);
+            for (auto& v : values) {
+                v -= needsTranslation;
+            }
+            return std::vector<int>(values.begin(), values.end());
+        };
+
+        const auto n = es.getInputGrid().getCartesianSize();
+        Opm::EclMaterialLaw::Manager<MaterialTraits> manager;
+        manager.initFromState(es);
+        manager.initParamsForElements(es, n, lookup, [](const unsigned i) { return i; });
+
+        const auto negative = [](const auto& params)
+        {
+            switch (params.approach()) {
+            case Approach::Default: {
+                const auto& real = params.template getRealParams<Approach::Default>();
+                return landConstantNegative(real.gasOilParams())
+                    || landConstantNegative(real.oilWaterParams());
+            }
+            case Approach::TwoPhase:
+                return landConstantNegative(params.template getRealParams<Approach::TwoPhase>()
+                                            .gasWaterParams());
+            default:
+                throw std::logic_error("Unexpected three-phase approach in test");
+            }
+        };
+
+        const auto directional = manager.hasDirectionalRelperms()
+            || manager.hasDirectionalImbnum();
+
+        using Dir = Opm::FaceDir::DirEnum;
+        for (unsigned elemIdx = 0; elemIdx < n; ++elemIdx) {
+            if (negative(manager.materialLawParams(elemIdx))) {
+                return true;
+            }
+            if (! directional) {
+                continue;
+            }
+            for (const auto dir : {Dir::XPlus, Dir::YPlus, Dir::ZPlus}) {
+                if (negative(manager.materialLawParams(elemIdx, dir))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // The critical checks must agree with the sign of Land's constant in
+    // the material law.
+    void checkAgainstMaterialLaw(const CheckMgr& checkMgr, const Opm::EclipseState& es)
+    {
+        BOOST_CHECK_EQUAL(checkMgr.anyFailedCriticalChecks(),
+                          materialLawLandConstantNegative(es));
+    }
+
 } // Anonymous namespace
 
 BOOST_AUTO_TEST_CASE(Applicability)
@@ -249,6 +331,7 @@ ISWL
 
     auto checkMgr = CheckMgr(numSamplePoints, es, identity());
     run(checkMgr, grid);
+    checkAgainstMaterialLaw(checkMgr, es);
 
     BOOST_CHECK(! checkMgr.anyFailedCriticalChecks());
     BOOST_CHECK(! checkMgr.anyWarnings());
@@ -265,12 +348,13 @@ SWL
 
     auto checkMgr = CheckMgr(numSamplePoints, es, identity());
     run(checkMgr, grid);
+    checkAgainstMaterialLaw(checkMgr, es);
 
     BOOST_CHECK(checkMgr.anyFailedCriticalChecks());
     BOOST_CHECK(checkMgr.anyWarnings());
 
     BOOST_CHECK_EQUAL(failures(checkMgr), R"(Consistency Problem:
-  Killough hysteresis, gas-oil, SATNUM/IMBNUM: imbibition critical gas saturation not below drainage (both including connate water)
+  Killough hysteresis, gas-oil: imbibition critical gas saturation not below drainage (both including connate water)
   SGCR + SWL <= ISGCR + ISWL
   Total Violations: 1
 
@@ -304,12 +388,13 @@ SWL
 
     auto checkMgr = CheckMgr(numSamplePoints, es, identity());
     run(checkMgr, grid);
+    checkAgainstMaterialLaw(checkMgr, es);
 
     BOOST_CHECK(! checkMgr.anyFailedCriticalChecks());
     BOOST_CHECK(checkMgr.anyWarnings());
 
     BOOST_CHECK_EQUAL(warnings(checkMgr),
-                      "Killough hysteresis, SATNUM/IMBNUM: the imbibition connate water "
+                      "Killough hysteresis: the imbibition connate water "
                       "saturation differs from the drainage one in cell (2, 1, 1) "
                       "(SWL = 0.1, ISWL = 0.15) and in 1 further cell.\n");
 
@@ -326,11 +411,12 @@ ISOWCR
 
     auto checkMgr = CheckMgr(numSamplePoints, es, identity());
     run(checkMgr, grid);
+    checkAgainstMaterialLaw(checkMgr, es);
 
     BOOST_CHECK(! checkMgr.anyWarnings());
 
     BOOST_CHECK_EQUAL(failures(checkMgr), R"(Consistency Problem:
-  Killough hysteresis, oil-water, SATNUM/IMBNUM: imbibition critical oil saturation not below drainage
+  Killough hysteresis, oil-water: imbibition critical oil saturation not below drainage
   SOWCR <= ISOWCR
   Total Violations: 1
 
@@ -359,6 +445,7 @@ ISOWCR
 
         auto checkMgr = CheckMgr(numSamplePoints, es, identity());
         run(checkMgr, grid);
+        checkAgainstMaterialLaw(checkMgr, es);
 
         BOOST_CHECK(checkMgr.anyFailedCriticalChecks());
     }
@@ -373,6 +460,7 @@ ISOWCR
 
         auto checkMgr = CheckMgr(numSamplePoints, es, identity());
         run(checkMgr, grid);
+        checkAgainstMaterialLaw(checkMgr, es);
 
         BOOST_CHECK(! checkMgr.anyFailedCriticalChecks());
     }
@@ -385,6 +473,7 @@ BOOST_AUTO_TEST_CASE(Omitted_IMBNUM_Defaults_To_One)
 
     auto checkMgr = CheckMgr(numSamplePoints, es, identity());
     run(checkMgr, grid);
+    checkAgainstMaterialLaw(checkMgr, es);
 
     BOOST_CHECK(checkMgr.anyFailedCriticalChecks());
 
@@ -392,9 +481,11 @@ BOOST_AUTO_TEST_CASE(Omitted_IMBNUM_Defaults_To_One)
     BOOST_CHECK_MESSAGE(contains(fix, "SGCR ISGCR /"), fix);
 }
 
-BOOST_AUTO_TEST_CASE(Directional_Pair_Only)
+BOOST_AUTO_TEST_CASE(Directional_Tables_Use_Base_EndPoints)
 {
-    // SATNUM/IMBNUM is consistent, KRNUMX/IMBNUMX is not.
+    // The hysteresis end-points are those of SATNUM/IMBNUM (table 2) also
+    // for the directional laws, although IMBNUMX selects table 1 with a
+    // smaller critical gas saturation.
     const auto& [grid, es] = setup("", R"(
 SATNUM
  2 /
@@ -408,12 +499,54 @@ IMBNUMX
 
     auto checkMgr = CheckMgr(numSamplePoints, es, identity());
     run(checkMgr, grid);
+    checkAgainstMaterialLaw(checkMgr, es);
 
-    BOOST_CHECK(checkMgr.anyFailedCriticalChecks());
+    BOOST_CHECK(! checkMgr.anyFailedCriticalChecks());
+}
 
-    const auto msg = failures(checkMgr);
-    BOOST_CHECK_MESSAGE(contains(msg, "gas-oil, KRNUMX/IMBNUMX:"), msg);
-    BOOST_CHECK_MESSAGE(! contains(msg, "SATNUM/IMBNUM:"), msg);
+BOOST_AUTO_TEST_CASE(Suggested_Copy_Does_Not_Create_Failures)
+{
+    // Drainage SWL = 0.10, SGCR = 0.05 (table 2); imbibition ISWL = 0.15,
+    // ISGCR = 0.02 (table 1).  Consistent (0.15 <= 0.17) apart from the
+    // connate water warning, but copying SWL only would give 0.15 > 0.12.
+    const auto regions = std::string_view { "SATNUM\n 2 /\nIMBNUM\n 1 /" };
+    {
+        const auto& [grid, es] = setup("SWL\n 0.1 /", regions);
+
+        auto checkMgr = CheckMgr(numSamplePoints, es, identity());
+        run(checkMgr, grid);
+        checkAgainstMaterialLaw(checkMgr, es);
+
+        BOOST_CHECK(! checkMgr.anyFailedCriticalChecks());
+        BOOST_CHECK(checkMgr.anyWarnings());
+
+        const auto fix = checkMgr.suggestedFix();
+        BOOST_CHECK_MESSAGE(contains(fix, "SWL ISWL /"), fix);
+        BOOST_CHECK_MESSAGE(contains(fix, "SGCR ISGCR /"), fix);
+    }
+
+    {
+        // Only the connate water copied: critical.
+        const auto& [grid, es] = setup("SWL\n 0.1 /\nISWL\n 0.1 /", regions);
+
+        auto checkMgr = CheckMgr(numSamplePoints, es, identity());
+        run(checkMgr, grid);
+        checkAgainstMaterialLaw(checkMgr, es);
+
+        BOOST_CHECK(checkMgr.anyFailedCriticalChecks());
+    }
+
+    {
+        // Both copies as suggested: consistent.
+        const auto& [grid, es] = setup("SWL\n 0.1 /\nISWL\n 0.1 /\nISGCR\n 0.05 /", regions);
+
+        auto checkMgr = CheckMgr(numSamplePoints, es, identity());
+        run(checkMgr, grid);
+        checkAgainstMaterialLaw(checkMgr, es);
+
+        BOOST_CHECK(! checkMgr.anyFailedCriticalChecks());
+        BOOST_CHECK(! checkMgr.anyWarnings());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(Gas_Water)
@@ -426,9 +559,10 @@ ISGCR
 
         auto checkMgr = CheckMgr(numSamplePoints, es, identity());
         run(checkMgr, grid);
+        checkAgainstMaterialLaw(checkMgr, es);
 
         BOOST_CHECK_EQUAL(failures(checkMgr), R"(Consistency Problem:
-  Killough hysteresis, gas-water, SATNUM/IMBNUM: imbibition critical gas saturation not below drainage
+  Killough hysteresis, gas-water: imbibition critical gas saturation not below drainage
   SGCR <= ISGCR
   Total Violations: 1
 
@@ -458,6 +592,7 @@ ISWL
 
         auto checkMgr = CheckMgr(numSamplePoints, es, identity());
         run(checkMgr, grid);
+        checkAgainstMaterialLaw(checkMgr, es);
 
         BOOST_CHECK(! checkMgr.anyFailedCriticalChecks());
         BOOST_CHECK(! checkMgr.anyWarnings());

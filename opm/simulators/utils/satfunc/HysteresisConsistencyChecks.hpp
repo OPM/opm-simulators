@@ -40,21 +40,12 @@
 #include <limits>
 #include <memory>
 #include <string>
-#include <vector>
 
 namespace Opm {
     class EclipseState;
 } // namespace Opm
 
 namespace Opm::Satfunc::PhaseChecks::Hysteresis {
-
-    /// End-point corrections that resolve a failed check, as bit flags.
-    enum Fix : unsigned {
-        None = 0,
-        ConnateWater = 1u << 0,  //!< Imbibition SWL as drainage SWL
-        CriticalGas = 1u << 1,   //!< Imbibition SGCR not below drainage SGCR
-        CriticalOil = 1u << 2,   //!< Imbibition SOWCR not below drainage SOWCR
-    };
 
     /// Base class for checks comparing the imbibition end-points of a cell
     /// with its drainage end-points.
@@ -66,30 +57,16 @@ namespace Opm::Satfunc::PhaseChecks::Hysteresis {
     class DrainageImbibitionCheckBase : public PhaseCheckBase<Scalar>
     {
     public:
-        /// \param[in] drainage Drainage end-points of the cell being checked.
-        ///
-        /// \param[in] regions Name of the drainage and imbibition region
-        /// arrays, e.g., "SATNUM/IMBNUM", for the descriptions.
-        DrainageImbibitionCheckBase(std::shared_ptr<const EclEpsScalingPointsInfo<Scalar>> drainage,
-                                    std::string regions)
+        explicit DrainageImbibitionCheckBase(std::shared_ptr<const EclEpsScalingPointsInfo<Scalar>> drainage)
             : drainage_ { std::move(drainage) }
-            , regions_  { std::move(regions) }
         {}
-
-        /// End-point corrections that would resolve the violation found by
-        /// the last call to test().
-        virtual unsigned fixes() const = 0;
 
     protected:
         const EclEpsScalingPointsInfo<Scalar>& drainage() const
         { return *this->drainage_; }
 
-        const std::string& regions() const
-        { return this->regions_; }
-
     private:
         std::shared_ptr<const EclEpsScalingPointsInfo<Scalar>> drainage_;
-        std::string regions_;
     };
 
     /// Killough hysteresis in the gas-oil system: the critical non-wetting
@@ -114,7 +91,11 @@ namespace Opm::Satfunc::PhaseChecks::Hysteresis {
             exportedCheckValues[3] = this->isgcr_;
         }
 
-        std::string description() const override;
+        std::string description() const override
+        {
+            return { "Killough hysteresis, gas-oil: imbibition critical gas "
+                     "saturation not below drainage (both including connate water)" };
+        }
 
         std::string condition() const override
         {
@@ -128,8 +109,6 @@ namespace Opm::Satfunc::PhaseChecks::Hysteresis {
             headers[2] = "ISWL";
             headers[3] = "ISGCR";
         }
-
-        unsigned fixes() const override;
 
     private:
         Scalar swl_{};
@@ -157,7 +136,11 @@ namespace Opm::Satfunc::PhaseChecks::Hysteresis {
             exportedCheckValues[1] = this->isowcr_;
         }
 
-        std::string description() const override;
+        std::string description() const override
+        {
+            return { "Killough hysteresis, oil-water: imbibition critical oil "
+                     "saturation not below drainage" };
+        }
 
         std::string condition() const override
         {
@@ -169,9 +152,6 @@ namespace Opm::Satfunc::PhaseChecks::Hysteresis {
             headers[0] = "SOWCR";
             headers[1] = "ISOWCR";
         }
-
-        unsigned fixes() const override
-        { return Fix::CriticalOil; }
 
     private:
         Scalar sowcr_{};
@@ -197,7 +177,11 @@ namespace Opm::Satfunc::PhaseChecks::Hysteresis {
             exportedCheckValues[1] = this->isgcr_;
         }
 
-        std::string description() const override;
+        std::string description() const override
+        {
+            return { "Killough hysteresis, gas-water: imbibition critical gas "
+                     "saturation not below drainage" };
+        }
 
         std::string condition() const override
         {
@@ -209,9 +193,6 @@ namespace Opm::Satfunc::PhaseChecks::Hysteresis {
             headers[0] = "SGCR";
             headers[1] = "ISGCR";
         }
-
-        unsigned fixes() const override
-        { return Fix::CriticalGas; }
 
     private:
         Scalar sgcr_{};
@@ -228,9 +209,11 @@ namespace Opm::Satfunc::PhaseChecks {
     /// saturation function end-points of each cell, for runs with Killough
     /// hysteresis.
     ///
-    /// The checks cover the drainage/imbibition region pair SATNUM/IMBNUM
-    /// and, with directional relative permeabilities, each pair
-    /// KRNUMd/IMBNUMd, in the same way as the material law manager.
+    /// The end-points are those of the SATNUM and IMBNUM tables, scaled by
+    /// the drainage and imbibition end-point arrays.  The material law
+    /// uses these end-points for the hysteresis parameters (e.g., Land's
+    /// trapping constant) also with directional relative permeabilities
+    /// (KRNUMX, IMBNUMX, ...).
     ///
     /// Violations which make Land's trapping constant negative are
     /// critical.  An imbibition connate water saturation which differs
@@ -306,53 +289,28 @@ namespace Opm::Satfunc::PhaseChecks {
 
         /// Whether or not any critical checks failed.  Same result on all
         /// ranks.
-        bool anyFailedCriticalChecks() const;
+        bool anyFailedCriticalChecks() const
+        { return this->checks_.anyFailedCriticalChecks(); }
 
         /// Whether or not there are any warnings.  Same result on all
         /// ranks.
-        bool anyWarnings() const;
+        bool anyWarnings() const
+        { return this->connateCount_ > 0; }
 
         /// Tabulated report of the failed critical checks.  Does nothing
         /// on ranks other than the root.
         void reportFailures(const ReportRecordOutput& emitReportRecord) const;
 
-        /// Compact report of the warnings: one record per region pair with
-        /// the first cell and the number of further cells.  Does nothing
-        /// on ranks other than the root.
+        /// Compact report of the warnings: the first cell and the number
+        /// of further cells.  Does nothing on ranks other than the root.
         void reportWarnings(const ReportRecordOutput& emitReportRecord) const;
 
         /// Suggested deck change resolving the reported failures and
-        /// warnings.  Empty if there are none.
+        /// warnings without causing new failures.  Empty if there are
+        /// none.  Same result on all ranks.
         std::string suggestedFix() const;
 
     private:
-        /// Checks of one drainage/imbibition region pair.
-        struct RegionPair
-        {
-            RegionPair(std::string regionsArg,
-                       std::unique_ptr<SatfuncCheckPointInterface<Scalar>> drainageArg,
-                       std::unique_ptr<SatfuncCheckPointInterface<Scalar>> imbibitionArg,
-                       const std::size_t numSamplePoints);
-
-            /// Region array names, e.g., "SATNUM/IMBNUM".
-            std::string regions;
-
-            std::unique_ptr<SatfuncCheckPointInterface<Scalar>> drainagePoint;
-            std::unique_ptr<SatfuncCheckPointInterface<Scalar>> imbibitionPoint;
-
-            /// Critical checks, and non-owning pointers to them.
-            SatfuncConsistencyChecks<Scalar> checks;
-            std::vector<const Hysteresis::DrainageImbibitionCheckBase<Scalar>*> checkPtrs{};
-
-            /// Cells with an imbibition connate water saturation which
-            /// differs from the drainage one: number, and the first cell
-            /// (smallest point ID) with its end-points.
-            std::size_t connateCount{0};
-            std::size_t connateFirst{std::numeric_limits<std::size_t>::max()};
-            Scalar connateSwl{};
-            Scalar connateIswl{};
-        };
-
         LocalToGlobal localToGlobal_;
         GridDims gridDims_;
         satfunc::RawTableEndPoints rtep_{};
@@ -363,26 +321,34 @@ namespace Opm::Satfunc::PhaseChecks {
         std::unique_ptr<EclEpsGridProperties> drainageProps_{};
         std::unique_ptr<EclEpsGridProperties> imbibitionProps_{};
 
+        std::unique_ptr<SatfuncCheckPointInterface<Scalar>> drainagePoint_{};
+        std::unique_ptr<SatfuncCheckPointInterface<Scalar>> imbibitionPoint_{};
+
         /// Drainage end-points of the cell being checked.  Shared with the
         /// individual checks.
         std::shared_ptr<EclEpsScalingPointsInfo<Scalar>> drainage_{};
 
-        std::vector<RegionPair> pairs_{};
+        /// Critical checks.
+        SatfuncConsistencyChecks<Scalar> checks_;
 
-        bool checkConnateWater_{false};
         bool gasOil_{false};
+        bool oilWater_{false};
+        bool gasWater_{false};
 
-        /// Union of the Fix flags of all violations, on all ranks.
-        unsigned fixes_{Hysteresis::Fix::None};
+        /// Properties of the end-points in any cell, for selecting the
+        /// suggested corrections (Flag bits).  Combined over all ranks.
+        unsigned flags_{0};
+
+        /// Cells with an imbibition connate water saturation which
+        /// differs from the drainage one: number, and the first cell
+        /// (smallest point ID) with its end-points.
+        std::size_t connateCount_{0};
+        std::size_t connateFirst_{std::numeric_limits<std::size_t>::max()};
+        Scalar connateSwl_{};
+        Scalar connateIswl_{};
 
         int root_{0};
         bool isRoot_{false};
-
-        void addRegionPair(const EclipseState&     eclipseState,
-                           std::string             regions,
-                           const std::vector<int>* drainageRegion,
-                           const std::vector<int>* imbibitionRegion,
-                           const std::size_t       numSamplePoints);
 
         void runCellChecks(const int cellIdx);
 
