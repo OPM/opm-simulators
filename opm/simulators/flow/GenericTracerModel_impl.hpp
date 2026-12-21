@@ -53,6 +53,7 @@
 #include <fmt/format.h>
 
 #include <array>
+#include <cassert>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -244,9 +245,7 @@ doInit(bool rst, std::size_t numGridDof,
     // Concentration versus depth, from the table of each cell's tracer region
     const auto& fieldProps = this->eclState_.fieldProps();
     const auto depthConcentration = [this, &fieldProps, numGridDof]
-        (const std::vector<TracerVdTable>& tables,
-         const std::string& region_array,
-         const std::string& tracer_name)
+        (const std::vector<TracerVdTable>& tables, const std::string& region_array)
     {
         const auto regions = fieldProps.has_int(region_array)
             ? fieldProps.get_global_int(region_array)
@@ -256,12 +255,8 @@ doInit(bool rst, std::size_t numGridDof,
         for (std::size_t globalDofIdx = 0; globalDofIdx < numGridDof; ++globalDofIdx) {
             const int region = regions.empty()
                 ? 1 : regions[cartMapper_.cartesianIndex(globalDofIdx)];
-            if (region < 1 || region > static_cast<int>(tables.size())) {
-                throw std::runtime_error(fmt::format("{} has region {}, but tracer {} "
-                                                     "has {} concentration tables",
-                                                     region_array, region, tracer_name,
-                                                     tables.size()));
-            }
+            // TracerConfig validates all active regions before grid distribution.
+            assert(region >= 1 && static_cast<std::size_t>(region) <= tables.size());
             concentration[globalDofIdx] = tables[region - 1]
                 .evaluate("TRACER_CONCENTRATION", centroids_(globalDofIdx)[2]);
         }
@@ -305,7 +300,7 @@ doInit(bool rst, std::size_t numGridDof,
         // TVDPF keyword
         else if (!tracer.free_tvdp.empty()) {
             const auto concentration =
-                depthConcentration(tracer.free_tvdp, tracer.free_region(), tracer.name);
+                depthConcentration(tracer.free_tvdp, tracer.free_region());
             for (std::size_t globalDofIdx = 0; globalDofIdx < numGridDof; ++globalDofIdx) {
                 tracerConcentration_[tracerIdx][globalDofIdx][0] = concentration[globalDofIdx];
                 freeTracerConcentration_[tracerIdx][globalDofIdx] = concentration[globalDofIdx];
@@ -341,9 +336,8 @@ doInit(bool rst, std::size_t numGridDof,
             // TVDPS keyword
             else if (!tracer.solution_tvdp.empty()) {
                 enableSolTracers_[tracerIdx] = true;
-                const auto concentration = depthConcentration(tracer.solution_tvdp,
-                                                              tracer.solution_region(),
-                                                              tracer.name);
+                const auto concentration =
+                    depthConcentration(tracer.solution_tvdp, tracer.solution_region());
                 for (std::size_t globalDofIdx = 0; globalDofIdx < numGridDof; ++globalDofIdx) {
                     tracerConcentration_[tracerIdx][globalDofIdx][1] = concentration[globalDofIdx];
                     solTracerConcentration_[tracerIdx][globalDofIdx] = concentration[globalDofIdx];
