@@ -575,6 +575,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_SatfuncConsistencyCheckManager.cpp
   tests/test_slave_injection_target.cpp
   tests/test_standardwell_energy.cpp
+  tests/test_source_lgr.cpp
   tests/test_stoppedwells.cpp
   tests/test_tarjan.cpp
   tests/test_temp_source_heat.cpp
@@ -827,6 +828,7 @@ list (APPEND TEST_DATA_FILES
   tests/options_system_cprw_complete.json
   tests/GCONSALE.DATA
   tests/GCONSUMP.DATA
+  tests/SOURCE_LGR.DATA
   tests/GCONSUMP_COMPLEX.DATA
   tests/GROUP_HIGHER_CONSTRAINTS.DATA
   tests/GROUP_HIGHER_CONSTRAINTS_NETWORK.DATA
