@@ -188,6 +188,44 @@ BOOST_AUTO_TEST_CASE(ExtractsNncBoundaryFaces)
     BOOST_CHECK(region.boundaryFaces[1] == nncFace);
 }
 
+// The simulator merges an NNC between Cartesian neighbours into their
+// connection, so a second face for it would describe the same flow twice.
+BOOST_AUTO_TEST_CASE(NncBetweenCartesianNeighboursAddsNoFace)
+{
+    const std::array<int, 3> dims{2, 1, 1};
+    const std::vector<int> regions{1, 0};
+    const std::vector<std::array<int, 2>> nnc{
+        {globalIndex(dims, 1, 1, 1), globalIndex(dims, 2, 1, 1)}
+    };
+
+    const auto extracted = Opm::FluxRegions::extract(dims, regions, nnc);
+    BOOST_REQUIRE_EQUAL(extracted.size(), 1U);
+
+    const auto& faces = extracted.front().boundaryFaces;
+    BOOST_REQUIRE_EQUAL(faces.size(), 1U);
+    BOOST_CHECK(!faces.front().isNnc);
+    BOOST_CHECK_EQUAL(faces.front().direction, Opm::FaceDir::XPlus);
+    BOOST_CHECK_EQUAL(faces.front().exteriorGlobalCell, globalIndex(dims, 2, 1, 1));
+}
+
+BOOST_AUTO_TEST_CASE(NncTowardsInactiveCellIsNotABoundaryFace)
+{
+    const std::array<int, 3> dims{3, 1, 1};
+    const std::vector<int> regions{1, 0, 0};
+    const std::vector<int> actnum{1, 1, 0};
+    const std::vector<std::array<int, 2>> nnc{
+        {globalIndex(dims, 1, 1, 1), globalIndex(dims, 3, 1, 1)}
+    };
+
+    const auto extracted = Opm::FluxRegions::extract(dims, regions, actnum, nnc);
+    BOOST_REQUIRE_EQUAL(extracted.size(), 1U);
+
+    const auto& faces = extracted.front().boundaryFaces;
+    BOOST_REQUIRE_EQUAL(faces.size(), 1U);
+    BOOST_CHECK(!faces.front().isNnc);
+    BOOST_CHECK_EQUAL(faces.front().exteriorGlobalCell, globalIndex(dims, 2, 1, 1));
+}
+
 // The region map covers every cell of the grid, including the inactive ones.
 // An inactive cell holds no fluid and takes no part in the flow, so it must not
 // become part of the region: the consumer maps boundary faces onto active cells

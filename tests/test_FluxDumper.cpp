@@ -28,6 +28,7 @@
 #include <opm/simulators/flow/flux/FluxRegions.hpp>
 
 #include <array>
+#include <cstddef>
 #include <filesystem>
 #include <stdexcept>
 #include <vector>
@@ -223,9 +224,34 @@ BOOST_AUTO_TEST_CASE(BuildsZeroFluxStepWithExpectedSizes)
   BOOST_CHECK_EQUAL(step.massRates.size(), 4U);
   BOOST_CHECK_EQUAL(step.pressures.size(), 2U);
   BOOST_CHECK_EQUAL(step.swat.size(), 2U);
-  BOOST_CHECK_EQUAL(step.sgas.size(), 2U);
+  BOOST_CHECK(step.sgas.empty());
   BOOST_CHECK_EQUAL(step.rs.size(), 2U);
   BOOST_CHECK_EQUAL(step.rv.size(), 2U);
+
+  BOOST_CHECK_NO_THROW(dumper.appendReportStep(step));
+}
+
+BOOST_AUTO_TEST_CASE(AcceptsTemperatureWithFluxBoundary)
+{
+  const std::array<int, 3> dims{2, 1, 1};
+  std::vector<int> regionValues(dims[0] * dims[1] * dims[2], 0);
+  regionValues[globalIndex(dims, 1, 1, 1)] = 1;
+
+  const auto regions = Opm::FluxRegions::extract(dims, regionValues);
+  BOOST_REQUIRE_EQUAL(regions.size(), 1U);
+
+  Opm::FluxDumper dumper("PARENT", 1, dims, regions.front(),
+               Opm::EclIO::FluxFile::Mode::Flux,
+               Opm::EclIO::FluxFile::Sampling::Instant,
+               static_cast<int>(Opm::EclIO::FluxFile::Phase::Oil));
+
+  auto step = dumper.makeZeroFluxStep(1, 1, 0.0, 1.0);
+  step.temperature = {340.0};
+  BOOST_CHECK_NO_THROW(dumper.appendReportStep(step));
+  BOOST_CHECK(dumper.data().header.hasTemperature);
+
+  step.temperature = {340.0, 350.0};
+  BOOST_CHECK_THROW(dumper.appendReportStep(step), std::invalid_argument);
 }
 
 BOOST_AUTO_TEST_CASE(WritesAndReadsEmbeddedSummaryValues)
@@ -279,6 +305,67 @@ BOOST_AUTO_TEST_CASE(WritesAndReadsEmbeddedSummaryValues)
 
   BOOST_CHECK(loaded.header.summaryPerTimestep);
   BOOST_CHECK_CLOSE(loaded.header.summaryMinSampleInterval, 86400.0, 1e-12);
+
+  std::filesystem::remove(outPath);
+}
+
+BOOST_AUTO_TEST_CASE(AppendsEachFlushAsItsOwnBatch)
+{
+  const std::array<int, 3> dims{2, 1, 1};
+  std::vector<int> regionValues(dims[0] * dims[1] * dims[2], 0);
+  regionValues[globalIndex(dims, 1, 1, 1)] = 5;
+
+  const auto regions = Opm::FluxRegions::extract(dims, regionValues);
+  BOOST_REQUIRE_EQUAL(regions.size(), 1U);
+
+  Opm::FluxDumper dumper("PARENT", 5, dims, regions.front(),
+               Opm::EclIO::FluxFile::Mode::Flux,
+               Opm::EclIO::FluxFile::Sampling::Instant,
+               static_cast<int>(Opm::EclIO::FluxFile::Phase::Oil));
+  dumper.setSummaryKeys({"FOPR"});
+
+  const auto outPath = std::filesystem::path{"test_fluxdumper_batches.FLUX"};
+
+  const auto appendStep = [&dumper](const int reportStep, const double rate)
+  {
+    auto step = dumper.makeZeroFluxStep(reportStep, reportStep, reportStep - 1.0, 1.0);
+    step.massRates = {rate};
+    dumper.appendReportStep(step);
+  };
+
+  appendStep(1, 1.0);
+  appendStep(2, 2.0);
+  dumper.appendSummarySample(1.0, {10.0});
+  dumper.flush(outPath.string(), false);
+
+  appendStep(3, 3.0);
+  dumper.appendSummarySample(2.0, {20.0});
+  dumper.appendSummarySample(3.0, {30.0});
+  dumper.flush(outPath.string(), false);
+
+  // Nothing pending, so this must neither repeat a batch nor rewrite the file.
+  dumper.flush(outPath.string(), false);
+
+  BOOST_CHECK_EQUAL(dumper.data().header.numReportSteps, 3);
+  BOOST_CHECK_EQUAL(dumper.data().header.numSummarySamples, 3);
+
+  const auto loaded = Opm::EclIO::FluxFile::read(outPath.string());
+  BOOST_CHECK_EQUAL(loaded.header.numReportSteps, 3);
+  BOOST_CHECK_EQUAL(loaded.header.numSummarySamples, 3);
+
+  BOOST_REQUIRE_EQUAL(loaded.reportSteps.size(), 3U);
+  for (std::size_t i = 0; i < loaded.reportSteps.size(); ++i) {
+    BOOST_CHECK_EQUAL(loaded.reportSteps[i].reportStep, static_cast<int>(i + 1));
+    BOOST_REQUIRE_EQUAL(loaded.reportSteps[i].massRates.size(), 1U);
+    BOOST_CHECK_CLOSE(loaded.reportSteps[i].massRates[0], i + 1.0, 1e-12);
+  }
+
+  BOOST_REQUIRE_EQUAL(loaded.summarySamples.size(), 3U);
+  for (std::size_t i = 0; i < loaded.summarySamples.size(); ++i) {
+    BOOST_CHECK_CLOSE(loaded.summarySamples[i].time, i + 1.0, 1e-12);
+    BOOST_REQUIRE_EQUAL(loaded.summarySamples[i].values.size(), 1U);
+    BOOST_CHECK_CLOSE(loaded.summarySamples[i].values[0], 10.0 * (i + 1), 1e-12);
+  }
 
   std::filesystem::remove(outPath);
 }

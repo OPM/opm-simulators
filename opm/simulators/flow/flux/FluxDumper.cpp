@@ -252,8 +252,12 @@ FluxDumper::ReportStepData FluxDumper::makeZeroFluxStep(const int reportStep,
     if (hasPressureMode(this->data_.header.mode)) {
         const auto numFaces = this->numBoundaryFaces();
         step.pressures.assign(numFaces, 0.0);
-        step.swat.assign(numFaces, 0.0);
-        step.sgas.assign(numFaces, 0.0);
+        if (this->data_.header.hasPhase(EclIO::FluxFile::Phase::Water)) {
+            step.swat.assign(numFaces, 0.0);
+        }
+        if (this->data_.header.hasPhase(EclIO::FluxFile::Phase::Gas)) {
+            step.sgas.assign(numFaces, 0.0);
+        }
         step.rs.assign(numFaces, 0.0);
         step.rv.assign(numFaces, 0.0);
     }
@@ -431,9 +435,6 @@ void FluxDumper::validateStepData(const ReportStepData& stepData) const
         if (!stepData.rv.empty() && stepData.rv.size() != numFaces) {
             throwSizeError("rv", numFaces, stepData.rv.size());
         }
-        if (!stepData.temperature.empty() && stepData.temperature.size() != numFaces) {
-            throwSizeError("temperature", numFaces, stepData.temperature.size());
-        }
     }
     else {
         if (!stepData.pressures.empty()) {
@@ -451,9 +452,11 @@ void FluxDumper::validateStepData(const ReportStepData& stepData) const
         if (!stepData.rv.empty()) {
             throwSizeError("rv", 0, stepData.rv.size());
         }
-        if (!stepData.temperature.empty()) {
-            throwSizeError("temperature", 0, stepData.temperature.size());
-        }
+    }
+
+    // A thermal run carries temperature with either kind of boundary.
+    if (!stepData.temperature.empty() && stepData.temperature.size() != numFaces) {
+        throwSizeError("temperature", numFaces, stepData.temperature.size());
     }
 }
 

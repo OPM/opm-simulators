@@ -85,6 +85,8 @@ public:
     ///   than a flux boundary. Pass an empty vector when every cell is active.
     ///
     /// \param nncConnections Non-neighbour connections of the parent grid.
+    ///   One between Cartesian neighbours adds no face of its own, since the
+    ///   simulator merges it into their connection.
     static std::vector<Region> extract(const std::array<int, 3>& dims,
                                        const std::vector<int>& regionValues,
                                        const std::vector<int>& actnum,

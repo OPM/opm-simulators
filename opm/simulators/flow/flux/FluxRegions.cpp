@@ -28,6 +28,7 @@
 #include <stdexcept>
 #include <set>
 #include <unordered_set>
+#include <utility>
 
 namespace Opm {
 
@@ -118,6 +119,11 @@ std::vector<FaceDir::DirEnum> cartesianDirections()
     };
 }
 
+bool isActiveCell(const std::vector<int>& actnum, const int global)
+{
+    return actnum.empty() || (actnum[global] != 0);
+}
+
 std::unordered_set<int> makeSelectionSet(const FluxRegions::Region& region)
 {
     return {region.selectedGlobalCells.begin(), region.selectedGlobalCells.end()};
@@ -140,11 +146,6 @@ void fillCartesianBoundaryFaces(const std::array<int, 3>& dims,
                                 const std::unordered_set<int>& selected,
                                 const std::vector<int>& actnum)
 {
-    const auto isActive = [&actnum](const int global)
-    {
-        return actnum.empty() || (actnum[global] != 0);
-    };
-
     const auto globalToLocal = buildGlobalToLocal(region);
     for (const auto interiorGlobal : region.selectedGlobalCells) {
         const auto interiorIt = globalToLocal.find(interiorGlobal);
@@ -169,7 +170,7 @@ void fillCartesianBoundaryFaces(const std::array<int, 3>& dims,
             // Nothing flows across a face towards an inactive cell, so it is a
             // no-flow boundary rather than one the parent run has to supply a
             // rate or a pressure for.
-            if (!isActive(neighbourGlobal)) {
+            if (!isActiveCell(actnum, neighbourGlobal)) {
                 continue;
             }
 
@@ -188,13 +189,18 @@ void fillCartesianBoundaryFaces(const std::array<int, 3>& dims,
 void fillNncBoundaryFaces(const std::array<int, 3>& dims,
                           FluxRegions::Region& region,
                           const std::unordered_set<int>& selected,
+                          const std::vector<int>& actnum,
                           const std::vector<std::array<int, 2>>& nncConnections)
 {
     const auto globalToLocal = buildGlobalToLocal(region);
-    std::set<std::tuple<int, int, int>> seen;
+    std::set<std::pair<int, int>> seen;
 
     auto addFace = [&](const int interiorGlobal, const int exteriorGlobal) {
         if (selected.count(interiorGlobal) == 0 || selected.count(exteriorGlobal) != 0) {
+            return;
+        }
+
+        if (!isActiveCell(actnum, exteriorGlobal)) {
             return;
         }
 
@@ -205,10 +211,14 @@ void fillNncBoundaryFaces(const std::array<int, 3>& dims,
 
         const auto interiorIJK = decodeGlobal(dims, interiorGlobal);
         const auto exteriorIJK = decodeGlobal(dims, exteriorGlobal);
-        auto dir = directionToNeighbour(interiorIJK, exteriorIJK);
 
-        const auto key = std::make_tuple(localIt->second.front(), exteriorGlobal, static_cast<int>(dir));
-        if (!seen.insert(key).second) {
+        // The simulator merges an NNC between Cartesian neighbours into their
+        // connection, which the Cartesian face already describes.
+        if (directionToNeighbour(interiorIJK, exteriorIJK) != FaceDir::Unknown) {
+            return;
+        }
+
+        if (!seen.emplace(localIt->second.front(), exteriorGlobal).second) {
             return;
         }
 
@@ -217,7 +227,7 @@ void fillNncBoundaryFaces(const std::array<int, 3>& dims,
                 localIt->second.front(),
                 interiorGlobal,
                 exteriorGlobal,
-                dir,
+                FaceDir::Unknown,
                 true,
             });
     };
@@ -252,7 +262,7 @@ void buildBoundaryFaces(const std::array<int, 3>& dims,
 {
     const auto selected = makeSelectionSet(region);
     fillCartesianBoundaryFaces(dims, region, selected, actnum);
-    fillNncBoundaryFaces(dims, region, selected, nncConnections);
+    fillNncBoundaryFaces(dims, region, selected, actnum, nncConnections);
     sortBoundaryFaces(region.boundaryFaces);
 }
 
@@ -306,11 +316,6 @@ std::vector<FluxRegions::Region> FluxRegions::extract(const std::array<int, 3>& 
     // region: the sector's active cells are the region combined with ACTNUM,
     // and the local-to-active mapping the consumer builds from this file
     // assumes exactly that set.
-    const auto isActive = [&actnum](const int global)
-    {
-        return actnum.empty() || (actnum[global] != 0);
-    };
-
     struct PendingRegion {
         Box box;
         std::vector<int> globalCells;
@@ -323,7 +328,7 @@ std::vector<FluxRegions::Region> FluxRegions::extract(const std::array<int, 3>& 
             for (int i = 0; i < dims[0]; ++i) {
                 const auto globalIndex = cartesianIndex(dims, i, j, k);
                 const auto regionId = regionValues[globalIndex];
-                if (regionId <= 0 || !isActive(globalIndex)) {
+                if (regionId <= 0 || !isActiveCell(actnum, globalIndex)) {
                     continue;
                 }
 
