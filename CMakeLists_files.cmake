@@ -560,6 +560,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_preconditionerfactory.cpp
   tests/test_preposttimings.cpp
   tests/test_privarspacking.cpp
+  tests/test_producer_without_flow.cpp
   tests/test_propertytree.cpp
   tests/test_setuppropertytree.cpp
   tests/test_region_phase_pvaverage.cpp
@@ -832,6 +833,7 @@ list (APPEND TEST_DATA_FILES
   tests/GROUP_HIGHER_CONSTRAINTS_NETWORK.DATA
   tests/INJECTION_RATE_SCALING.DATA
   tests/INJECTION_TOPUP_PHASE_VALIDATION.DATA
+  tests/PRODUCER_WITHOUT_FLOW.DATA
   tests/GLIFT1.DATA
   tests/GLIFT2.DATA
   tests/GLIFT3.DATA
