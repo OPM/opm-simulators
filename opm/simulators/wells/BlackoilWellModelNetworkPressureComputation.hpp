@@ -484,14 +484,29 @@ private:
                 continue;
             }
 
-            node_inflows[node] = Calc::leafNodeRate(well_model_.groupStateHelper().groupState(),
-                                                    node);
+            node_inflows[node] = canonicalRates(Calc::leafNodeRate(well_model_.groupStateHelper().groupState(),
+                                                                   node));
             if (network_.node(node).add_gas_lift_gas()) {
                 addGasLiftGas(node, node_inflows[node]);
             }
         }
 
         return node_inflows;
+    }
+
+    /// Leaf node rates are stored with one entry per active phase, while the
+    /// rates in this class are addressed by canonical phase index (water,
+    /// oil, gas). Expand to three entries, with a zero rate for each phase
+    /// that is not active in the run.
+    std::vector<Scalar> canonicalRates(const std::vector<Scalar>& active_rates) const
+    {
+        const auto& pu = well_model_.groupStateHelper().phaseUsage();
+        assert(active_rates.size() == pu.numActivePhases());
+        std::vector<Scalar> rates(3, 0.0);
+        for (unsigned phase = 0; phase < pu.numActivePhases(); ++phase) {
+            rates[pu.activeToCanonicalPhaseIdx(phase)] = active_rates[phase];
+        }
+        return rates;
     }
 
     void addGasLiftGas(const std::string& node,

@@ -267,8 +267,9 @@ struct MockWellModel
 
         struct MockGroupState
         {
-            // Leaf rates in Sm3/day, phase order water, oil, gas. Tests may override
-            // these before running the computation.
+            // Leaf rates in Sm3/day, one entry per active phase (water, oil, gas when
+            // all three are active). Tests may override these before running the
+            // computation.
             static inline std::vector<double> injection_rates_sm3_day {500.0, 0.0, 5000.0};
             static inline std::vector<double> production_rates_sm3_day {500.0, 500.0, 5000.0};
 
@@ -293,8 +294,22 @@ struct MockWellModel
             Scalar well_group_thp(const std::string&) const { return convert::from(100.0, bars); }
         };
 
+        // The active phases of the run, as canonical phase indices in active phase
+        // order. Tests may override these before running the computation.
+        struct MockPhaseUsage
+        {
+            static inline std::vector<short> active_to_canonical {0, 1, 2};
+
+            unsigned numActivePhases() const { return active_to_canonical.size(); }
+            short activeToCanonicalPhaseIdx(unsigned activePhaseIdx) const
+            {
+                return active_to_canonical[activePhaseIdx];
+            }
+        };
+
         MockGroupState groupState() const { return {}; }
         MockWellState wellState() const { return {}; }
+        MockPhaseUsage phaseUsage() const { return {}; }
     };
 
     MockGroupStateHelper groupStateHelper() const { return MockGroupStateHelper {}; }
@@ -358,6 +373,7 @@ struct NetworkSetup
         // Restore the default leaf rates so tests do not leak state into each other.
         MockWellModel::MockGroupStateHelper::MockGroupState::injection_rates_sm3_day = {500.0, 0.0, 5000.0};
         MockWellModel::MockGroupStateHelper::MockGroupState::production_rates_sm3_day = {500.0, 500.0, 5000.0};
+        MockWellModel::MockGroupStateHelper::MockPhaseUsage::active_to_canonical = {0, 1, 2};
     }
 
     Deck deck;
@@ -446,6 +462,53 @@ BOOST_AUTO_TEST_CASE(production_pressure_computation)
     BOOST_REQUIRE(pressures.find("G1") != pressures.end());
     const auto expected_pressure = convert::from(31.0, bars);
     BOOST_CHECK_CLOSE(pressures.at("G1"), expected_pressure, 1e-7);
+}
+
+BOOST_AUTO_TEST_CASE(production_pressure_computation_gas_water)
+{
+    // Without an oil phase the leaf rates have two entries, water and gas.
+    auto s = NetworkSetup{NetworkScenario::Production};
+    MockWellModel::MockGroupStateHelper::MockPhaseUsage::active_to_canonical = {0, 2};
+    MockWellModel::MockGroupStateHelper::MockGroupState::production_rates_sm3_day = {500.0, 5000.0};
+
+    using Comm = Dune::Communication<int>;
+    auto comm = Comm{};
+    auto unit_system = UnitSystem{};
+    NetworkPressureComputation<MockWellModel, VFPProdProperties<double>, Comm> comp(
+        s.well_model, s.network, s.vfp_prod_props, unit_system, 0, comm);
+    const auto [pressures, branch_data] = comp.run();
+
+    BOOST_CHECK_CLOSE(branch_data.at("G1").water_rate, sm3PerDay(500.0), 1e-7);
+    BOOST_CHECK_EQUAL(branch_data.at("G1").oil_rate, 0.0);
+    BOOST_CHECK_CLOSE(branch_data.at("G1").gas_rate, sm3PerDay(5000.0), 1e-7);
+    // Liquid rate 500 Sm3/d at a water cut of one: 19.22 bar at 10 bar THP
+    // and 39.22 bar at 30 bar THP, hence 29.22 bar at 20 bar THP.
+    BOOST_REQUIRE(pressures.find("G1") != pressures.end());
+    BOOST_CHECK_CLOSE(pressures.at("G1"), convert::from(27.0 + 20.0 / 9.0, bars), 1e-7);
+    BOOST_CHECK(comp.invalidNodes().empty());
+}
+
+BOOST_AUTO_TEST_CASE(production_pressure_computation_oil_water)
+{
+    // Without a gas phase the leaf rates have two entries, water and oil.
+    auto s = NetworkSetup{NetworkScenario::Production};
+    MockWellModel::MockGroupStateHelper::MockPhaseUsage::active_to_canonical = {0, 1};
+    MockWellModel::MockGroupStateHelper::MockGroupState::production_rates_sm3_day = {500.0, 500.0};
+
+    using Comm = Dune::Communication<int>;
+    auto comm = Comm{};
+    auto unit_system = UnitSystem{};
+    NetworkPressureComputation<MockWellModel, VFPProdProperties<double>, Comm> comp(
+        s.well_model, s.network, s.vfp_prod_props, unit_system, 0, comm);
+    const auto [pressures, branch_data] = comp.run();
+
+    BOOST_CHECK_CLOSE(branch_data.at("G1").water_rate, sm3PerDay(500.0), 1e-7);
+    BOOST_CHECK_CLOSE(branch_data.at("G1").oil_rate, sm3PerDay(500.0), 1e-7);
+    BOOST_CHECK_EQUAL(branch_data.at("G1").gas_rate, 0.0);
+    // Same liquid rate and water cut as in the three-phase case.
+    BOOST_REQUIRE(pressures.find("G1") != pressures.end());
+    BOOST_CHECK_CLOSE(pressures.at("G1"), convert::from(31.0, bars), 1e-7);
+    BOOST_CHECK(comp.invalidNodes().empty());
 }
 
 BOOST_AUTO_TEST_CASE(production_rate_beyond_flow_axis_is_extrapolated)
@@ -806,6 +869,21 @@ BOOST_AUTO_TEST_CASE(production_gas_consumption_at_unknown_node_is_ignored)
 
     BOOST_CHECK_CLOSE(branch_data.at("G1").gas_rate, sm3PerDay(5000.0), 1e-7);
     BOOST_CHECK_CLOSE(branch_data.at("M5S").gas_rate, sm3PerDay(5000.0), 1e-7);
+}
+
+BOOST_AUTO_TEST_CASE(production_gas_consumption_gas_water)
+{
+    // The consumption is taken from the gas rate also when gas is the second
+    // of two active phases.
+    auto s = NetworkSetup{NetworkScenario::Production};
+    MockWellModel::MockGroupStateHelper::MockPhaseUsage::active_to_canonical = {0, 2};
+    MockWellModel::MockGroupStateHelper::MockGroupState::production_rates_sm3_day = {500.0, 5000.0};
+    const auto [pressures, branch_data] = runProductionWithGasConsumption(s, {{"G1", 1000.0}});
+
+    BOOST_CHECK_CLOSE(branch_data.at("G1").gas_rate, sm3PerDay(4000.0), 1e-7);
+    BOOST_CHECK_CLOSE(branch_data.at("M5S").gas_rate, sm3PerDay(4000.0), 1e-7);
+    BOOST_CHECK_EQUAL(branch_data.at("M5S").oil_rate, 0.0);
+    BOOST_CHECK_CLOSE(branch_data.at("M5S").water_rate, sm3PerDay(500.0), 1e-7);
 }
 
 BOOST_AUTO_TEST_SUITE_END() // NetworkPressureComputationTests
