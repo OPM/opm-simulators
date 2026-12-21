@@ -1975,13 +1975,11 @@ protected:
                  (const auto& elem)
                  { return vg.gridIdxToEquilGridIdx(emap.index(elem)); });
 
-        using ViolationLevel = typename CheckManager::ViolationLevel;
-
-        const auto anyStandard = checks.anyFailedStandardChecks();
+        const auto anyWarnings = checks.anyWarnings();
         const auto anyCritical = checks.anyFailedCriticalChecks();
         const auto stop = anyCritical && (action == "error");
 
-        if (isIoRank && (anyStandard || anyCritical)) {
+        if (isIoRank && (anyWarnings || anyCritical)) {
             const auto title = std::string {
                 "Saturation Function End-points Inconsistent for Hysteresis"
             };
@@ -1995,12 +1993,8 @@ protected:
             const auto emit = [](std::string_view record)
             { OpmLog::info(std::string { record }); };
 
-            if (anyCritical) {
-                checks.reportFailures(ViolationLevel::Critical, emit);
-            }
-            if (anyStandard) {
-                checks.reportFailures(ViolationLevel::Standard, emit);
-            }
+            checks.reportFailures(emit);
+            checks.reportWarnings(emit);
 
             std::string msg;
             if (anyCritical) {
@@ -2010,16 +2004,7 @@ protected:
                       "physical range and a positive relative permeability of the non-wetting "
                       "phase at zero saturation, and in turn convergence problems.\n";
             }
-            msg += "The imbibition curves are not scaled by the drainage end-point keywords "
-                   "(SWL, SGCR, ...) but by the imbibition ones (ISWL, ISGCR, ...), and keep the "
-                   "end-points of the IMBNUM tables where these are not given.  "
-                   "Consider imbibition end-points consistent with the drainage end-points, "
-                   "for example in the PROPS section:\n"
-                   "    COPY\n"
-                   "      SWL ISWL /\n"
-                   "      SWCR ISWCR /\n"
-                   "      SGU ISGU /\n"
-                   "    /";
+            msg += checks.suggestedFix();
             if (stop) {
                 msg += "\nRun with --hysteresis-consistency-check=warn to continue anyway.";
             }
