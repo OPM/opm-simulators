@@ -33,6 +33,7 @@
 
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace Opm::Concepts
 {
@@ -112,9 +113,45 @@ public:
         return Scalar{0};
     }
 
+    /// Heat carried by the flow of the last flow Newton iteration, positive into
+    /// the cell (sequential temperature equation only).  Water that enters has the
+    /// temperature of the aquifer, or of the cell if the aquifer has none.
+    ///
+    /// The rate is the one that addToSource() stored, so this must be called after
+    /// addToSource() of the last iteration.
+    ///
+    /// \param[in] cellIdx Cell.
+    /// \param[in] fs Fluid state of the cell.
+    /// \return Heat per unit time, positive into the cell.
+    template <class FluidState>
+    typename FluidState::ValueType
+    cachedConnectionHeatRate(const unsigned cellIdx, FluidState fs) const
+    {
+        const auto [inflow, temperature] = this->cachedConnectionInflow_(cellIdx);
+        const auto phaseIdx = this->phaseIdx_();
+        if (temperature.has_value() && inflow > 0) {
+            fs.setTemperature(*temperature);
+            fs.setEnthalpy(phaseIdx, FluidSystem::enthalpy(fs, phaseIdx, fs.pvtRegionIndex()));
+        }
+
+        return fs.enthalpy(phaseIdx)
+            * (inflow * FluidSystem::referenceDensity(phaseIdx, fs.pvtRegionIndex()));
+    }
+
     int aquiferID() const { return this->aquiferID_; }
 
 protected:
+    /// Surface volume rate of the last flow Newton iteration, positive into the
+    /// cell, and the temperature of the aquifer if it has one.
+    ///
+    /// \param[in] cellIdx Cell.
+    /// \return Rate and temperature.
+    virtual std::pair<Scalar, std::optional<Scalar>>
+    cachedConnectionInflow_([[maybe_unused]] const unsigned cellIdx) const
+    {
+        return {Scalar{0}, std::nullopt};
+    }
+
     bool co2store_or_h2store_() const
     {
         const auto& rspec = simulator_.vanguard().eclState().runspec();
