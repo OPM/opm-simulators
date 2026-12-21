@@ -73,7 +73,7 @@ template<class Scalar>
 struct ToleranceCnvEnergy { static constexpr Scalar value = 1e-2*41.82; };
 
 template<class Scalar>
-struct LinearLocalResidualReduction { static constexpr Scalar value = 0.0; };
+struct LinearLocalResidualReduction { static constexpr Scalar value = 0.3; };
 
 struct LinearLocalMaxCorrections { static constexpr int value = 3; };
 
@@ -241,7 +241,7 @@ public:
     Scalar tolerance_cnv_relaxed_;
     /// Required reduction of the maximum CNV-scaled linear residual by each Newton
     /// update; correction solves are made until it is reached (0: no check).
-    Scalar linear_local_residual_reduction_ = 0.0;
+    Scalar linear_local_residual_reduction_ = 0.3;
     /// Maximum number of correction solves for the local linear residual check.
     int linear_local_max_corrections_ = 3;
     /// Local energy convergence tolerance (max of local energy errors).
