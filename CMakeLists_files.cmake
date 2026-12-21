@@ -586,6 +586,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_tpsa_matrix.cpp
   tests/test_tpsa_preconditioner.cpp
   tests/test_tpsa_primaryvariables.cpp
+  tests/test_tracercontainer.cpp
   tests/test_trueimpes_weight_scaling.cpp
   tests/test_upwindtransportmatrix.cpp
   tests/test_vfpproperties.cpp

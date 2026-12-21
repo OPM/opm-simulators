@@ -32,6 +32,7 @@
 #include <opm/output/data/Solution.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <utility>
 
 namespace Opm {
@@ -41,23 +42,24 @@ void TracerContainer<FluidSystem>::
 allocate(const unsigned bufferSize,
          const TracerConfig& tracers)
 {
-    if (!tracers.empty()) {
+    freeConcentrations_.assign(tracers.size(), {});
+    solConcentrations_.assign(tracers.size(), {});
+    allocated_ = false;
+    for (std::size_t idx = 0; idx < tracers.size(); ++idx) {
+        const auto& tracer = tracers[idx];
+        // Compositional runs do not transport component tracers yet.
+        if (tracer.component) {
+            continue;
+        }
+
         allocated_ = true;
-        freeConcentrations_.resize(tracers.size());
-        solConcentrations_.resize(tracers.size());
-        std::ranges::for_each(tracers,
-                              [idx = 0, bufferSize, this](const auto& tracer) mutable
-                              {
-                                  freeConcentrations_[idx].resize(bufferSize, 0.0);
-                                  if (((tracer.phase == Phase::GAS && FluidSystem::enableDissolvedGas()) ||
-                                      (tracer.phase == Phase::OIL && FluidSystem::enableVaporizedOil())) &&
-                                      (tracer.solution_concentration.has_value() ||
-                                      !tracer.solution_tvdp.empty()))
-                                  {
-                                      solConcentrations_[idx].resize(bufferSize, 0.0);
-                                  }
-                                  ++idx;
-                              });
+        freeConcentrations_[idx].resize(bufferSize, 0.0);
+        if (((tracer.phase == Phase::GAS && FluidSystem::enableDissolvedGas()) ||
+             (tracer.phase == Phase::OIL && FluidSystem::enableVaporizedOil())) &&
+            (tracer.solution_concentration || !tracer.solution_tvdp.empty()))
+        {
+            solConcentrations_[idx].resize(bufferSize, 0.0);
+        }
     }
 }
 
@@ -100,22 +102,24 @@ outputRestart(data::Solution& sol,
         return;
     }
 
-    std::ranges::for_each(tracers,
-                          [idx = 0, &sol, this](const auto& tracer) mutable
-                          {
-                                sol.insert(tracer.fname(),
-                                          UnitSystem::measure::identity,
-                                          std::move(freeConcentrations_[idx]),
-                                          data::TargetType::RESTART_TRACER_SOLUTION);
+    for (std::size_t idx = 0; idx < tracers.size(); ++idx) {
+        const auto& tracer = tracers[idx];
+        if (tracer.component) {
+            continue;
+        }
 
-                                if (!solConcentrations_[idx].empty()) {
-                                    sol.insert(tracer.sname(),
-                                              UnitSystem::measure::identity,
-                                              std::move(solConcentrations_[idx]),
-                                              data::TargetType::RESTART_TRACER_SOLUTION);
-                                }
-                                ++idx;
-                            });
+        sol.insert(tracer.fname(),
+                   UnitSystem::measure::identity,
+                   std::move(freeConcentrations_[idx]),
+                   data::TargetType::RESTART_TRACER_SOLUTION);
+
+        if (!solConcentrations_[idx].empty()) {
+            sol.insert(tracer.sname(),
+                       UnitSystem::measure::identity,
+                       std::move(solConcentrations_[idx]),
+                       data::TargetType::RESTART_TRACER_SOLUTION);
+        }
+    }
 
     this->allocated_ = false;
 }
