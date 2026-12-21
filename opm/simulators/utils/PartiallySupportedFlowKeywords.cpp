@@ -23,6 +23,8 @@
 
 #include <opm/simulators/utils/PartiallySupportedFlowKeywords.hpp>
 
+#include <opm/common/utility/String.hpp>
+
 using namespace Opm::KeywordValidation;
 namespace Opm::FlowKeywordValidation
 {
@@ -255,7 +257,7 @@ partiallySupported()
          {
             "TRACER",
             {
-               {1,{true, [](const std::string& val){ return val.size()<=3;}, "TRACER(NAME): Only names of tracers up to 3 characters are supported."}},
+               {1,{true, [](const std::string& val){ return trim_copy(val).size() <= 3; }, "TRACER(NAME): Only names of tracers up to 3 characters are supported."}},
                {4,{true, allow_values<std::string> {}, "TRACER(SOLPHASE): partitioned tracer model not supported use default"}}, // SOLUTION_PHASE
                {6,{true, allow_values<std::string> {}, "TRACER(ADSPHASE): partitioned tracer model not supported use default"}}, // ADSORB_PHASE
             },
