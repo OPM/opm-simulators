@@ -1565,6 +1565,23 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    rockc_gaswater
+  FILENAME
+    ROCKC_GASWATER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    rock
+)
+
+add_test_compareECLFiles(
+  CASENAME
     rocktabh
   FILENAME
     ROCKTABH
