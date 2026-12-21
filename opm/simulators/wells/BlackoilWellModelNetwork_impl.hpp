@@ -37,14 +37,20 @@
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 #include <opm/simulators/wells/TargetCalculator.hpp>
-#include <opm/simulators/wells/WellBhpThpCalculator.hpp>
 #include <opm/simulators/wells/WellSolveRecovery.hpp>
 
 #include <fmt/format.h>
 
+#include <algorithm>
+#include <array>
+#include <map>
+#include <numeric>
 #include <optional>
+#include <set>
 #include <string>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace Opm {
 
@@ -241,211 +247,334 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
         return false;
     }
 
+    const auto& simulator = well_model_.simulator();
+    const auto& comm = simulator.vanguard().grid().comm();
+    const auto& group_state_helper = well_model_.groupStateHelper();
     auto& well_state = well_model_.wellState();
     auto& group_state = well_model_.groupState();
 
+    // Only inherited RESV targets need group conversion coefficients for
+    // reductions. Select the same PVT region on all ranks, once per balance.
+    std::optional<std::pair<int, int>> group_region;
+    if (std::ranges::any_of(group_state.get_production_controls(), [](const auto& entry) {
+            return entry.second == Group::ProductionCMode::RESV;
+        })) {
+        group_region = well_model_.getGroupFipnumAndPvtreg();
+    }
+
     bool well_group_thp_updated = false;
+    bool has_manifold = false;
     for (const std::string& nodeName : network.node_names()) {
         const bool has_choke = network.node(nodeName).as_choke();
         if (has_choke) {
-            const auto& summary_state = well_model_.simulator().vanguard().summaryState();
+            has_manifold = true;
             const Group& group = well_model_.schedule().getGroup(nodeName, reportStepIdx);
 
-            //TODO: Auto choke combined with RESV control is not supported
-            std::vector<Scalar> resv_coeff(Indices::numPhases, 1.0);
+            std::vector<Scalar> resv_coeff(Indices::numPhases);
 
-            const auto ctrl = group.productionControls(summary_state);
-            auto cmode_tmp = ctrl.cmode;
-            Scalar target_tmp{0.0};
-            bool fld_none = false;
-            if (cmode_tmp == Group::ProductionCMode::FLD || cmode_tmp == Group::ProductionCMode::NONE) {
-                fld_none = true;
-                // Target is set for an ancestor group. Target for autochoke group to be
-                // derived via group guide rates
-                const Scalar efficiencyFactor = 1.0;
+            auto cmode = group_state_helper.getManifoldControlMode(group);
+            Scalar target{0.0};
+            if (cmode == Group::ProductionCMode::FLD || cmode == Group::ProductionCMode::NONE) {
+                if (group_region) {
+                    const auto [fipnum, pvtreg] = *group_region;
+                    BaseType::well_model_.calcResvCoeff(fipnum, pvtreg,
+                                                       group_state.production_rates(nodeName),
+                                                       resv_coeff);
+                }
+                // Recursion starts at the parent, so include the manifold's
+                // own efficiency when converting the share to a well rate.
+                const Scalar efficiencyFactor = group.getGroupEfficiencyFactor();
                 const Group& parentGroup = well_model_.schedule().getGroup(group.parent(), reportStepIdx);
-                auto target = well_model_.groupStateHelper().
+                std::tie(target, cmode) = group_state_helper.
                     getAutoChokeGroupProductionTargetRate(group,
                                                           parentGroup,
                                                           resv_coeff,
                                                           efficiencyFactor);
-                target_tmp = target.first;
-                cmode_tmp = target.second;
             }
-            using TargetCalculatorType =  GroupStateHelpers::TargetCalculator<Scalar, IndexTraits>;
-            TargetCalculatorType tcalc{well_model_.groupStateHelper(), resv_coeff, group};
-            if (!fld_none)
-            {
+            else {
                 // Target is set for the autochoke group itself
-                target_tmp = well_model_.groupStateHelper().getProductionGroupTarget(group);
+                target = group_state_helper.getProductionGroupTargetForMode(group, cmode);
+            }
+            constexpr auto rate_modes = std::array{Group::ProductionCMode::ORAT,
+                                                   Group::ProductionCMode::WRAT,
+                                                   Group::ProductionCMode::GRAT,
+                                                   Group::ProductionCMode::LRAT,
+                                                   Group::ProductionCMode::RESV};
+            const bool has_target = target > 0.0
+                && std::ranges::find(rate_modes, cmode) != rate_modes.end();
+
+            // The wells cannot produce against less than the node's own network
+            // pressure, which does not include the manifold's choke.
+            Scalar nodal_pressure{0.0};
+            if (const auto it = this->node_pressures_.find(nodeName);
+                it != this->node_pressures_.end())
+            {
+                nodal_pressure = it->second;
+            }
+            else {
+                // No network solution yet; start from the fixed pressure node above.
+                std::string node_name = nodeName;
+                while (!network.node(node_name).terminal_pressure().has_value()) {
+                    node_name = network.uptree_branch(node_name).value().uptree_node();
+                }
+                nodal_pressure = network.node(node_name).terminal_pressure().value();
             }
 
-            const Scalar orig_target = target_tmp;
+            using TargetCalculatorType = GroupStateHelpers::TargetCalculator<Scalar, IndexTraits>;
+            // A well without a VFP table cannot be put under THP control, so
+            // the common THP is not imposed on it.
+            const auto takes_common_thp = [&group](const auto& well) {
+                return well->isProducer() && group.hasWell(well->name())
+                    && well->wellEcl().vfp_table_number() > 0
+                    && well->wellEcl().predictionMode();
+            };
+            const auto contribution = [&](const auto& well, const auto& ws, const auto& rates) {
+                // The phase mix can change with trial THP. Convert each well at
+                // its own PVT region using the rates at this pressure.
+                if (cmode == Group::ProductionCMode::RESV) {
+                    well->rateConverter().calcCoeff(/*fipreg=*/0, well->pvtRegionIdx(),
+                                                    rates, resv_coeff);
+                }
+                const TargetCalculatorType tcalc{group_state_helper, resv_coeff, cmode};
+                return -well->wellEcl().getEfficiencyFactor() * ws.efficiency_scaling_factor
+                    * tcalc.calcModeRateFromRates(rates);
+            };
+            using KeptStopped = typename WellInterface<TypeTag>::KeptStopped;
+            std::set<std::string> stopped;
+            // Count production outside THP control once, on the owning rank.
+            // It consumes part of the target regardless of the choke setting.
+            Scalar fixed_rate{0.0};
+            for (const auto& well : well_model_) {
+                if (!well->isProducer() || !group.hasWell(well->name())) {
+                    continue;
+                }
+                if (takes_common_thp(well)) {
+                    if (well->keptStopped() == KeptStopped::Finally) {
+                        stopped.insert(well->name());
+                    }
+                    continue;
+                }
+                const auto& ws = well_state.well(well->indexOfWell());
+                if (has_target && ws.status == Well::Status::OPEN
+                    && well_state.wellIsOwned(well->indexOfWell(), well->name())) {
+                    fixed_rate += contribution(well, ws, ws.surface_rates);
+                }
+            }
+            if (has_target) {
+                fixed_rate = comm.sum(fixed_rate);
+            }
 
-            auto mismatch = [&] (auto group_thp) {
-                Scalar group_rate(0.0);
-                Scalar rate(0.0);
-                for (auto& well : well_model_) {
-                    // The choke regulates the production of the group, so
-                    // an injector in the group takes no part in the rate
-                    // that is matched against the target.
-                    if (well->isInjector()) {
+            // Evaluate only the wells whose rates depend on the common THP.
+            using ThpSolution = typename WellInterface<TypeTag>::ThpSolution;
+            std::map<std::string, ThpSolution> solutions;
+            const auto group_rate = [&](const Scalar thp, const bool save_solution = false) {
+                Scalar rate{0.0};
+                for (const auto& well : well_model_) {
+                    if (!takes_common_thp(well) || stopped.contains(well->name())) {
                         continue;
                     }
-                    std::string well_name = well->name();
-                    auto& ws = well_state.well(well_name);
-                    if (group.hasWell(well_name)) {
-                        // A well without a VFP table cannot be put under THP
-                        // control, so the common THP is not imposed on it.
-                        if (well->wellEcl().vfp_table_number() > 0) {
-                            well->setDynamicThpLimit(group_thp);
+                    const auto& ws = well_state.well(well->indexOfWell());
+                    if (ws.status != Well::Status::OPEN) {
+                        continue;
+                    }
+                    auto solution = well->computeWellRatesAtThpLimitProd(
+                        simulator, group_state_helper, well_state, thp);
+                    if (!solution) {
+                        if (save_solution) {
+                            stopped.insert(well->name());
                         }
-                        const auto inj_controls = Well::InjectionControls(0);
-                        // The well equations are solved here to find the group
-                        // THP, so the controls must carry the drawdown limit;
-                        // callers that pass controls explicitly are required to
-                        // have applied it.
-                        const auto prod_controls =
-                            well->productionControlsWithWeldraw(summary_state, ws);
-                        well->iterateWellEqWithSwitching(well_model_.simulator(),
-                                                         dt,
-                                                         inj_controls,
-                                                         prod_controls,
-                                                         well_model_.groupStateHelper(),
-                                                         well_state,
-                                                         /*fixed_control=*/false,
-                                                         /*fixed_status=*/false,
-                                                         /*solving_with_zero_rate=*/false);
-                        rate = -tcalc.calcModeRateFromRates(ws.surface_rates);
-                        group_rate += rate;
+                        continue;
+                    }
+                    if (well_state.wellIsOwned(well->indexOfWell(), well->name())) {
+                        rate += contribution(well, ws, solution->rates);
+                    }
+                    if (save_solution && solution->flowing_bhp) {
+                        solutions.emplace(well->name(), std::move(*solution));
                     }
                 }
-                return (group_rate - orig_target)/orig_target;
+                return fixed_rate + comm.sum(rate);
             };
 
-            const auto upbranch = network.uptree_branch(nodeName);
-            const auto it = this->node_pressures_.find((*upbranch).uptree_node());
-            const Scalar nodal_pressure = it->second;
+            // Common THP bringing the group down to its target, if any. The group
+            // rate falls as the THP rises, and drops where a well stops flowing; a
+            // target within such a drop is not met.
+            const auto solve_thp = [&](bool& target_met) -> std::optional<Scalar> {
+                // The lowest THP seen to bring the group below its target.
+                std::optional<Scalar> thp_below_target;
+                const auto mismatch = [&](const Scalar thp) {
+                    const Scalar rel_diff = (group_rate(thp) - target) / target;
+                    if (rel_diff < -thp_tolerance && !(thp_below_target && *thp_below_target < thp)) {
+                        thp_below_target = thp;
+                    }
+                    return rel_diff;
+                };
+                // With the choke open the wells produce against the nodal pressure.
+                Scalar low = nodal_pressure;
+                target_met = true;
+                if (mismatch(low) <= thp_tolerance) {
+                    return low;
+                }
+                // Bracket the THP meeting the target, from the last solution if any.
+                // Steps doubling from 1 bar reach a thousand bar within ten attempts.
+                constexpr Scalar initial_step = 1.0 * unit::barsa;
+                constexpr int max_bracket_attempts = 10;
+                const auto cached = this->well_group_thp_calc_.find(nodeName);
+                Scalar high = (cached != this->well_group_thp_calc_.end() && cached->second > low)
+                    ? cached->second
+                    : low + initial_step;
+                Scalar step = std::max(high - low, initial_step);
+                Scalar mismatch_high = mismatch(high);
+                for (int attempt = 0; mismatch_high > 0.0 && attempt < max_bracket_attempts; ++attempt) {
+                    low = high;
+                    step *= 2;
+                    high = low + step;
+                    mismatch_high = mismatch(high);
+                }
+                if (mismatch_high > 0.0) {
+                    local_deferredLogger.debug(fmt::format("Sub-sea manifold {}: no common THP "
+                                                           "brings the group down to its target",
+                                                           nodeName));
+                    return std::nullopt;
+                }
+                int iterations = 0;
+                const Scalar thp = RegulaFalsiBisection<ContinueOnError>::
+                    solve(mismatch, low, high, balance.thp_max_iter(),
+                          thp_tolerance, iterations);
+                // Within a drop the solver ends next to it, maybe on its
+                // high-rate side; then take the THP seen below the target.
+                target_met = std::abs(mismatch(thp)) < thp_tolerance;
+                return (target_met || !thp_below_target) ? thp : *thp_below_target;
+            };
+
+            // A target within a drop cannot be met with the well that stops there
+            // flowing, so that well is stopped and the THP solved for the others.
             Scalar well_group_thp = nodal_pressure;
-
-            std::optional<Scalar> autochoke_thp;
-            if (auto iter = this->well_group_thp_calc_.find(nodeName);
-                iter != this->well_group_thp_calc_.end())
-            {
-                autochoke_thp = this->well_group_thp_calc_.at(nodeName);
+            bool choke_closed = has_target && fixed_rate >= target;
+            if (choke_closed) {
+                local_deferredLogger.debug(fmt::format("Sub-sea manifold {}: fixed production "
+                                                       "meets or exceeds the target, closing the choke",
+                                                       nodeName));
             }
-
-            using WellBhpThpCalculatorType = WellBhpThpCalculator<Scalar, IndexTraits>;
-            //Find an initial bracket
-            std::array<Scalar, 2> range_initial;
-            if (!autochoke_thp.has_value()){
-                Scalar min_thp, max_thp;
-                // Retrieve the terminal pressure of the associated root of the manifold group
-                std::string node_name =  nodeName;
-                while (!network.node(node_name).terminal_pressure().has_value()) {
-                    auto branch = network.uptree_branch(node_name).value();
-                    node_name = branch.uptree_node();
+            Scalar solved_rate{0.0};
+            bool solve = has_target && !choke_closed;
+            while (solve) {
+                bool target_met = true;
+                const auto manifold_thp = solve_thp(target_met);
+                if (!manifold_thp.has_value()) {
+                    // Even the highest pressure tried gave too much flow.
+                    // Opening the choke would increase the excess further.
+                    choke_closed = true;
+                    break;
                 }
-                min_thp = network.node(node_name).terminal_pressure().value();
-                WellBhpThpCalculatorType::bruteForceBracketCommonTHP(mismatch, min_thp, max_thp);
-                // Narrow down the bracket
-                Scalar low1, high1;
-                std::array<Scalar, 2> range = {Scalar{0.9}*min_thp, Scalar{1.1}*max_thp};
-                std::optional<Scalar> appr_sol;
-                WellBhpThpCalculatorType::bruteForceBracketCommonTHP(mismatch,
-                                                                     range,
-                                                                     low1,
-                                                                     high1,
-                                                                     appr_sol,
-                                                                     0.0,
-                                                                     local_deferredLogger);
-                min_thp = low1;
-                max_thp = high1;
-                range_initial = {min_thp, max_thp};
+                this->well_group_thp_calc_[nodeName] = *manifold_thp;
+                well_group_thp = std::max(*manifold_thp, nodal_pressure);
+
+                const auto num_stopped = stopped.size();
+                solutions.clear();
+                solved_rate = group_rate(well_group_thp, /*save_solution=*/true);
+                const bool retry = !target_met && stopped.size() > num_stopped;
+                solve = comm.max(static_cast<int>(retry)) > 0;
             }
 
-            if (!autochoke_thp.has_value() || autochoke_thp.value() > nodal_pressure) {
-                // The bracket is based on the initial bracket or
-                // on a range based on a previous calculated group thp
-                std::array<Scalar, 2> range = autochoke_thp.has_value() ?
-                    std::array<Scalar, 2>{Scalar{0.9} * autochoke_thp.value(),
-                                          Scalar{1.1} * autochoke_thp.value()} : range_initial;
-                Scalar low, high;
-                std::optional<Scalar> approximate_solution;
-                const Scalar tolerance1 = thp_tolerance;
-                local_deferredLogger.debug("Using brute force search to bracket the group THP");
-                const bool finding_bracket = WellBhpThpCalculatorType::
-                    bruteForceBracketCommonTHP(mismatch,
-                                               range,
-                                               low,
-                                               high,
-                                               approximate_solution,
-                                               tolerance1,
-                                               local_deferredLogger);
-
-                if (approximate_solution.has_value()) {
-                    autochoke_thp = *approximate_solution;
-                    local_deferredLogger.debug("Approximate group THP value found: "  +
-                                               std::to_string(autochoke_thp.value()));
-                } else if (finding_bracket) {
-                    const Scalar tolerance2 = thp_tolerance;
-                    const int max_iteration_solve = 100;
-                    int iteration = 0;
-                    autochoke_thp = RegulaFalsiBisection<ThrowOnError>::
-                                     solve(mismatch,
-                                           low,
-                                           high,
-                                           max_iteration_solve,
-                                           tolerance2,
-                                           iteration);
-                    local_deferredLogger.debug(" bracket = [" + std::to_string(low) + ", " +
-                                               std::to_string(high) + "], " +
-                                               "iteration = " + std::to_string(iteration));
-                    local_deferredLogger.debug("Group THP value = " + std::to_string(autochoke_thp.value()));
-                } else {
-                    autochoke_thp.reset();
-                    local_deferredLogger.debug("Group THP solve failed due to bracketing failure");
-                }
-            }
-             if (autochoke_thp.has_value()) {
-                this->well_group_thp_calc_[nodeName] = autochoke_thp.value();
-                // Note: The node pressure of the auto-choke node is set
-                // to well_group_thp in computeNetworkPressures()
-                // and must be larger or equal to the pressure of the uptree node of its branch.
-                well_group_thp = std::max(autochoke_thp.value(), nodal_pressure);
-            }
-
-            for (auto& well : well_model_) {
-                std::string well_name = well->name();
-
-                if (well->isInjector() || !well->wellEcl().predictionMode())
-                    continue;
-
-                // As above: a well without a VFP table cannot be put under THP
-                // control, so the auto-choke group THP is not imposed on it.
-                if (group.hasWell(well_name)
-                    && well->wellEcl().vfp_table_number() > 0) {
-                    well->setDynamicThpLimit(well_group_thp);
-                }
-                const auto& ws = well_model_.wellState().well(well->indexOfWell());
-                const bool thp_is_limit = ws.production_cmode == Well::ProducerCMode::THP;
-                if (thp_is_limit) {
-                    well->prepareWellBeforeAssembling(well_model_.simulator(),
-                                                      dt,
-                                                      well_model_.groupStateHelper(),
-                                                      well_model_.wellState());
-                }
-            }
-
-            // Use the group THP in computeNetworkPressures().
-            const auto& current_well_group_thp = group_state.is_autochoke_group(nodeName)
+            // The network pressure tolerance can be too coarse for a steep
+            // inflow curve. Do not reimpose a cached THP that misses the rate
+            // target even when no further pressure iteration is needed.
+            const Scalar previous_thp = group_state.is_autochoke_group(nodeName)
                 ? group_state.well_group_thp(nodeName)
                 : 1e30;
-            if (std::abs(current_well_group_thp - well_group_thp) > balance.pressure_tolerance()) {
-                well_group_thp_updated = true;
+            const bool pressure_changed =
+                std::abs(previous_thp - well_group_thp) > balance.pressure_tolerance();
+            well_group_thp_updated |= pressure_changed;
+            if (pressure_changed ||
+                (has_target && !choke_closed && previous_thp != well_group_thp
+                 && well_group_thp > nodal_pressure
+                 && std::abs(group_rate(std::max(previous_thp, nodal_pressure)) - target)
+                    > thp_tolerance * target)) {
                 group_state.update_well_group_thp(nodeName, well_group_thp);
             }
+
+            // Check whether a pressure change allowed by NETBALAN can
+            // change the manifold rate by more than its rate tolerance.
+            const bool steep = has_target && !choke_closed && well_group_thp > nodal_pressure
+                && std::abs(group_rate(well_group_thp + balance.pressure_tolerance()) - solved_rate)
+                    > thp_tolerance * target;
+
+            // A well that cannot flow at the common THP is kept stopped: reopened
+            // as the pressure around it recovers, it would stop again once that
+            // pressure falls. Only a stop decided on a state not yet converged,
+            // after the first Newton iteration, may be undone, and only once.
+            const bool provisionally = !well_model_.iterationContext().isFirstGlobalIteration();
+            for (const auto& well : well_model_) {
+                if (!takes_common_thp(well)
+                    || well_state.well(well->indexOfWell()).status != Well::Status::OPEN) {
+                    continue;
+                }
+                well->setChokeClosed(choke_closed);
+                if (choke_closed) {
+                    continue;
+                }
+                const auto kept = well->keptStopped();
+                if (stopped.contains(well->name())) {
+                    well->keepStopped(provisionally);
+                }
+                else if (kept == KeptStopped::Provisionally) {
+                    well->reopenKeptStopped();
+                }
+                if (well->keptStopped() != kept) {
+                    const bool reopened = well->keptStopped() == KeptStopped::Reopened;
+                    local_deferredLogger.debug(fmt::format("Sub-sea manifold {}: well {} {} at "
+                                                           "the common THP {:.3f} bar",
+                                                           nodeName, well->name(),
+                                                           reopened ? "can flow again"
+                                                                    : "cannot flow, kept stopped",
+                                                           well_group_thp / unit::barsa));
+                }
+            }
+
+            local_deferredLogger.debug(fmt::format("Sub-sea manifold {}: common THP {:.3f} bar, "
+                                                   "nodal pressure {:.3f} bar, {} target {:.3f} per day",
+                                                   nodeName,
+                                                   well_group_thp / unit::barsa,
+                                                   nodal_pressure / unit::barsa,
+                                                   Group::ProductionCMode2String(cmode),
+                                                   target * unit::day));
+
+            for (auto& well : well_model_) {
+                if (!well->isProducer() || !well->wellEcl().predictionMode()
+                    || !group.hasWell(well->name())) {
+                    continue;
+                }
+                // As above: a well without a VFP table cannot be put under THP
+                // control, so the auto-choke group THP is not imposed on it.
+                if (well->wellEcl().vfp_table_number() > 0) {
+                    well->setDynamicThpLimit(well_group_thp);
+                    // Starting on the zero-flow branch can strand a producer
+                    // there. On a steep curve even a flowing iterate within the
+                    // pressure tolerance can miss the group's rate target.
+                    auto& ws = well_state.well(well->indexOfWell());
+                    const auto it = solutions.find(well->name());
+                    if (!choke_closed && it != solutions.end() && !well->wellIsStopped()
+                        && ws.production_cmode == Well::ProducerCMode::THP
+                        && !well->wellEcl().isMultiSegment()
+                        && (steep || std::accumulate(ws.surface_rates.begin(),
+                                                     ws.surface_rates.end(), Scalar{0.0}) >= 0.0)) {
+                        ws.bhp = *it->second.flowing_bhp;
+                        ws.surface_rates = std::move(it->second.rates);
+                        ws.thp = well_group_thp;
+                        well->updatePrimaryVariables(group_state_helper);
+                    }
+                }
+                // Wells on rate control may have to switch to the new THP limit
+                // before the network sees their rates.
+                well->prepareWellBeforeAssembling(simulator, dt, group_state_helper, well_state);
+            }
         }
+    }
+    // The wells of the manifold groups were solved again, and may have
+    // stopped, reopened or changed rate also where the common THP did not
+    // change: the network pressures must follow from their new rates.
+    if (has_manifold) {
+        well_model_.updateAndCommunicateGroupData(reportStepIdx, /*update_wellgrouptarget*/ true);
     }
     return well_group_thp_updated;
 }
