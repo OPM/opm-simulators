@@ -26,10 +26,26 @@
 
 #include <opm/common/ErrorMacros.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
 
 namespace Opm::detail {
+
+namespace {
+
+template<class Scalar>
+bool residualOscillates(Scalar current, Scalar previous, Scalar twoIterationsAgo, Scalar tolerance)
+{
+    if (current == 0) {
+        return false;
+    }
+    return std::abs((current - twoIterationsAgo) / current) < tolerance
+        && std::abs((current - previous) / current) > tolerance;
+}
+
+} // namespace
 
 template<class Scalar>
 void detectOscillations(const std::vector<std::vector<Scalar>>& residualHistory,
@@ -54,10 +70,7 @@ void detectOscillations(const std::vector<std::vector<Scalar>>& residualHistory,
     const auto& F1 = residualHistory[it - 1];
     const auto& F2 = residualHistory[it - 2];
     for (int p = 0; p < numPhases; ++p) {
-        const Scalar d1 = std::abs((F0[p] - F2[p]) / F0[p]);
-        const Scalar d2 = std::abs((F0[p] - F1[p]) / F0[p]);
-
-        oscillatePhase += (d1 < relaxRelTol) && (relaxRelTol < d2);
+        oscillatePhase += residualOscillates(F0[p], F1[p], F2[p], relaxRelTol);
 
         // Process is 'stagnate' unless at least one phase
         // exhibits significant residual change.
@@ -65,6 +78,32 @@ void detectOscillations(const std::vector<std::vector<Scalar>>& residualHistory,
     }
 
     oscillate = (oscillatePhase >= minimumOscillatingPhases);
+}
+
+template<class Scalar>
+bool canIncreaseRelaxation(const std::vector<std::vector<Scalar>>& residualHistory,
+                           const Scalar relaxRelTol)
+{
+    const auto n = residualHistory.size();
+    if (n < 3) {
+        return false;
+    }
+
+    const auto& current = residualHistory.back();
+    const auto& previous = residualHistory[n - 2];
+    const auto& twoIterationsAgo = residualHistory[n - 3];
+    if (current.empty() || previous.size() != current.size()
+        || twoIterationsAgo.size() != current.size()
+        || std::ranges::max(current) >= std::ranges::max(previous)) {
+        return false;
+    }
+
+    for (std::size_t eq = 0; eq < current.size(); ++eq) {
+        if (residualOscillates(current[eq], previous[eq], twoIterationsAgo[eq], relaxRelTol)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 template <class BVector, class Scalar>
@@ -113,6 +152,8 @@ using BV = Opm::BlockVector<Dune::FieldVector<Scalar,Size>>;
                                            const T, NonlinearRelaxType);
 
 #define INSTANTIATE_TYPE(T)                                                 \
+    template bool canIncreaseRelaxation(const std::vector<std::vector<T>>&, \
+                                        const T);                           \
     template void detectOscillations(const std::vector<std::vector<T>>&,    \
                                      const int, const int, const T,         \
                                      const int, bool&, bool&);              \
