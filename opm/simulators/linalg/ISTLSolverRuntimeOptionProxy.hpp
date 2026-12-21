@@ -187,6 +187,11 @@ public:
         return istlSolver_->getSolveCount();
     }
 
+    bool applyOperator(const Vector& x, Vector& y) const override
+    {
+        return istlSolver_->applyOperator(x, y);
+    }
+
 private:
     std::unique_ptr<AbstractISTLSolver<SparseMatrixAdapter, Vector>> istlSolver_;
 

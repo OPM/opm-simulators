@@ -277,6 +277,7 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
         BVector x(nc);
 
         linear_solve_setup_time_ = 0.0;
+        extra_linear_iterations_ = 0;
         try {
             this->wellModel().linearize(this->simulator().model().linearizer().jacobian(),
                                         this->simulator().model().linearizer().residual());
@@ -285,12 +286,12 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
 
             report.linear_solve_setup_time += linear_solve_setup_time_;
             report.linear_solve_time += perfTimer.stop();
-            report.total_linear_iterations += linearIterationsLastSolve();
+            report.total_linear_iterations += linearIterationsLastSolve() + extra_linear_iterations_;
         }
         catch (...) {
             report.linear_solve_setup_time += linear_solve_setup_time_;
             report.linear_solve_time += perfTimer.stop();
-            report.total_linear_iterations += linearIterationsLastSolve();
+            report.total_linear_iterations += linearIterationsLastSolve() + extra_linear_iterations_;
 
             this->failureReport_ += report;
             throw;
@@ -504,7 +505,98 @@ solveJacobianSystem(BVector& x)
         // account for parallelization properly. since the residual of ECFV
         // discretizations does not need to be synchronized across processes to be
         // consistent, this is not relevant for OPM-flow...
+        const bool localCheck = this->param_.linear_local_residual_reduction_ > 0.0;
+        BVector b0;
+        if (localCheck) {
+            b0 = residual;  // the solve overwrites the right hand side
+        }
         linSolver.solve(x);
+        if (localCheck) {
+            this->correctLocalLinearResidual_(x, b0);
+        }
+    }
+}
+
+template <class TypeTag>
+typename NonlinearSystemBlackOilReservoir<TypeTag>::Scalar
+NonlinearSystemBlackOilReservoir<TypeTag>::
+maxCnvScaled_(const BVector& v, const std::vector<Scalar>& dtOverPv) const
+{
+    Scalar m = 0.0;
+    const std::size_t numComp = std::min<std::size_t>(B_avg_.size(), BVector::block_type::dimension);
+    for (std::size_t cell = 0; cell < dtOverPv.size(); ++cell) {
+        if (dtOverPv[cell] == 0.0) {
+            continue;
+        }
+        for (std::size_t c = 0; c < numComp; ++c) {
+            using std::abs;
+            m = std::max(m, Scalar(abs(B_avg_[c] * v[cell][c]) * dtOverPv[cell]));
+        }
+    }
+    return this->grid_.comm().max(m);
+}
+
+template <class TypeTag>
+void
+NonlinearSystemBlackOilReservoir<TypeTag>::
+correctLocalLinearResidual_(BVector& x, const BVector& b0)
+{
+    OPM_TIMEBLOCK(correctLocalLinearResidual);
+    auto& linSolver = this->simulator_.model().newtonMethod().linearSolver();
+    auto& residual = this->simulator_.model().linearizer().residual();
+    const auto& model = this->simulator_.model();
+    const auto& problem = this->simulator_.problem();
+
+    // dt / pore volume of the interior cells, zero elsewhere (the CNV scaling).
+    const double dt = this->simulator_.timeStepSize();
+    std::vector<Scalar> dtOverPv(x.size(), 0.0);
+    ElementContext elemCtx(this->simulator_);
+    for (const auto& elem : elements(this->simulator_.gridView(), Dune::Partitions::interior)) {
+        elemCtx.updatePrimaryStencil(elem);
+        const unsigned cell = elemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
+        const Scalar pv = problem.referencePorosity(cell, /*timeIdx=*/0) * model.dofTotalVolume(cell);
+        if (pv > 0.0 && cell < dtOverPv.size()) {
+            dtOverPv[cell] = dt / pv;
+        }
+    }
+
+    const Scalar L0 = this->maxCnvScaled_(b0, dtOverPv);
+    const Scalar tolCnv = this->param_.tolerance_cnv_;
+    if (L0 <= tolCnv) {
+        return;
+    }
+    const Scalar target = std::max(this->param_.linear_local_residual_reduction_ * L0, tolCnv);
+
+    BVector y(x.size());
+    BVector dx(x.size());
+    std::vector<Scalar> history{L0};
+    for (int k = 0; ; ++k) {
+        if (!linSolver.applyOperator(x, y)) {
+            return;
+        }
+        BVector r(b0);
+        r -= y;
+        history.push_back(this->maxCnvScaled_(r, dtOverPv));
+        if (history.back() <= target || k == this->param_.linear_local_max_corrections_) {
+            break;
+        }
+        residual = r;  // the right hand side of the prepared linear system
+        dx = 0.0;
+        try {
+            linSolver.solve(dx);
+        }
+        catch (const NumericalProblem&) {
+            break;  // keep the current solution
+        }
+        extra_linear_iterations_ += linSolver.iterations();
+        x += dx;
+    }
+    if (this->terminal_output_) {
+        std::string msg = "    Local linear residual (max CNV-scaled):";
+        for (const auto& l : history) {
+            msg += fmt::format(" {:.3e}", l);
+        }
+        OpmLog::debug(msg + fmt::format(" ({} corrections)", history.size() - 2));
     }
 }
 
@@ -1085,6 +1177,7 @@ getConvergence(const SimulatorTimerInterface& timer,
     auto report = getReservoirConvergence(timer.simulationTimeElapsed(),
                                           timer.currentStepLength(),
                                           maxIter, B_avg, residual_norms);
+    B_avg_ = B_avg;
     {
         OPM_TIMEBLOCK(getWellConvergence);
         report += this->wellModel().getWellConvergence(B_avg,

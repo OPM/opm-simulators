@@ -305,6 +305,18 @@ protected:
     SolutionVector solUpd_;
 
     std::unique_ptr<NonlinearSystemNldd<TypeTag>> nlddSolver_; //!< Non-linear DD solver
+    std::vector<Scalar> B_avg_; //!< B_avg of the last convergence check
+
+    //! Linear iterations of the correction solves of the last Newton iteration.
+    int extra_linear_iterations_ = 0;
+
+    //! Maximum over the interior cells of the CNV-scaled entries of v.
+    Scalar maxCnvScaled_(const BVector& v, const std::vector<Scalar>& dtOverPv) const;
+
+    //! Correction solves until the CNV-scaled linear residual b0 - A x is reduced by
+    //! --linear-local-residual-reduction.
+    void correctLocalLinearResidual_(BVector& x, const BVector& b0);
+
     BlackoilModelConvergenceMonitor<Scalar> conv_monitor_;
 
 private:
