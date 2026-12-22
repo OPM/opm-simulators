@@ -145,71 +145,87 @@ public:
                                                  const Evaluation& diffusivity,
                                                  const EvaluationArray& effectiveDiffusionCoefficient)
     {
+        for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+            addPhaseDiffusiveFlux(flux, inIq, exIq, phaseIdx, diffusivity,
+                                  effectiveDiffusionCoefficient);
+        }
+    }
+
+    /*!
+     * \brief Adds the diffusive component fluxes in a single phase.
+     */
+    template<class IntensiveQuantities, class EvaluationArray, class RateVectorT>
+    OPM_HOST_DEVICE static void
+    addPhaseDiffusiveFlux(RateVectorT& flux,
+                          const IntensiveQuantities& inIq,
+                          const IntensiveQuantities& exIq,
+                          const unsigned phaseIdx,
+                          const Evaluation& diffusivity,
+                          const EvaluationArray& effectiveDiffusionCoefficient)
+    {
         const FluidSystem& fsys = inIq.getFluidSystem();
 
         const auto& inFs = inIq.fluidState();
         const auto& exFs = exIq.fluidState();
 
-        for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
-            if (!fsys.phaseIsActive(phaseIdx)) {
-                continue;
-            }
-
-            // No diffusion in the gas phase in a water + gas system.
-            if (fsys.gasPhaseIdx == phaseIdx && !fsys.phaseIsActive(fsys.oilPhaseIdx)) {
-                continue;
-            }
-
-            // Arithmetic mean of the phase's b factor weighted by saturation.
-            Evaluation bSAvg = inFs.saturation(phaseIdx) * inFs.invB(phaseIdx);
-            bSAvg += Toolbox::value(exFs.saturation(phaseIdx)) * Toolbox::value(exFs.invB(phaseIdx));
-            bSAvg /= 2;
-
-            // phase not present, skip
-            if (bSAvg < 1.0e-6) {
-                continue;
-            }
-
-            Evaluation rIn;
-            Scalar rEx;
-            unsigned solutePhaseIdx;
-            if (phaseIdx == fsys.waterPhaseIdx && fsys.enableDissolvedGasInWater()) {
-                rIn = inFs.Rsw();
-                rEx = Toolbox::value(exFs.Rsw());
-                solutePhaseIdx = fsys.gasPhaseIdx;
-            }
-            else if (phaseIdx == fsys.oilPhaseIdx && fsys.enableDissolvedGas()
-                     && fsys.phaseIsActive(fsys.gasPhaseIdx)) {
-                rIn = inFs.Rs();
-                rEx = Toolbox::value(exFs.Rs());
-                solutePhaseIdx = fsys.gasPhaseIdx;
-            }
-            else if (phaseIdx == fsys.gasPhaseIdx && fsys.enableVaporizedWater()) {
-                rIn = inFs.Rvw();
-                rEx = Toolbox::value(exFs.Rvw());
-                solutePhaseIdx = fsys.waterPhaseIdx;
-            }
-            else if (phaseIdx == fsys.gasPhaseIdx && fsys.enableVaporizedOil()) {
-                rIn = inFs.Rv();
-                rEx = Toolbox::value(exFs.Rv());
-                solutePhaseIdx = fsys.oilPhaseIdx;
-            }
-            else {
-                continue;
-            }
-
-            const unsigned solventCompIdx = fsys.solventComponentIndex(phaseIdx);
-            const unsigned soluteCompIdx = fsys.soluteComponentIndex(phaseIdx);
-            const auto ratios = BlackOil::diffusionDensityRatios<Scalar>(
-                fsys, phaseIdx, solutePhaseIdx, inFs.pvtRegionIndex(), exFs.pvtRegionIndex(),
-                use_mole_fraction_);
-
-            const Evaluation factor = ratios.fluxFactor(bSAvg * diffusivity, rIn, rEx);
-            flux[conti0EqIdx + fsys.canonicalToActiveCompIdx(solventCompIdx)] -=
-                factor * effectiveDiffusionCoefficient[phaseIdx][solventCompIdx];
-            flux[conti0EqIdx + fsys.canonicalToActiveCompIdx(soluteCompIdx)] +=
-                ratios.face * factor * effectiveDiffusionCoefficient[phaseIdx][soluteCompIdx];
+        if (!fsys.phaseIsActive(phaseIdx)) {
+            return;
         }
+
+        // No diffusion in the gas phase in a water + gas system.
+        if (fsys.gasPhaseIdx == phaseIdx && !fsys.phaseIsActive(fsys.oilPhaseIdx)) {
+            return;
+        }
+
+        // Arithmetic mean of the phase's b factor weighted by saturation.
+        Evaluation bSAvg = inFs.saturation(phaseIdx) * inFs.invB(phaseIdx);
+        bSAvg += Toolbox::value(exFs.saturation(phaseIdx)) * Toolbox::value(exFs.invB(phaseIdx));
+        bSAvg /= 2;
+
+        // phase not present, skip
+        if (bSAvg < 1.0e-6) {
+            return;
+        }
+
+        Evaluation rIn;
+        Scalar rEx;
+        unsigned solutePhaseIdx;
+        if (phaseIdx == fsys.waterPhaseIdx && fsys.enableDissolvedGasInWater()) {
+            rIn = inFs.Rsw();
+            rEx = Toolbox::value(exFs.Rsw());
+            solutePhaseIdx = fsys.gasPhaseIdx;
+        }
+        else if (phaseIdx == fsys.oilPhaseIdx && fsys.enableDissolvedGas()
+                 && fsys.phaseIsActive(fsys.gasPhaseIdx)) {
+            rIn = inFs.Rs();
+            rEx = Toolbox::value(exFs.Rs());
+            solutePhaseIdx = fsys.gasPhaseIdx;
+        }
+        else if (phaseIdx == fsys.gasPhaseIdx && fsys.enableVaporizedWater()) {
+            rIn = inFs.Rvw();
+            rEx = Toolbox::value(exFs.Rvw());
+            solutePhaseIdx = fsys.waterPhaseIdx;
+        }
+        else if (phaseIdx == fsys.gasPhaseIdx && fsys.enableVaporizedOil()) {
+            rIn = inFs.Rv();
+            rEx = Toolbox::value(exFs.Rv());
+            solutePhaseIdx = fsys.oilPhaseIdx;
+        }
+        else {
+            return;
+        }
+
+        const unsigned solventCompIdx = fsys.solventComponentIndex(phaseIdx);
+        const unsigned soluteCompIdx = fsys.soluteComponentIndex(phaseIdx);
+        const auto ratios = BlackOil::diffusionDensityRatios<Scalar>(
+            fsys, phaseIdx, solutePhaseIdx, inFs.pvtRegionIndex(), exFs.pvtRegionIndex(),
+            use_mole_fraction_);
+
+        const Evaluation factor = ratios.fluxFactor(bSAvg * diffusivity, rIn, rEx);
+        flux[conti0EqIdx + fsys.canonicalToActiveCompIdx(solventCompIdx)] -=
+            factor * effectiveDiffusionCoefficient[phaseIdx][solventCompIdx];
+        flux[conti0EqIdx + fsys.canonicalToActiveCompIdx(soluteCompIdx)] +=
+            ratios.face * factor * effectiveDiffusionCoefficient[phaseIdx][soluteCompIdx];
     }
 
     template<class IntensiveQuantities,class EvaluationArray>

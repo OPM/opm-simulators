@@ -163,45 +163,62 @@ public:
         }
 
         for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
-            if (!FluidSystem::phaseIsActive(phaseIdx)) {
-                continue;
-            }
-
-            // adding dispersion in the gas phase leads to
-            // convergence issues and unphysical results.
-            // we disable dispersion in the gas phase for now
-            if (FluidSystem::gasPhaseIdx == phaseIdx) {
-                continue;
-            }
-
-            Evaluation rIn;
-            Scalar rEx;
-            if (phaseIdx == FluidSystem::waterPhaseIdx && FluidSystem::enableDissolvedGasInWater()) {
-                rIn = inFs.Rsw();
-                rEx = Toolbox::value(exFs.Rsw());
-            }
-            else if (phaseIdx == FluidSystem::oilPhaseIdx && FluidSystem::enableDissolvedGas()
-                     && FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)) {
-                rIn = inFs.Rs();
-                rEx = Toolbox::value(exFs.Rs());
-            }
-            else {
-                continue;
-            }
-
-            const auto ratios = BlackOil::diffusionDensityRatios<Scalar>(
-                inIq.getFluidSystem(), phaseIdx, FluidSystem::gasPhaseIdx,
-                inFs.pvtRegionIndex(), exFs.pvtRegionIndex(), /*useMoleFraction=*/false);
-            const Evaluation bAvg = (inFs.invB(phaseIdx) + Toolbox::value(exFs.invB(phaseIdx))) / 2;
-            const Evaluation factor = ratios.fluxFactor(
-                bAvg * normVelocityAvg[phaseIdx] * dispersivity, rIn, rEx);
-
-            const unsigned solventCompIdx = FluidSystem::solventComponentIndex(phaseIdx);
-            const unsigned soluteCompIdx = FluidSystem::soluteComponentIndex(phaseIdx);
-            flux[conti0EqIdx + FluidSystem::canonicalToActiveCompIdx(solventCompIdx)] -= factor;
-            flux[conti0EqIdx + FluidSystem::canonicalToActiveCompIdx(soluteCompIdx)] +=
-                ratios.face * factor;
+            addPhaseDispersiveFlux(flux, inIq, exIq, phaseIdx, dispersivity, normVelocityAvg);
         }
+    }
+
+    /*!
+     * \brief Adds the dispersive component fluxes in a single phase.
+     */
+    template<class IntensiveQuantities, class VelocityArray>
+    static void addPhaseDispersiveFlux(RateVector& flux,
+                                       const IntensiveQuantities& inIq,
+                                       const IntensiveQuantities& exIq,
+                                       const unsigned phaseIdx,
+                                       const Evaluation& dispersivity,
+                                       const VelocityArray& normVelocityAvg)
+    {
+        const auto& inFs = inIq.fluidState();
+        const auto& exFs = exIq.fluidState();
+
+        if (!FluidSystem::phaseIsActive(phaseIdx)) {
+            return;
+        }
+
+        // adding dispersion in the gas phase leads to
+        // convergence issues and unphysical results.
+        // we disable dispersion in the gas phase for now
+        if (FluidSystem::gasPhaseIdx == phaseIdx) {
+            return;
+        }
+
+        Evaluation rIn;
+        Scalar rEx;
+        if (phaseIdx == FluidSystem::waterPhaseIdx && FluidSystem::enableDissolvedGasInWater()) {
+            rIn = inFs.Rsw();
+            rEx = Toolbox::value(exFs.Rsw());
+        }
+        else if (phaseIdx == FluidSystem::oilPhaseIdx && FluidSystem::enableDissolvedGas()
+                 && FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)) {
+            rIn = inFs.Rs();
+            rEx = Toolbox::value(exFs.Rs());
+        }
+        else {
+            return;
+        }
+
+        const auto ratios = BlackOil::diffusionDensityRatios<Scalar>(
+            inIq.getFluidSystem(), phaseIdx, FluidSystem::gasPhaseIdx,
+            inFs.pvtRegionIndex(), exFs.pvtRegionIndex(), /*useMoleFraction=*/false);
+        const Evaluation bAvg = (inFs.invB(phaseIdx) + Toolbox::value(exFs.invB(phaseIdx))) / 2;
+        const Evaluation factor = ratios.fluxFactor(
+            bAvg * normVelocityAvg[phaseIdx] * dispersivity, rIn, rEx);
+
+        const unsigned solventCompIdx = FluidSystem::solventComponentIndex(phaseIdx);
+        const unsigned soluteCompIdx = FluidSystem::soluteComponentIndex(phaseIdx);
+        flux[conti0EqIdx + FluidSystem::canonicalToActiveCompIdx(solventCompIdx)] -= factor;
+        flux[conti0EqIdx + FluidSystem::canonicalToActiveCompIdx(soluteCompIdx)] +=
+            ratios.face * factor;
     }
 };
 
