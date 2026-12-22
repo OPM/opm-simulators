@@ -673,6 +673,11 @@ namespace Opm
         const auto imode_orig = ws.injection_cmode;
         // keep the well state to be able to restore it if the solve fails badly
         const auto ws_before_solve = ws;
+        // and the status, to be able to repeat the solve without damping
+        const auto well_status_before_solve = this->wellStatus_;
+        const auto operability_before_solve = this->operability_status_;
+        this->solve_damping_.resetUsed();
+        const auto damping_allowed = this->solve_damping_.allow();
         bool converged = false;
         bool solve_threw = false;
         try {
@@ -715,6 +720,23 @@ namespace Opm
             } catch (const NumericalProblem&) {
                 // keep the cached equations, the next solve of the well handles non-finite values
             }
+        }
+        // The damping must not be the reason that a well cannot be solved. If a solve with damping failed,
+        // repeat it without damping from the same start.
+        if (!converged && this->solve_damping_.repeatUndamped()) {
+            deferred_logger.debug(fmt::format("    Well {} did not converge with damping, solving it again without", this->name()));
+            well_state.well(this->indexOfWell()) = ws_before_solve;
+            this->wellStatus_ = well_status_before_solve;
+            this->operability_status_ = operability_before_solve;
+            try {
+                this->updatePrimaryVariables(groupStateHelper);
+                this->assembleWellEqWithoutIteration(simulator, groupStateHelper, dt, inj_controls, prod_controls,
+                                                     well_state, /*solving_with_zero_rate=*/false);
+            } catch (const NumericalProblem&) {
+                // keep the cached equations, as above
+            }
+            const auto undamped = this->solve_damping_.suspend();
+            return this->iterateWellEquations(simulator, dt, groupStateHelper, well_state);
         }
         if (converged) {
             // Add debug info for switched controls
@@ -952,6 +974,12 @@ namespace Opm
             }
         }
 
+        if (!converged && this->solve_damping_.repeatUndamped()) {
+            // First repeat the solve without damping, see iterateWellEquations(). Only if that fails
+            // too, use explicit fractions or stop the well.
+            return false;
+        }
+
         if (!converged) {
             // Well did not converge, switch to explicit fractions
             this->operability_status_.use_vfpexplicit = true;
@@ -991,6 +1019,49 @@ namespace Opm
         this->operability_status_.can_obtain_bhp_with_thp_limit = !this->wellIsStopped();
         this->operability_status_.obey_thp_limit_under_bhp_limit = !this->wellIsStopped();
         return converged;
+    }
+
+    template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    underThpControl(const WellStateType& well_state) const
+    {
+        const auto& ws = well_state.well(this->index_of_well_);
+        return this->isInjector() ? ws.injection_cmode == Well::InjectorCMode::THP
+                                  : ws.production_cmode == Well::ProducerCMode::THP;
+    }
+
+    template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    isFarFromUnstableRates(const WellStateType& well_state,
+                           const SummaryState& summary_state) const
+    {
+        if (!this->isProducer()) {
+            return true;
+        }
+        // Next to the first unstable rate the Newton step is very long. A factor two is well away from it.
+        constexpr Scalar part_of_rates = 0.5;
+        auto rates = well_state.well(this->index_of_well_).surface_rates;
+        this->adaptRatesForVFP(rates);
+        for (auto& rate : rates) {
+            rate *= part_of_rates;
+        }
+        // the stability test needs three phases
+        return rates.size() != 3
+            || WellBhpThpCalculator(*this).isStableSolution(well_state, this->well_ecl_, rates, summary_state);
+    }
+
+    template<typename TypeTag>
+    typename WellInterface<TypeTag>::Scalar
+    WellInterface<TypeTag>::
+    dampingFactor(const Scalar residual_norm,
+                  const WellStateType& well_state,
+                  const SummaryState& summary_state)
+    {
+        return this->solve_damping_.inverseDelta(residual_norm,
+                                                 [this, &well_state, &summary_state]
+                                                 { return this->isFarFromUnstableRates(well_state, summary_state); });
     }
 
     template<typename TypeTag>

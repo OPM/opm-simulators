@@ -591,12 +591,15 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_upwindtransportmatrix.cpp
   tests/test_vfpproperties.cpp
   tests/test_SystemCprwPressureStage.cpp
+  tests/test_msw_far_pressure.cpp
   tests/test_MswCprWellDiagonal.cpp
   tests/test_WellMatrixMerger.cpp
   tests/test_WellPerformanceEventTracker.cpp
   tests/test_WaterSatfuncConsistencyChecks.cpp
   tests/test_wellmodel.cpp
   tests/test_wellprodindexcalculator.cpp
+  tests/test_wellsolvedamping.cpp
+  tests/test_wellsolvedamping_solution.cpp
   tests/test_wellstate.cpp
 )
 
@@ -774,12 +777,14 @@ list (APPEND TEST_DATA_FILES
   tests/SOURCE_ENERGY.DATA
   tests/VFPPROD1
   tests/VFPPROD2
+  tests/MSW_FAR_PRESSURE.DATA
   tests/msw.data
   tests/TEMP_SOURCE_HEAT.DATA
   tests/TESTTIMER.DATA
   tests/TESTWELLMODEL.DATA
   tests/WELL_ENERGY_COUPLING.DATA
   tests/WELL_ENERGY_COUPLING_3P.DATA
+  tests/WELL_SOLVE_DAMPING.DATA
   tests/liveoil.DATA
   tests/capillary.DATA
   tests/capillary_overlap.DATA
@@ -1506,6 +1511,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/wells/WellInterfaceIndices.hpp
   opm/simulators/wells/WellPerformanceEventTracker.hpp
   opm/simulators/wells/WellProdIndexCalculator.hpp
+  opm/simulators/wells/WellSolveDamping.hpp
   opm/simulators/wells/WellSolveRecovery.hpp
   opm/simulators/wells/WellState.hpp
   opm/simulators/wells/WellTest.hpp
