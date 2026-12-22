@@ -16,7 +16,7 @@
 */
 /*!
  * \file
- * \brief The well head pressure of a well with a pressure loss from WVFPDP.
+ * \brief The pressure loss of WVFPDP must act as the same loss inside the lift table.
  */
 #define BOOST_TEST_MODULE Wvfpdp
 #include "SimulatorFixture.hpp"
@@ -34,6 +34,7 @@
 #include <opm/simulators/flow/FlowProblemBlackoil.hpp>
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 #include <opm/simulators/wells/StandardWell.hpp>
+#include <opm/simulators/wells/VFPHelpers.hpp>
 #include <opm/simulators/wells/VFPProperties.hpp>
 #include <opm/simulators/wells/WellBhpThpCalculator.hpp>
 #include <opm/simulators/wells/WellInterface.hpp>
@@ -43,6 +44,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -80,6 +82,18 @@ Opm::VFPProdTable tableWithData(const Opm::VFPProdTable& table, const std::vecto
             data};
 }
 
+// The table with the pressure loss added to each of its values.
+Opm::VFPProdTable tableWithLoss(const Opm::VFPProdTable& table, const Opm::WVFPDP& loss)
+{
+    auto data = table.getTable();
+    const auto& thp = table.getTHPAxis();
+    const std::size_t values_per_thp = data.size() / thp.size();
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        data[i] += loss.getPressureLoss(data[i], thp[i / values_per_thp]);
+    }
+    return tableWithData(table, data);
+}
+
 // The table with a bottom hole pressure that hardly depends on the lowest well head pressures.
 Opm::VFPProdTable tableWithFlatStart(const Opm::VFPProdTable& table)
 {
@@ -95,7 +109,7 @@ Opm::VFPProdTable tableWithFlatStart(const Opm::VFPProdTable& table)
 constexpr double cubicMetrePerDay = Opm::unit::cubic(Opm::unit::meter) / Opm::unit::day;
 
 // GLIFT1.DATA, report step 5: B-1H has a VFP table and a THP limit of 30 bar.
-// Its pressure loss is given by WVFPDP.
+// Its pressure loss is given by WVFPDP or is part of the table.
 class Producer
 {
 public:
@@ -126,15 +140,24 @@ public:
         if (flat_start) {
             table_ = tableWithFlatStart(table_);
         }
+        table_with_loss_ = tableWithLoss(table_, *loss_);
         const std::vector<std::reference_wrapper<const Opm::VFPInjTable>> no_tables{};
         plain_ = std::make_unique<VFPProperties>(
             no_tables, std::vector{std::cref(table_)}, wellState());
+        with_loss_ = std::make_unique<VFPProperties>(
+            no_tables, std::vector{std::cref(table_with_loss_)}, wellState());
     }
 
     void lossFromKeyword()
     {
         (well_->*WellAccess::ecl).updateWVFPDP(loss_);
         well_->setVFPProperties(plain_.get());
+    }
+
+    void lossInTable()
+    {
+        (well_->*WellAccess::ecl).updateWVFPDP(std::make_shared<Opm::WVFPDP>());
+        well_->setVFPProperties(with_loss_.get());
     }
 
     // The well head pressure of the well under rate control.
@@ -165,6 +188,27 @@ public:
                                                 /*rho=*/800.0, wellModel().groupStateHelper().deferredLogger());
     }
 
+    // The slope of the lift curve without the pressure loss of WVFPDP.
+    double slope(const std::vector<double>& rates)
+    {
+        return Opm::VFPHelpers<double>::bhp(table_,
+                                            rates[IndexTraits::waterPhaseIdx],
+                                            rates[IndexTraits::oilPhaseIdx],
+                                            rates[IndexTraits::gasPhaseIdx],
+                                            well_->getTHPConstraint(summaryState()),
+                                            well_->getALQ(wellState()),
+                                            0.0, 0.0, false).dflo;
+    }
+
+    // Whether the well is stable with an inflow that falls by productivity * dbhp.
+    bool isStable(const std::vector<double>& rates, const double productivity)
+    {
+        auto& ipr_b = wellState().well("B-1H").implicit_ipr_b;
+        std::ranges::fill(ipr_b, 0.0);
+        ipr_b[well_->phaseUsage().canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx)] = productivity;
+        return calculator().isStableSolution(wellState(), well_->wellEcl(), rates, summaryState());
+    }
+
 private:
     using VFPProperties = Opm::VFPProperties<double, IndexTraits>;
 
@@ -179,7 +223,9 @@ private:
     std::shared_ptr<Opm::WVFPDP> loss_;
     Opm::WellInterface<TypeTag>* well_{nullptr};
     Opm::VFPProdTable table_;
+    Opm::VFPProdTable table_with_loss_;
     std::unique_ptr<VFPProperties> plain_;
+    std::unique_ptr<VFPProperties> with_loss_;
 };
 
 // Rates of a producer with 20 % water and a gas-oil ratio of 120.
@@ -211,4 +257,47 @@ BOOST_AUTO_TEST_CASE(ThpFromBhp)
             }
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(BhpAndDerivatives)
+{
+    Producer producer;
+    for (const double liquid : liquidRates) {
+        producer.lossFromKeyword();
+        const auto bhp_keyword = producer.bhp(production(liquid));
+        producer.lossInTable();
+        const auto bhp_table = producer.bhp(production(liquid));
+        BOOST_TEST_CONTEXT("liquid rate " << liquid)
+        {
+            BOOST_CHECK_CLOSE(bhp_keyword.value(), bhp_table.value(), 1e-8);
+            for (int phase = 0; phase < 3; ++phase) {
+                BOOST_CHECK_CLOSE(bhp_keyword.derivative(phase), bhp_table.derivative(phase), 1e-6);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(StablePartOfLiftCurve)
+{
+    Producer producer;
+    int num_falling = 0;
+    for (const double liquid : liquidRates) {
+        const auto rates = production(liquid);
+        const double slope = producer.slope(rates);
+        if (slope >= 0.0) {
+            continue;
+        }
+        ++num_falling;
+        // WVFPDP doubles the slope. The inflow has to be steeper than that.
+        for (const double factor : {1.5, 2.5}) {
+            const double productivity = 1.0 / (factor * std::abs(slope));
+            producer.lossFromKeyword();
+            const bool stable_keyword = producer.isStable(rates, productivity);
+            producer.lossInTable();
+            const bool stable_table = producer.isStable(rates, productivity);
+            BOOST_CHECK_EQUAL(stable_keyword, stable_table);
+            BOOST_CHECK_EQUAL(stable_table, factor > 2.0);
+        }
+    }
+    BOOST_CHECK_GT(num_falling, 0);
 }
