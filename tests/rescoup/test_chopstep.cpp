@@ -415,4 +415,35 @@ BOOST_AUTO_TEST_CASE(ChopAtNonIntegerElapsedTimeLaterSlaveStart)
     }
 }
 
+BOOST_AUTO_TEST_CASE(SlaveReportStepEndWithinDateTolerance)
+{
+    // A slave sums the sync steps it receives from the start of its report step. After sync steps
+    // that are not whole seconds, the sum can end a fraction of a microsecond before the report
+    // step end (about 2e-8 seconds in TEST2A_GL_WD_OWN_FLOW with
+    // --solver-max-time-step-in-days=1.08333). The master compares epoch dates and takes the
+    // slave's report date as reached; the slave must do the same, or the master answers with sync
+    // steps of length zero forever.
+    using Opm::ReservoirCoupling::Seconds;
+    using Opm::ReservoirCoupling::syncStepEndsReportStep;
+    const double start_date = getStartDate();
+    const double day = 60*60*24;
+    const double step_end_time = 120*day;
+    const double sync_step = 0.75009*day;
+    {
+        const double elapsed_time = step_end_time - sync_step - 2e-8;
+        // Compared as elapsed times, the step does not end the report step,
+        BOOST_CHECK(!Seconds::compare_gt_or_eq(elapsed_time + sync_step, step_end_time));
+        // but compared as epoch dates, as the master compares them, it does.
+        BOOST_CHECK(syncStepEndsReportStep(start_date, elapsed_time, sync_step, step_end_time));
+    }
+    // A step that ends clearly before the end of the report step does not end it
+    BOOST_CHECK(!syncStepEndsReportStep(start_date, step_end_time - sync_step - 1e-3,
+                                        sync_step, step_end_time));
+    // Steps that end at or after the end of the report step end it
+    BOOST_CHECK(syncStepEndsReportStep(start_date, step_end_time - sync_step,
+                                       sync_step, step_end_time));
+    BOOST_CHECK(syncStepEndsReportStep(start_date, step_end_time - sync_step + 1.0,
+                                       sync_step, step_end_time));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

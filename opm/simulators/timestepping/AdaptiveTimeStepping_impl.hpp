@@ -871,6 +871,9 @@ runStepReservoirCouplingSlave_()
     double step_end_time = current_time + original_time_step;
     const double report_step_start_time = current_time;
     int report_step_substep_offset = 0;
+    // Epoch date of the start, to detect the end of the report step as the master does
+    // (see ReservoirCoupling::syncStepEndsReportStep()).
+    const double start_date = boost::posix_time::to_time_t(this->simulator_timer_.startDateTime());
     SimulatorReport report;
     auto report_step_idx = this->simulator_timer_.currentStepNum();
     if (report_step_idx == 0 && iteration == 0) {
@@ -902,8 +905,8 @@ runStepReservoirCouplingSlave_()
         substep_timer.setReportStepStartTime(report_step_start_time);
         substep_timer.setReportStepTotalTime(step_end_time);
         substep_timer.setReportStepSubstepOffset(report_step_substep_offset);
-        const bool final_step = ReservoirCoupling::Seconds::compare_gt_or_eq(
-            current_time + timestep, step_end_time
+        const bool final_step = ReservoirCoupling::syncStepEndsReportStep(
+            start_date, current_time, timestep, step_end_time
         );
         // Mark this as the first substep of the "sync" timestep. This flag controls
         // whether master-slave data exchange should occur in beginTimeStep() in the well model.
