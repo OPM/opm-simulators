@@ -79,10 +79,18 @@ RateType TargetCalculator<Scalar, IndexTraits>::calcModeRateFromRates(const Rate
         return rates[pos];
     }
     case Group::ProductionCMode::LRAT: {
-        // TODO: do need both oil and water activate to use LRAT?
-        assert(pu.phaseIsActive(IndexTraits::oilPhaseIdx));
-        assert(pu.phaseIsActive(IndexTraits::waterPhaseIdx));
+        // Oil plus water, either of which may be inactive (e.g. oil in a
+        // gas-water run).
+        const bool oil_active = pu.phaseIsActive(IndexTraits::oilPhaseIdx);
+        const bool water_active = pu.phaseIsActive(IndexTraits::waterPhaseIdx);
+        assert(oil_active || water_active);
+        if (!oil_active) {
+            return rates[pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx)];
+        }
         const int opos = pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx);
+        if (!water_active) {
+            return rates[opos];
+        }
         const int wpos = pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx);
         return rates[opos] + rates[wpos];
     }
