@@ -510,8 +510,10 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_constant_flux_aquifer_heat.cpp
   tests/test_convergenceoutputconfiguration.cpp
   tests/test_convergencereport.cpp
+  tests/test_cubicflash.cpp
   tests/test_deferredlogger.cpp
   tests/test_dilu.cpp
+  tests/test_finiteresidualmetrics.cpp
   tests/test_group_control_retention.cpp
   tests/test_group_higher_constraints.cpp
   tests/test_injection_rate_scaling.cpp
@@ -951,6 +953,8 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/models/common/diffusionmodule.hh
   opm/models/common/directionalmobility.hh
   opm/models/common/energymodule.hh
+  opm/models/common/enthalpyenergyterms.hh
+  opm/models/common/finiteresidualmetrics.hh
   opm/models/common/flux.hh
   opm/models/common/forchheimerfluxmodule.hh
   opm/models/common/multiphasebaseextensivequantities.hh
@@ -1089,6 +1093,15 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/models/parallel/tasklets.hpp
   opm/models/parallel/threadedentityiterator.hh
   opm/models/parallel/threadmanager.hpp
+  opm/models/ph/cubicflash.hh
+  opm/models/ph/phflash.hh
+  opm/models/ph/phindices.hh
+  opm/models/ph/phintensivequantities.hh
+  opm/models/ph/phlocalresidual.hh
+  opm/models/ph/phmodel.hh
+  opm/models/ph/phnewtonmethod.hh
+  opm/models/ph/phprimaryvariables.hh
+  opm/models/ph/phratevector.hh
   opm/models/ptflash/flashcompositionstep.hh
   opm/models/ptflash/flashindices.hh
   opm/models/ptflash/flashintensivequantities.hh
@@ -1160,6 +1173,8 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/NonlinearSystem_impl.hpp
   opm/simulators/flow/NonlinearSystemCompositional.hpp
   opm/simulators/flow/NonlinearSystemCompositional_impl.hpp
+  opm/simulators/flow/NonlinearSystemPh.hpp
+  opm/simulators/flow/NonlinearSystemPh_impl.hpp
   opm/simulators/flow/CnvRelaxation.hpp
   opm/simulators/flow/CO2H2Container.hpp
   opm/simulators/flow/CollectDataOnIORank.hpp
@@ -1199,6 +1214,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/FlowProblemCompProperties.hpp
   opm/simulators/flow/FlowProblemNohystTypeTag.hpp
   opm/simulators/flow/FlowProblemParameters.hpp
+  opm/simulators/flow/FlowProblemPh.hpp
   opm/simulators/flow/FlowProblemTPSA.hpp
   opm/simulators/flow/FlowsContainer.hpp
   opm/simulators/flow/FlowUtils.hpp
@@ -1229,6 +1245,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/NumericalAquiferEquilibrationCheck.hpp
   opm/simulators/flow/OutputBlackoilModule.hpp
   opm/simulators/flow/OutputCompositionalModule.hpp
+  opm/simulators/flow/OutputPhModule.hpp
   opm/simulators/flow/OutputExtractor.hpp
   opm/simulators/flow/partitionCells.hpp
   opm/simulators/flow/PolyhedralGridVanguard.hpp
