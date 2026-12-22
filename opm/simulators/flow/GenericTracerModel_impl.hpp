@@ -52,9 +52,12 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -479,33 +482,209 @@ linearSolveReorder_(const TracerMatrix& M, std::vector<TracerVector>& x, std::ve
         v = 0.0;
     }
 
-    // A fallback to the ISTL solver communicates, so all ranks must agree on the result
-    bool solved = true;
+    // Solve reorder system with UpwindTransportSolver (in parallel or serial)
+    if (gridView_.comm().size() > 1) {
+        return linearSolveReorderParallel_(M, x, b);
+    }
+    return linearSolveReorderSerial_(M, x, b);
+}
+
+template<class Grid, class GridView, class DofMapper, class Stencil, class FluidSystem, class Scalar>
+bool GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
+linearSolveReorderSerial_(const TracerMatrix& M, std::vector<TracerVector>& x,
+                          std::vector<TracerVector>& b)
+{
     try {
-        const auto statistics = solveReordered(M, b, x);
+        const UpwindTransportSolver<TracerMatrix> solver(M);
+        const auto statistics = solver.solve(b, x);
         OpmLog::debug(fmt::format("Tracer reorder solver: {} components, {} loops, "
                                   "largest component {} cells, {} Gauss-Seidel sweeps",
                                   statistics.numComponents,
                                   statistics.numLoops,
                                   statistics.largestComponent,
                                   statistics.maxIterations));
+        return true;
     }
     catch (const std::runtime_error& e) {
         OpmLog::warning(fmt::format("Tracer reorder solver failed: {}", e.what()));
-        solved = false;
-    }
-    const auto& comm = gridView_.comm();
-    if (comm.min(static_cast<int>(solved)) == 0) {
         return false;
     }
+}
 
+template<class Grid, class GridView, class DofMapper, class Stencil, class FluidSystem, class Scalar>
+bool GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
+linearSolveReorderParallel_(const TracerMatrix& M, std::vector<TracerVector>& x,
+                            std::vector<TracerVector>& b)
+{
+    // Each rank solves its own cells, with the inflow from other ranks from the previous pass.
+    // Passes repeat until that inflow stops changing; later passes re-solve only affected cells.
+    const auto& comm = gridView_.comm();
+    constexpr int blockSize = TracerVector::block_type::dimension;
+    const std::size_t numValues = blockSize * b.size();
+
+    // The right-hand side of a pass: b with the overlap values of the previous pass. b itself is
+    // kept unchanged, since the ISTL fallback uses it.
+    std::vector<TracerVector> rhs = b;
+
+    // Reduced over the ranks after each pass: whether any rank failed, then per value (right-hand
+    // side and block component) the largest change of the feeding rows and the largest value
+    std::vector<Scalar> reduced(1 + 2 * numValues);
+    const auto change = [&](const std::size_t i) -> Scalar& { return reduced[1 + i]; };
+    const auto scale = [&](const std::size_t i) -> Scalar& { return reduced[1 + numValues + i]; };
+
+    // For the passes after the first: per cell the values that the cells depending on it were
+    // last solved with, the overlap rows to re-solve from, and the changes that are not passed on
+    std::vector<TracerVector> propagated;
+    std::vector<int> changedRows;
+    std::vector<Scalar> thresholds(numValues);
+    const auto movedBeyondThreshold = [&](const int row) {
+        for (std::size_t q = 0; q < b.size(); ++q) {
+            for (int a = 0; a < blockSize; ++a) {
+                const Scalar delta = std::abs(x[q][row][a] - propagated[q][row][a]);
+                if (delta > thresholds[q * blockSize + a]) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    // The cells are ordered once, for all passes: the matrix does not change between them. A
+    // failure is handled like a failed solve, so that all ranks still take part in every pass.
+    std::optional<UpwindTransportSolver<TracerMatrix>> solver;
+    try {
+        solver.emplace(M);
+    }
+    catch (const std::runtime_error& e) {
+        OpmLog::warning(fmt::format("Tracer reorder solver failed: {}", e.what()));
+    }
+
+    // The overlap rows that flow into owned cells ("feeding" rows): only these affect the owned
+    // cells, so only they are checked for changes. Empty if the solver failed, as then all ranks
+    // stop after the first pass.
+    std::vector<int> feedingRows;
+    if (solver) {
+        feedingRows = solver->rowsWithDependents(overlapRows_);
+    }
+
+    // Outer block Jacobi loop between the ranks: one local solve and overlap exchange per pass
+    UpwindTransportStatistics statistics;
+    std::size_t numResolvedCells = 0;
+    int passes = 1;
+    for (int pass = 1; pass <= reorderMaxOuterIterations_; ++pass) {
+        for (std::size_t q = 0; q < b.size(); ++q) {
+            for (const int row : overlapRows_) {
+                rhs[q][row] = x[q][row];
+            }
+        }
+
+        // A failure on one rank must not leave the other ranks waiting, so all ranks agree on
+        // the result before they return
+        bool solved = solver.has_value();
+        if (solved) {
+            try {
+                if (pass == 1) {
+                    statistics = solver->solve(rhs, x);
+                    propagated = x;
+                } else {
+                    // The values of x on entry are the initial guess of the Gauss-Seidel sweeps
+                    // over large flow loops: the solution of the previous pass
+                    changedRows.clear();
+                    for (const int row : feedingRows) {
+                        if (movedBeyondThreshold(row)) {
+                            changedRows.push_back(row);
+                        }
+                    }
+                    const auto passStatistics
+                        = solver->solveChanged(rhs, x, propagated, changedRows, thresholds);
+                    numResolvedCells += passStatistics.numSolvedCells;
+                    statistics.maxIterations = std::max(statistics.maxIterations,
+                                                        passStatistics.maxIterations);
+                }
+            }
+            catch (const std::runtime_error& e) {
+                OpmLog::warning(fmt::format("Tracer reorder solver failed: {}", e.what()));
+                solved = false;
+            }
+        }
+
+        // Sync solution on the overlap cells
+        syncOverlap_(x);
+
+        // Local failure flag, change of the feeding rows and solution scale, then max over ranks
+        std::ranges::fill(reduced, Scalar{0});
+        reduced[0] = solved ? 0 : 1;
+        for (std::size_t q = 0; q < b.size(); ++q) {
+            for (int a = 0; a < blockSize; ++a) {
+                const std::size_t i = q * blockSize + a;
+                for (const int row : feedingRows) {
+                    change(i) = std::max(change(i), std::abs(x[q][row][a] - rhs[q][row][a]));
+                }
+                for (const auto& block : x[q]) {
+                    scale(i) = std::max(scale(i), std::abs(block[a]));
+                }
+            }
+        }
+        comm.max(reduced.data(), static_cast<int>(reduced.size()));
+
+        // Any rank failed: all ranks fall back to ISTL together
+        if (reduced[0] != 0) {
+            return false;
+        }
+
+        // Converged when the feeding rows changed by at most the tolerance relative to the scale
+        bool converged = true;
+        for (std::size_t i = 0; i < numValues; ++i) {
+            converged = converged && change(i) <= reorderOuterTolerance_ * scale(i);
+        }
+        if (converged) {
+            passes = pass;
+            break;
+        }
+        // Smaller changes are not passed on in the next pass
+        for (std::size_t i = 0; i < numValues; ++i) {
+            thresholds[i] = reorderOuterTolerance_ * scale(i);
+        }
+
+        // Give up at the pass limit
+        if (pass == reorderMaxOuterIterations_) {
+            Scalar largestRelativeChange = 0;
+            for (std::size_t i = 0; i < numValues; ++i) {
+                if (scale(i) > 0) {
+                    largestRelativeChange = std::max(largestRelativeChange, change(i) / scale(i));
+                }
+            }
+            OpmLog::warning(fmt::format("Tracer reorder solver: the overlap cells did not converge "
+                                        "in {} passes, the largest relative change in the last "
+                                        "pass is {:.2e}",
+                                        reorderMaxOuterIterations_, largestRelativeChange));
+            return false;
+        }
+    }
+
+    // Output statistics on the reorder solve
+    OpmLog::debug(fmt::format("Tracer reorder solver: {} components, {} loops, "
+                              "largest component {} cells, {} Gauss-Seidel sweeps, {} passes, "
+                              "{:.2f}x the cells re-solved after the first pass",
+                              statistics.numComponents,
+                              statistics.numLoops,
+                              statistics.largestComponent,
+                              statistics.maxIterations,
+                              passes,
+                              M.N() > 0 ? static_cast<double>(numResolvedCells) / M.N() : 0.0));
+    return true;
+}
+
+template<class Grid, class GridView, class DofMapper, class Stencil, class FluidSystem, class Scalar>
+void GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
+syncOverlap_(std::vector<TracerVector>& x) const
+{
     // The overlap cells get the solution of the rank that owns them
-    if (comm.size() > 1) {
+    if (gridView_.comm().size() > 1) {
         auto handle = VectorVectorDataHandle<GridView, std::vector<TracerVector>>(x, gridView_);
         gridView_.communicate(handle, Dune::InteriorBorder_All_Interface,
                               Dune::ForwardCommunication);
     }
-    return true;
 }
 
 } // namespace Opm
