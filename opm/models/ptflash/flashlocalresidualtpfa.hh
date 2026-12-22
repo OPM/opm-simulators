@@ -30,6 +30,7 @@
 #ifndef OPM_PTFLASH_LOCAL_RESIDUAL_TPFA_HH
 #define OPM_PTFLASH_LOCAL_RESIDUAL_TPFA_HH
 
+#include <opm/models/ptflash/flashdiffusionmodule.hh>
 #include <opm/models/ptflash/flashlocalresidual.hh>
 
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
@@ -71,18 +72,20 @@ class FlashLocalResidualTPFA : public FlashLocalResidual<TypeTag>
     static constexpr unsigned numComponents = getPropValue<TypeTag, Properties::NumComponents>();
     static constexpr unsigned conti0EqIdx = Indices::conti0EqIdx;
     static constexpr bool waterEnabled = Indices::waterEnabled;
+    static constexpr bool enableDiffusion = getPropValue<TypeTag, Properties::EnableDiffusion>();
 
     static_assert(!getPropValue<TypeTag, Properties::EnableEnergy>(),
                   "The TPFA flash residual does not support the energy equation");
-    static_assert(!getPropValue<TypeTag, Properties::EnableDiffusion>(),
-                  "The TPFA flash residual does not support molecular diffusion");
+
+    using DiffusionModule = FlashDiffusionModule<TypeTag, enableDiffusion>;
 
     using Toolbox = MathToolbox<Evaluation>;
 
 public:
     //! Face data. The TPFA linearizer fills it by aggregate initialization,
-    //! so the members must keep this order. The last five, for heat
-    //! conduction, diffusion, dispersion and polymer, are unused.
+    //! so the members must keep this order. The diffusivity is used with
+    //! molecular diffusion; the members for heat conduction, dispersion and
+    //! polymer are unused.
     struct ResidualNBInfo
     {
         double trans;
@@ -95,7 +98,7 @@ public:
         double Vex;
         ConditionalStorage<false, double> inAlpha;
         ConditionalStorage<false, double> outAlpha;
-        ConditionalStorage<false, double> diffusivity;
+        ConditionalStorage<enableDiffusion, double> diffusivity;
         ConditionalStorage<false, double> dispersivity;
         ConditionalStorage<false, double> dist;
     };
@@ -180,6 +183,15 @@ public:
                 flux[conti0EqIdx + compIdx] += upIsIn
                     ? massFlux * fs.massFraction(phaseIdx, compIdx)
                     : massFlux * Toolbox::value(fs.massFraction(phaseIdx, compIdx));
+            }
+        }
+
+        // Molecular diffusion, only with DIFFUSE in the deck. The flux is per
+        // unit face area.
+        if constexpr (enableDiffusion) {
+            if (FluidSystem::enableDiffusion()) {
+                DiffusionModule::addDiffusiveFlux(flux, intQuantsIn, intQuantsEx,
+                                                  nbInfo.diffusivity / nbInfo.faceArea);
             }
         }
     }
