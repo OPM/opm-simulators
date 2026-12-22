@@ -307,11 +307,15 @@ protected:
     std::unique_ptr<NonlinearSystemNldd<TypeTag>> nlddSolver_; //!< Non-linear DD solver
     std::vector<Scalar> B_avg_; //!< B_avg of the last convergence check
 
-    //! Linear iterations of the correction solves of the last Newton iteration.
+    //! Linear iterations of the solves of the last Newton iteration except the last solve, whose
+    //! iterations linearIterationsLastSolve() returns.
     int extra_linear_iterations_ = 0;
 
-    //! Maximum over the interior cells of the CNV-scaled entries of v.
-    Scalar maxCnvScaled_(const BVector& v, const std::vector<Scalar>& dtOverPv) const;
+    //! Maximum over the interior cells of the CNV-scaled entries of v, each equation weighted by
+    //! weight (B_avg, and the scaling of the equation relative to the mass CNV tolerance).
+    Scalar maxCnvScaled_(const BVector& v,
+                         const std::vector<Scalar>& dtOverPv,
+                         const std::vector<Scalar>& weight) const;
 
     //! Correction solves until the CNV-scaled linear residual b0 - A x is reduced by
     //! --linear-local-residual-reduction.

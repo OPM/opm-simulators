@@ -36,6 +36,7 @@
 
 #include <opm/simulators/flow/CnvRelaxation.hpp>
 #include <opm/simulators/flow/countGlobalCells.hpp>
+#include <opm/simulators/flow/LocalLinearResidualCorrection.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -458,6 +459,13 @@ solveJacobianSystem(BVector& x)
     }
 #endif
 
+    // The solves overwrite the right hand side; the local residual check needs the original.
+    const bool localCheck = this->param_.linear_local_residual_reduction_ > 0.0;
+    BVector b0;
+    if (localCheck) {
+        b0 = residual;
+    }
+
     const int numSolvers = linSolver.numAvailableSolvers();
     if (numSolvers > 1 && (linSolver.getSolveCount() % 100 == 0)) {
         if (this->terminal_output_) {
@@ -505,32 +513,29 @@ solveJacobianSystem(BVector& x)
         // account for parallelization properly. since the residual of ECFV
         // discretizations does not need to be synchronized across processes to be
         // consistent, this is not relevant for OPM-flow...
-        const bool localCheck = this->param_.linear_local_residual_reduction_ > 0.0;
-        BVector b0;
-        if (localCheck) {
-            b0 = residual;  // the solve overwrites the right hand side
-        }
         linSolver.solve(x);
-        if (localCheck) {
-            this->correctLocalLinearResidual_(x, b0);
-        }
+    }
+    if (localCheck) {
+        this->correctLocalLinearResidual_(x, b0);
     }
 }
 
 template <class TypeTag>
 typename NonlinearSystemBlackOilReservoir<TypeTag>::Scalar
 NonlinearSystemBlackOilReservoir<TypeTag>::
-maxCnvScaled_(const BVector& v, const std::vector<Scalar>& dtOverPv) const
+maxCnvScaled_(const BVector& v,
+              const std::vector<Scalar>& dtOverPv,
+              const std::vector<Scalar>& weight) const
 {
     Scalar m = 0.0;
-    const std::size_t numComp = std::min<std::size_t>(B_avg_.size(), BVector::block_type::dimension);
+    const std::size_t numComp = std::min<std::size_t>(weight.size(), BVector::block_type::dimension);
     for (std::size_t cell = 0; cell < dtOverPv.size(); ++cell) {
         if (dtOverPv[cell] == 0.0) {
             continue;
         }
         for (std::size_t c = 0; c < numComp; ++c) {
             using std::abs;
-            m = std::max(m, Scalar(abs(B_avg_[c] * v[cell][c]) * dtOverPv[cell]));
+            m = std::max(m, Scalar(abs(weight[c] * v[cell][c]) * dtOverPv[cell]));
         }
     }
     return this->grid_.comm().max(m);
@@ -560,43 +565,49 @@ correctLocalLinearResidual_(BVector& x, const BVector& b0)
         }
     }
 
-    const Scalar L0 = this->maxCnvScaled_(b0, dtOverPv);
+    // The CNV scaling of each equation, relative to the tolerance of the mass equations, as in
+    // getMaxCoeff() and getReservoirConvergence().
     const Scalar tolCnv = this->param_.tolerance_cnv_;
-    if (L0 <= tolCnv) {
-        return;
+    std::vector<Scalar> weight(B_avg_);
+    if constexpr (has_polymermw_) {
+        if (contiPolymerMWEqIdx < weight.size()) {
+            weight[contiPolymerMWEqIdx] /= 100.;
+        }
     }
-    const Scalar target = std::max(this->param_.linear_local_residual_reduction_ * L0, tolCnv);
+    if constexpr (has_energy_) {
+        if (contiEnergyEqIdx < weight.size() && this->param_.tolerance_cnv_energy_ > 0.0) {
+            weight[contiEnergyEqIdx] *= tolCnv / this->param_.tolerance_cnv_energy_;
+        }
+    }
 
-    BVector y(x.size());
-    BVector dx(x.size());
-    std::vector<Scalar> history{L0};
-    for (int k = 0; ; ++k) {
-        if (!linSolver.applyOperator(x, y)) {
-            return;
-        }
-        BVector r(b0);
-        r -= y;
-        history.push_back(this->maxCnvScaled_(r, dtOverPv));
-        if (history.back() <= target || k == this->param_.linear_local_max_corrections_) {
-            break;
-        }
-        residual = r;  // the right hand side of the prepared linear system
-        dx = 0.0;
-        try {
-            linSolver.solve(dx);
-        }
-        catch (const NumericalProblem&) {
-            break;  // keep the current solution
-        }
-        extra_linear_iterations_ += linSolver.iterations();
-        x += dx;
-    }
-    if (this->terminal_output_) {
+    const auto result = correctLocalLinearResidual(
+        x, b0,
+        this->param_.linear_local_residual_reduction_,
+        this->param_.linear_local_max_corrections_,
+        tolCnv,
+        [&linSolver](const BVector& in, BVector& out) { return linSolver.applyOperator(in, out); },
+        [this, &linSolver, &residual](const BVector& rhs, BVector& dx)
+        {
+            // The solver reports the iterations of its last solve only, which
+            // linearIterationsLastSolve() counts: add those of the solve before.
+            extra_linear_iterations_ += linSolver.iterations();
+            residual = rhs;  // the right hand side of the prepared linear system
+            try {
+                linSolver.solve(dx);
+            }
+            catch (const NumericalProblem&) {
+                return false;  // keep the current solution
+            }
+            return true;
+        },
+        [this, &dtOverPv, &weight](const BVector& v) { return this->maxCnvScaled_(v, dtOverPv, weight); });
+
+    if (this->terminal_output_ && result.history.size() > 1) {
         std::string msg = "    Local linear residual (max CNV-scaled):";
-        for (const auto& l : history) {
+        for (const auto& l : result.history) {
             msg += fmt::format(" {:.3e}", l);
         }
-        OpmLog::debug(msg + fmt::format(" ({} corrections)", history.size() - 2));
+        OpmLog::debug(msg + fmt::format(" ({} corrections)", result.corrections));
     }
 }
 
