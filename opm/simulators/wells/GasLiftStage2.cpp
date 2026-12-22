@@ -851,14 +851,13 @@ computeDelta(const std::string& well_name, bool add)
         const WellInterfaceGeneric<Scalar, IndexTraits>& well = gs_well.getWell();
         // only get deltas for wells owned by this rank
         if (this->well_state_.wellIsOwned(well.indexOfWell(), well_name)) {
-            const auto& well_ecl = well.wellEcl();
-            Scalar factor = well_ecl.getEfficiencyFactor() *
-                            this->well_state_[well_name].efficiency_scaling_factor;
+            // The changes of the well itself. updateGroupInfo() applies the efficiency factors
+            // of the well and of its groups.
             auto& [delta_oil, delta_gas, delta_water, delta_alq] = delta;
-            delta_oil = factor * (gi.new_oil_rate - state.oilRate());
-            delta_gas = factor * (gi.new_gas_rate - state.gasRate());
-            delta_water = factor * (gi.new_water_rate - state.waterRate());
-            delta_alq = factor * (gi.alq - state.alq());
+            delta_oil = gi.new_oil_rate - state.oilRate();
+            delta_gas = gi.new_gas_rate - state.gasRate();
+            delta_water = gi.new_water_rate - state.waterRate();
+            delta_alq = gi.alq - state.alq();
         }
         state.update(gi.new_oil_rate, gi.new_oil_pot, gi.oil_is_limited,
                 gi.new_gas_rate, gi.new_gas_pot, gi.gas_is_limited,
