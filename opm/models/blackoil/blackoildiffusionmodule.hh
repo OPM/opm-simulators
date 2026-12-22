@@ -109,12 +109,13 @@ public:
      * reference density ratio. The solute fraction is \f$X = R/(r+R)\f$.
      * For mole fractions, use reference molar densities.
      *
-     * Linearizing \f$X\f$ at the face average of \f$R\f$ gives the solvent
-     * surface-volume flux \f$-\overline{b S} D T_D \Delta R/(r+\bar R)\f$,
-     * where \f$\Delta R = R_{\mathrm{in}}-R_{\mathrm{ex}}\f$ and \f$T_D\f$
-     * includes porosity and face geometry. For equal diffusion coefficients,
-     * the solute flux is \f$-r\f$ times the solvent flux, so the mass (or
-     * molar) fluxes cancel.
+     * Form \f$q = R/r\f$ in each cell using its own PVT region. Linearizing
+     * \f$X = q/(1+q)\f$ at the face average gives the solvent surface-volume
+     * flux \f$-\overline{b S} D T_D \Delta q/(1+\bar q)\f$, where
+     * \f$\Delta q = q_{\mathrm{in}}-q_{\mathrm{ex}}\f$ and \f$T_D\f$ includes
+     * porosity and face geometry. For equal diffusion coefficients the solute
+     * flux is \f$-r_{\mathrm{face}}\f$ times the solvent flux, using the ratio
+     * of the face-averaged reference densities.
      */
     template <class Context>
     OPM_HOST_DEVICE static void addDiffusiveFlux(RateVector& flux, const Context& context,
@@ -199,16 +200,15 @@ public:
 
             const unsigned solventCompIdx = fsys.solventComponentIndex(phaseIdx);
             const unsigned soluteCompIdx = fsys.soluteComponentIndex(phaseIdx);
-            const Scalar densityRatio = BlackOil::faceDensityRatio(
+            const auto ratios = BlackOil::diffusionDensityRatios<Scalar>(
                 fsys, phaseIdx, solutePhaseIdx, inFs.pvtRegionIndex(), exFs.pvtRegionIndex(),
                 use_mole_fraction_);
 
-            const Evaluation rAvg = (rIn + rEx) / 2;
-            const Evaluation factor = bSAvg * diffusivity * (rIn - rEx) / (densityRatio + rAvg);
+            const Evaluation factor = ratios.fluxFactor(bSAvg * diffusivity, rIn, rEx);
             flux[conti0EqIdx + fsys.canonicalToActiveCompIdx(solventCompIdx)] -=
                 factor * effectiveDiffusionCoefficient[phaseIdx][solventCompIdx];
             flux[conti0EqIdx + fsys.canonicalToActiveCompIdx(soluteCompIdx)] +=
-                densityRatio * factor * effectiveDiffusionCoefficient[phaseIdx][soluteCompIdx];
+                ratios.face * factor * effectiveDiffusionCoefficient[phaseIdx][soluteCompIdx];
         }
     }
 

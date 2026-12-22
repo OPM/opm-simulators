@@ -130,9 +130,10 @@ BOOST_AUTO_TEST_CASE(FluxAcrossPvtRegions)
     Face face(FluidSystem::oilPhaseIdx);
     FluidSystem::setEnableDissolvedGas(true);
     Diffusion::initFromState(Opm::EclipseState{});
-    face.inside.fluidState().setRs(150.0);
+    // The inside has the higher gas fraction even though its Rs is lower.
+    face.inside.fluidState().setRs(50.0);
     face.outside.fluidState().setPvtRegionIndex(1);
-    face.outside.fluidState().setRs(50.0);
+    face.outside.fluidState().setRs(60.0);
 
     // TPFA assembles each cell separately, with that cell on the inside of the face.
     RateVector diffIn(0.0), diffEx(0.0), dispIn(0.0), dispEx(0.0);
@@ -185,4 +186,38 @@ BOOST_AUTO_TEST_CASE(VaporizedLiquid)
         BOOST_CHECK_CLOSE(flux[liquid].value() * liquidMolarDensity,
                           -gasFlux * gasMolarDensity, 1e-9);
     }
+}
+
+BOOST_AUTO_TEST_CASE(EqualFractionsAcrossPvtRegions)
+{
+    constexpr auto oil = FluidSystem::oilPhaseIdx;
+    constexpr auto gas = FluidSystem::gasCompIdx;
+    Face face(oil);
+    FluidSystem::setEnableDissolvedGas(true);
+    Diffusion::initFromState(Opm::EclipseState{});
+    auto& in = face.inside.fluidState();
+    auto& ex = face.outside.fluidState();
+    ex.setPvtRegionIndex(1);
+
+    // Rs / (rho_o / rho_g) is 0.1 in both cells.
+    in.setRs(Evaluation::createVariable(40.0, 0));
+    ex.setRs(53.125);
+    BOOST_CHECK_CLOSE(in.massFraction(oil, gas).value(), ex.massFraction(oil, gas).value(), 1e-9);
+    BOOST_CHECK_CLOSE(in.moleFraction(oil, gas).value(), ex.moleFraction(oil, gas).value(), 1e-9);
+
+    RateVector diff(0.0), disp(0.0);
+    Diffusion::addDiffusiveFlux(diff, face.inside, face.outside, 0.2, face.coefficients);
+    Dispersion::addDispersiveFlux(disp, face.inside, face.outside, 0.2, face.velocity);
+    for (const auto comp : {FluidSystem::oilCompIdx, gas}) {
+        BOOST_CHECK_SMALL(diff[comp].value(), 1e-15);
+        BOOST_CHECK_SMALL(disp[comp].value(), 1e-15);
+    }
+
+    // At equilibrium the flux vanishes, but its derivative with respect to Rs does not.
+    constexpr auto oilComp = FluidSystem::oilCompIdx;
+    const double massRatio = rhoOil / rhoGas;
+    const double moleRatio = massRatio * FluidSystem::molarMass(gas, 0)
+                           / FluidSystem::molarMass(oilComp, 0);
+    BOOST_CHECK_CLOSE(diff[oilComp].derivative(0), -0.2e-5 / (moleRatio + 40.0), 1e-9);
+    BOOST_CHECK_CLOSE(disp[oilComp].derivative(0), -0.2e-5 / (massRatio + 40.0), 1e-9);
 }

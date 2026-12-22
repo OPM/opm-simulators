@@ -121,10 +121,10 @@ public:
      * \brief Adds the dispersive component fluxes in surface-volume units.
      *
      * As for diffusion, the solvent flux is proportional to
-     * \f$-\Delta R/(r+\bar R)\f$, where \f$R\f$ is the dissolved gas ratio
-     * and \f$r\f$ is the liquid/gas reference mass density ratio. Dispersion
-     * uses \f$\bar b E |\mathbf{v}|\f$ in place of \f$\overline{b S}\phi D\f$.
-     * The dissolved gas flux is \f$-r\f$ times the liquid component flux.
+     * \f$-\Delta q/(1+\bar q)\f$, where \f$q\f$ is the dissolved gas to
+     * liquid mass ratio in each cell. Dispersion uses \f$\bar b E |\mathbf{v}|\f$
+     * in place of \f$\overline{b S}\phi D\f$. The dissolved gas flux is
+     * \f$-r_{\mathrm{face}}\f$ times the liquid component flux.
      */
     template<class IntensiveQuantities, class VelocityArray>
     static void addDispersiveFlux(RateVector& flux,
@@ -189,19 +189,18 @@ public:
                 continue;
             }
 
-            const Scalar densityRatio = BlackOil::faceDensityRatio(
+            const auto ratios = BlackOil::diffusionDensityRatios<Scalar>(
                 inIq.getFluidSystem(), phaseIdx, FluidSystem::gasPhaseIdx,
                 inFs.pvtRegionIndex(), exFs.pvtRegionIndex(), /*useMoleFraction=*/false);
             const Evaluation bAvg = (inFs.invB(phaseIdx) + Toolbox::value(exFs.invB(phaseIdx))) / 2;
-            const Evaluation rAvg = (rIn + rEx) / 2;
-            const Evaluation factor = bAvg * normVelocityAvg[phaseIdx] * dispersivity
-                                    * (rIn - rEx) / (densityRatio + rAvg);
+            const Evaluation factor = ratios.fluxFactor(
+                bAvg * normVelocityAvg[phaseIdx] * dispersivity, rIn, rEx);
 
             const unsigned solventCompIdx = FluidSystem::solventComponentIndex(phaseIdx);
             const unsigned soluteCompIdx = FluidSystem::soluteComponentIndex(phaseIdx);
             flux[conti0EqIdx + FluidSystem::canonicalToActiveCompIdx(solventCompIdx)] -= factor;
             flux[conti0EqIdx + FluidSystem::canonicalToActiveCompIdx(soluteCompIdx)] +=
-                densityRatio * factor;
+                ratios.face * factor;
         }
     }
 };

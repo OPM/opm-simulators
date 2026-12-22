@@ -21,14 +21,36 @@
 
 namespace Opm::BlackOil {
 
-// Diffusion and dispersion must use the same conversion from either side of
-// a face. Average the reference densities before taking their ratio so that
-// exchanging solvent and solute gives the reciprocal conversion.
-template<class FluidSystem>
-OPM_HOST_DEVICE auto faceDensityRatio(const FluidSystem& fsys,
-                                      unsigned solventPhase, unsigned solutePhase,
-                                      unsigned regionIn, unsigned regionEx,
-                                      bool useMoleFraction)
+template<class Scalar>
+struct DiffusionDensityRatios
+{
+    Scalar inside;
+    Scalar outside;
+    Scalar face;
+
+    // The solute/solvent mass or mole ratio q = R/r determines the fraction
+    // X = q/(1+q). Linearize X at the mean q, using each cell's own r.
+    template<class Evaluation>
+    OPM_HOST_DEVICE Evaluation fluxFactor(const Evaluation& scale,
+                                          const Evaluation& rIn, Scalar rEx) const
+    {
+        if (inside == outside) {
+            // Cancel the common ratio to preserve the single-region calculation.
+            return scale * (rIn - rEx) / (inside + (rIn + rEx) / 2);
+        }
+
+        const Evaluation qIn = rIn / inside;
+        const Scalar qEx = rEx / outside;
+        return scale * (qIn - qEx) / (1 + (qIn + qEx) / 2);
+    }
+};
+
+template<class Scalar, class FluidSystem>
+OPM_HOST_DEVICE DiffusionDensityRatios<Scalar>
+diffusionDensityRatios(const FluidSystem& fsys,
+                       unsigned solventPhase, unsigned solutePhase,
+                       unsigned regionIn, unsigned regionEx,
+                       bool useMoleFraction)
 {
     const auto density = [&](unsigned phase, unsigned region) {
         const auto rho = fsys.referenceDensity(phase, region);
@@ -36,14 +58,18 @@ OPM_HOST_DEVICE auto faceDensityRatio(const FluidSystem& fsys,
                                : rho;
     };
 
-    auto solvent = density(solventPhase, regionIn);
-    auto solute = density(solutePhase, regionIn);
-    if (regionIn != regionEx) {
-        // The factors of 1/2 in the two arithmetic means cancel.
-        solvent += density(solventPhase, regionEx);
-        solute += density(solutePhase, regionEx);
+    const Scalar solventIn = density(solventPhase, regionIn);
+    const Scalar soluteIn = density(solutePhase, regionIn);
+    const Scalar ratioIn = solventIn / soluteIn;
+    if (regionIn == regionEx) {
+        return {ratioIn, ratioIn, ratioIn};
     }
-    return solvent / solute;
+
+    // Convert the two component fluxes with the same face ratio in both
+    // directions. The factors of 1/2 in the arithmetic means cancel.
+    const Scalar solventEx = density(solventPhase, regionEx);
+    const Scalar soluteEx = density(solutePhase, regionEx);
+    return {ratioIn, solventEx / soluteEx, (solventIn + solventEx) / (soluteIn + soluteEx)};
 }
 
 } // namespace Opm::BlackOil
