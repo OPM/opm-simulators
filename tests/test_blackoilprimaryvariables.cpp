@@ -4,6 +4,7 @@
 
 #include <opm/models/blackoil/blackoilprimaryvariables.hh>
 #include <opm/models/blackoil/blackoilnewtonupdate.hpp>
+#include <opm/models/blackoil/blackoilsolventmodules.hh>
 
 #define BOOST_TEST_MODULE BlackoilPrimaryVariables
 #include <boost/test/unit_test.hpp>
@@ -105,6 +106,10 @@ struct CapillaryBlackoilPrimaryVariablesTestTypeTag {
     using InheritsFrom = std::tuple<ClassicalBlackoilPrimaryVariablesTestTypeTag>;
 };
 
+struct SolventBlackoilPrimaryVariablesTestTypeTag {
+    using InheritsFrom = std::tuple<CapillaryBlackoilPrimaryVariablesTestTypeTag>;
+};
+
 } // namespace TTag
 
 template<class TypeTag>
@@ -123,6 +128,12 @@ template<class TypeTag>
 struct MaterialLaw<TypeTag, TTag::CapillaryBlackoilPrimaryVariablesTestTypeTag>
 {
     using type = ::SaturationDependentCapillaryMaterialLaw;
+};
+
+template<class TypeTag>
+struct EnableSolvent<TypeTag, TTag::SolventBlackoilPrimaryVariablesTestTypeTag>
+{
+    static constexpr bool value = true;
 };
 
 } // namespace Opm::Properties
@@ -750,6 +761,91 @@ BOOST_AUTO_TEST_CASE(AdaptPrimaryVariablesConvertsPressureWithNonzeroCapillaryPr
     BOOST_CHECK_CLOSE(appearing[Indices::pressureSwitchIdx], 148200.0, 1e-12);
     BOOST_CHECK_CLOSE(appearing[Indices::compositionSwitchIdx], 0.6, 1e-12);
     BOOST_CHECK_CLOSE(appearing[Indices::waterSwitchIdx], 0.4, 1e-12);
+}
+
+// The solvent can displace all the oil and all the hydrocarbon gas.  Rs and Rv
+// then belong to a phase without saturation and must be replaced by Sg = 0.
+BOOST_AUTO_TEST_CASE(AdaptPrimaryVariablesSwitchesToGasSaturationWithoutHydrocarbonPhases)
+{
+    using SolventTypeTag = Opm::Properties::TTag::SolventBlackoilPrimaryVariablesTestTypeTag;
+    using SolventPrimaryVariables = Opm::BlackOilPrimaryVariables<SolventTypeTag>;
+    using SolventIndices = Opm::GetPropType<SolventTypeTag, Opm::Properties::Indices>;
+    using SolventProblem = Opm::GetPropType<SolventTypeTag, Opm::Properties::Problem>;
+    using GasMeaning = SolventPrimaryVariables::GasMeaning;
+    using PressureMeaning = SolventPrimaryVariables::PressureMeaning;
+
+    const auto makeSolventPrimaryVariables = [](GasMeaning gasMeaning,
+                                                PressureMeaning pressureMeaning,
+                                                double sw,
+                                                double ss,
+                                                double compositionSwitch)
+    {
+        SolventPrimaryVariables priVars;
+        for (std::size_t i = 0; i < priVars.size(); ++i) {
+            priVars[i] = 0.0;
+        }
+        priVars.setPrimaryVarsMeaningWater(SolventPrimaryVariables::WaterMeaning::Sw);
+        priVars.setPrimaryVarsMeaningGas(gasMeaning);
+        priVars.setPrimaryVarsMeaningPressure(pressureMeaning);
+        priVars.setPrimaryVarsMeaningBrine(SolventPrimaryVariables::BrineMeaning::Disabled);
+        priVars.setPrimaryVarsMeaningSolvent(SolventPrimaryVariables::SolventMeaning::Ss);
+        priVars[SolventIndices::waterSwitchIdx] = sw;
+        priVars[SolventIndices::solventSaturationIdx] = ss;
+        priVars[SolventIndices::compositionSwitchIdx] = compositionSwitch;
+        priVars[SolventIndices::pressureSwitchIdx] = 1.5e5;
+        return priVars;
+    };
+
+    FluidSystemGuard guard;
+    FluidSystem::setEnableDissolvedGas(true);
+    FluidSystem::setEnableDissolvedGasInWater(false);
+    FluidSystem::setEnableVaporizedOil(true);
+    FluidSystem::setEnableVaporizedWater(false);
+    FluidSystem::setReservoirTemperature(300.0);
+    FluidSystem::setOilPvt(makeConstantRsOilPvt(0.25));
+    FluidSystem::setGasPvt(makeWetGasPvt(0.15));
+    SolventProblem problem;
+
+    // Undersaturated oil swept completely: (Sw, So, Sg, Ss) = (0.4, 0, 0, 0.6).
+    // 1.0 - 0.4 - 0.6 is exactly zero in floating point arithmetic.
+    auto fromRs = makeSolventPrimaryVariables(GasMeaning::Rs, PressureMeaning::Po, 0.4, 0.6, 0.1);
+    BOOST_REQUIRE(fromRs.adaptPrimaryVariables(problem, 0, 1.0, 1.0));
+    BOOST_CHECK(fromRs.primaryVarsMeaningGas() == GasMeaning::Sg);
+    BOOST_CHECK(fromRs.primaryVarsMeaningPressure() == PressureMeaning::Po);
+    BOOST_CHECK_SMALL(fromRs[SolventIndices::compositionSwitchIdx], 1e-12);
+    BOOST_CHECK_CLOSE(fromRs[SolventIndices::waterSwitchIdx], 0.4, 1e-12);
+    BOOST_CHECK_CLOSE(fromRs[SolventIndices::solventSaturationIdx], 0.6, 1e-12);
+    BOOST_CHECK_CLOSE(fromRs[SolventIndices::pressureSwitchIdx], 1.5e5, 1e-12);
+
+    // Hydrocarbon gas swept completely.  The gas pressure becomes the oil
+    // pressure: Po = Pg + Pc_o - Pc_g = 150000 + 0 - 3000 * 0.6.
+    auto fromRv = makeSolventPrimaryVariables(GasMeaning::Rv, PressureMeaning::Pg, 0.4, 0.6, 0.05);
+    BOOST_REQUIRE(fromRv.adaptPrimaryVariables(problem, 0, 1.0, 1.0));
+    BOOST_CHECK(fromRv.primaryVarsMeaningGas() == GasMeaning::Sg);
+    BOOST_CHECK(fromRv.primaryVarsMeaningPressure() == PressureMeaning::Po);
+    BOOST_CHECK_SMALL(fromRv[SolventIndices::compositionSwitchIdx], 1e-12);
+    BOOST_CHECK_CLOSE(fromRv[SolventIndices::waterSwitchIdx], 0.4, 1e-12);
+    BOOST_CHECK_CLOSE(fromRv[SolventIndices::solventSaturationIdx], 0.6, 1e-12);
+    BOOST_CHECK_CLOSE(fromRv[SolventIndices::pressureSwitchIdx], 148200.0, 1e-12);
+
+    // Cells that still hold oil or hydrocarbon gas keep their variables.
+    auto withOil = makeSolventPrimaryVariables(GasMeaning::Rs, PressureMeaning::Po, 0.4, 0.5, 0.1);
+    BOOST_CHECK(!withOil.adaptPrimaryVariables(problem, 0, 1.0, 1.0));
+    BOOST_CHECK(withOil.primaryVarsMeaningGas() == GasMeaning::Rs);
+    BOOST_CHECK_CLOSE(withOil[SolventIndices::compositionSwitchIdx], 0.1, 1e-12);
+
+    // A small amount of oil is kept, also with a lower threshold for
+    // water-filled cells.
+    auto littleOil = makeSolventPrimaryVariables(GasMeaning::Rs, PressureMeaning::Po, 0.4, 0.59, 0.1);
+    BOOST_CHECK(!littleOil.adaptPrimaryVariables(problem, 0, 1.0, 0.95));
+    BOOST_CHECK(littleOil.primaryVarsMeaningGas() == GasMeaning::Rs);
+    BOOST_CHECK_CLOSE(littleOil[SolventIndices::compositionSwitchIdx], 0.1, 1e-12);
+
+    auto withGas = makeSolventPrimaryVariables(GasMeaning::Rv, PressureMeaning::Pg, 0.4, 0.5, 0.05);
+    BOOST_CHECK(!withGas.adaptPrimaryVariables(problem, 0, 1.0, 1.0));
+    BOOST_CHECK(withGas.primaryVarsMeaningGas() == GasMeaning::Rv);
+    BOOST_CHECK(withGas.primaryVarsMeaningPressure() == PressureMeaning::Pg);
+    BOOST_CHECK_CLOSE(withGas[SolventIndices::compositionSwitchIdx], 0.05, 1e-12);
 }
 
 // Exercise the shared update through real primary variables, including the

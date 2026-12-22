@@ -916,6 +916,42 @@ public:
                     OPM_THROW(std::logic_error, "No valid primary variable selected for gas");
             }
         }
+
+        // Special case for cells without hydrocarbon phases.  The solvent can
+        // displace both the oil and the hydrocarbon gas completely, which
+        // leaves a cell that holds only water and solvent.  Rs and Rv then
+        // multiply a saturation that is zero, so no storage term depends on
+        // them and the system is singular.  As for cells with almost only
+        // water, use the hydrocarbon gas saturation instead.  This is only
+        // done when the hydrocarbon saturation is exactly zero, which is the
+        // only case that is singular, so the state of the cell does not change.
+        if constexpr (enableSolvent && compositionSwitchEnabled) {
+            const Scalar ss = solventSaturation_();
+            if (ss > 0.0 &&
+                primaryVarsMeaningWater() == WaterMeaning::Sw &&
+                (primaryVarsMeaningGas() == GasMeaning::Rs ||
+                 primaryVarsMeaningGas() == GasMeaning::Rv))
+            {
+                // saturation of the phase that carries Rs or Rv
+                const Scalar swNow = (*this)[Indices::waterSwitchIdx];
+                const Scalar sHydrocarbon = 1.0 - swNow - ss;
+                if (sHydrocarbon == 0.0) {
+                    if (primaryVarsMeaningGas() == GasMeaning::Rv) {
+                        // Rv goes with the gas pressure, Sg with the oil pressure.
+                        const Scalar pg = this->pressure_();
+                        std::array<Scalar, numPhases> pC{};
+                        const MaterialLawParams& matParams = problem.materialLawParams(globalDofIdx);
+                        computeCapillaryPressures_(pC, /*so=*/0.0, /*sg=*/ss, swNow, matParams);
+                        setPrimaryVarsMeaningPressure(PressureMeaning::Po);
+                        this->setScaledPressure_(pg + pcFactor_ * (pC[oilPhaseIdx] - pC[gasPhaseIdx]));
+                    }
+                    setPrimaryVarsMeaningGas(GasMeaning::Sg);
+                    (*this)[Indices::compositionSwitchIdx] = 0.0; // hydrocarbon gas saturation
+                    changed = true;
+                }
+            }
+        }
+
         return changed;
     }
 
