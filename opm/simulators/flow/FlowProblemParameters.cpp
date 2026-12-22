@@ -69,6 +69,13 @@ void registerFlowProblemParameters()
     Parameters::Register<Parameters::CheckSatfuncConsistency>
         ("Whether or not to check saturation function consistency requirements");
 
+    Parameters::Register<Parameters::HysteresisConsistencyCheck>
+        ("Action if the drainage and imbibition saturation function end-points are "
+         "inconsistent for the Killough hysteresis model, e.g. the imbibition critical "
+         "non-wetting saturation is below the drainage one, which can give a positive "
+         "relative permeability at zero saturation. "
+         "Valid values are: error (default, stop the simulation), warn (continue)");
+
     Parameters::Register<Parameters::AllowInconsistentAquiferEquilibration>
         ("Allow the simulation to start when numerical aquifers connect cells of "
          "different equilibration regions (EQLNUM) which are not in hydrostatic "

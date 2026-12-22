@@ -212,6 +212,7 @@ list (APPEND MAIN_SOURCE_FILES
   opm/simulators/utils/gatherDeferredLogger.cpp
   opm/simulators/utils/readDeck.cpp
   opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.cpp
+  opm/simulators/utils/satfunc/HysteresisConsistencyChecks.cpp
   opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.cpp
   opm/simulators/utils/satfunc/PhaseCheckBase.cpp
   opm/simulators/utils/satfunc/RelpermDiagnostics.cpp
@@ -573,6 +574,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_SatfuncConsistencyChecks_parallel.cpp
   tests/test_NumericalAquiferEquilibrationCheck.cpp
   tests/test_SatfuncConsistencyCheckManager.cpp
+  tests/test_HysteresisConsistencyChecks.cpp
   tests/test_slave_injection_target.cpp
   tests/test_source_energy.cpp
   tests/test_standardwell_energy.cpp
@@ -1406,6 +1408,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/utils/PrePostTimings.hpp
   opm/simulators/utils/readDeck.hpp
   opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.hpp
+  opm/simulators/utils/satfunc/HysteresisConsistencyChecks.hpp
   opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.hpp
   opm/simulators/utils/satfunc/PhaseCheckBase.hpp
   opm/simulators/utils/satfunc/RelpermDiagnostics.hpp
