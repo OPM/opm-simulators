@@ -117,9 +117,10 @@ BOOST_AUTO_TEST_CASE(DerivativesOfTheHeatRate)
         return rate;
     };
 
-    // The heat rate depends on the pressure and the temperature of the cell, on its
-    // pressure only if the deck gives the temperature, and on neither of them if the
-    // deck gives the heat rate.
+    // The heat rate depends on the pressure and the temperature of the cell if the
+    // fluid leaves, also if the deck gives a temperature. For fluid that enters it
+    // depends on the pressure only if the deck gives the temperature, and on neither
+    // of them if the deck gives the heat rate.
     const std::array<std::array<bool, 2>, 3> coupled {{ {true, true}, {true, false}, {false, false} }};
 
     for (unsigned cell = 0; cell < coupled.size(); ++cell) {

@@ -669,14 +669,15 @@ public:
                             }
                         }();
                         auto fs = intQuants.fluidState();
-                        // if temperature is not set, use cell temperature as default
+                        Scalar mass_rate = source.rate(ijk, sourceComp)/ this->model().dofTotalVolume(globalDofIdx);
+                        // Fluid that leaves the cell has the temperature of the cell, and also
+                        // fluid that enters if the temperature is not set.
                         const auto source_temp = source.temperature(ijk, sourceComp);
-                        if (source_temp) {
+                        if (source_temp && mass_rate > 0.0) {
                             Scalar temperature = source_temp.value();
                             fs.setTemperature(temperature);
                         }
                         const auto& h = FluidSystem::enthalpy(fs, phaseIdx, pvtRegionIdx);
-                        Scalar mass_rate = source.rate(ijk, sourceComp)/ this->model().dofTotalVolume(globalDofIdx);
                         rate[Indices::contiEnergyEqIdx] += h * mass_rate;
                     }
                 }
