@@ -1635,8 +1635,9 @@ namespace Opm
                                                                     this->param_.tolerance_pressure_ms_wells_,
                                                                     deferred_logger) );
             }
-            bool min_relaxation_reached = this->update_relaxation_factor(measure_history, relaxation_factor, this->regularize_, deferred_logger);
-            if (min_relaxation_reached || this->repeatedStagnation(measure_history, this->regularize_, deferred_logger)) {
+            // Check for stagnation before updating the relaxation, so that a stagnating
+            // solve first tries the regularized equations before it is terminated.
+            if (this->repeatedStagnation(measure_history, this->regularize_, deferred_logger)) {
                 // try last attempt with relaxed tolerances
                 const auto reportStag = getWellConvergence(groupStateHelper, Base::B_avg_, true);
                 if (reportStag.converged()) {
@@ -1649,6 +1650,11 @@ namespace Opm
                 }
                 break;
             }
+            this->update_relaxation_factor(measure_history,
+                                           this->param_.relaxation_reduction_ms_wells_,
+                                           this->param_.min_relaxation_factor_ms_wells_,
+                                           this->param_.max_cycle_period_ms_wells_,
+                                           relaxation_factor, this->regularize_, deferred_logger);
 
             BVectorWell dx_well;
             try{
@@ -1833,11 +1839,16 @@ namespace Opm
                                                                         this->param_.tolerance_wells_,
                                                                         this->param_.tolerance_pressure_ms_wells_,
                                                                         deferred_logger));
-                bool min_relaxation_reached = this->update_relaxation_factor(measure_history, relaxation_factor, this->regularize_, deferred_logger);
-                if (min_relaxation_reached || this->repeatedStagnation(measure_history, this->regularize_, deferred_logger)) {
+                // Check for stagnation first, see iterateWellEqWithControl().
+                if (this->repeatedStagnation(measure_history, this->regularize_, deferred_logger)) {
                     converged = false;
                     break;
                 }
+                this->update_relaxation_factor(measure_history,
+                                               this->param_.relaxation_reduction_ms_wells_,
+                                               this->param_.min_relaxation_factor_ms_wells_,
+                                               this->param_.max_cycle_period_ms_wells_,
+                                               relaxation_factor, this->regularize_, deferred_logger);
             }
             try{
                 BVectorWell dx_well;

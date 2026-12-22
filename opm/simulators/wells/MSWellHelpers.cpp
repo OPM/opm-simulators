@@ -48,6 +48,7 @@
 #include <dune/istl/umfpack.hh>
 #endif // HAVE_SUITESPARSE_UMFPACK
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 
@@ -395,6 +396,34 @@ using DiagMat = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar,M,N>>;
     invertWithUMFPack<DiagVec<T,Dim>,DiagMat<T,Dim>>(const int, const int,                                   \
                                              Opm::UMFPack<DiagMat<T,Dim>, DiagVec<T,Dim>, DiagVec<T,Dim>>&);
 
+template <typename Scalar>
+int cyclePeriod(const std::vector<Scalar>& history,
+                const int max_period,
+                const Scalar rel_tol)
+{
+    const auto n = static_cast<int>(history.size());
+    for (int period = 2; period <= max_period && 2 * period < n; ++period) {
+        bool cycle = true;
+        for (int j = 0; j < period && cycle; ++j) {
+            const Scalar value = history[n - 1 - j];
+            cycle = std::abs(value - history[n - 1 - j - period]) <= rel_tol * std::abs(value);
+        }
+        if (!cycle) {
+            continue;
+        }
+        // The values must also vary by more than the tolerance within a period. This
+        // rejects stagnation, and monotone progress, whose variation within a period is
+        // smaller than the change over a period.
+        const auto last = history.end() - period;
+        const auto [min_it, max_it] = std::minmax_element(last, history.end());
+        const Scalar scale = std::max(std::abs(*min_it), std::abs(*max_it));
+        if (*max_it - *min_it > rel_tol * scale) {
+            return period;
+        }
+    }
+    return 0;
+}
+
 #define INSTANTIATE_IMPL(T,...)                                    \
     template __VA_ARGS__                                           \
     frictionPressureLoss(const T,                                  \
@@ -421,6 +450,7 @@ using DiagMat = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar,M,N>>;
     INSTANTIATE_IMPL(T, DenseAd::Evaluation<T,Dim>)
 
 #define INSTANTIATE_TYPE(T) \
+    template int cyclePeriod(const std::vector<T>&, const int, const T); \
     INSTANTIATE_UMF(T,2)    \
     INSTANTIATE_UMF(T,3)    \
     INSTANTIATE_UMF(T,4)    \
