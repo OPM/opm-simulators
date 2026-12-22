@@ -397,6 +397,8 @@ public:
     double maxAlq() const { return this->max_alq_; }
     void setMaxAlq(const double alq) { this->max_alq_ = alq; }
     void setOrigAlq(const double alq) { this->orig_alq_ = alq; }
+    // Lets the calculated BHP depend on the square of the distance to the BHP it starts from.
+    void setStartBhpInfluence(const double influence) { start_bhp_influence_ = influence; }
     void limitAlq() { this->limitAlqToMax_(); }
     double initialOilRate() { return this->getInitialRatesWithLimit_().first->oil; }
     double oilRate(const double alq) const { return this->computeWellRatesWithALQ_(alq, 0.0)->oil; }
@@ -419,12 +421,14 @@ private:
 
     bool checkThpControl_() const override { return true; }
 
-    std::optional<double> computeBhpAtThpLimit_(double alq, double, bool) const override
+    std::optional<double> computeBhpAtThpLimit_(double alq, double current_bhp, bool) const override
     {
         if (alq < min_flow_alq_ - 1e-8 || alq > max_flow_alq_ + 1e-8) {
             return std::nullopt; // no solution at the THP limit
         }
-        return p_res - 10.0e5 - 1.0e5 * (alq - min_flow_alq_) / this->increment_;
+        const double bhp = p_res - 10.0e5 - 1.0e5 * (alq - min_flow_alq_) / this->increment_;
+        const double distance = (current_bhp - bhp) / 1.0e5;
+        return bhp + start_bhp_influence_ * distance * distance * 1.0e5;
     }
 
     typename Base::RatesAndBhp computeWellRates_(double bhp, bool bhp_is_limited, bool) const override
@@ -436,6 +440,7 @@ private:
     const Opm::WellInterfaceGeneric<double, IndexTraits>& well_;
     double min_flow_alq_;
     double max_flow_alq_;
+    double start_bhp_influence_ {0.0};
 };
 
 // The gas lift optimization of a well of the simulator, with access to the oil rate it
@@ -955,6 +960,92 @@ BOOST_AUTO_TEST_CASE(ReduceAlqToGroupTargetKeepsRate)
     BOOST_CHECK_CLOSE(reduced_alq(0.0125), 3.0 * increment, 1e-8);
     // The well keeps its rate without lift gas
     BOOST_CHECK_SMALL(reduced_alq(0.009), 1e-8);
+}
+
+// The gain and the loss of oil by one increment of lift gas are measured from the rate that the well
+// has with its present lift gas. A group target can have kept the rate of the well below that.
+// GLIFT1.DATA, report step 5: no limit on the oil of the group.
+BOOST_AUTO_TEST_CASE(GradientFromPresentRate)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    using IndexTraits = typename FluidSystem::IndexTraitsType;
+    using GasLiftGroupInfo = Opm::GasLiftGroupInfo<double, IndexTraits>;
+    using GLiftEclWells = typename GasLiftGroupInfo::GLiftEclWells;
+    using Synthetic = SyntheticGasLiftWell<IndexTraits>;
+
+    const int report_step = 5;
+    auto simulator = initSimulatorAtReportStep<TypeTag>("GLIFT1.DATA", "test_glift1_gradient", report_step);
+    auto& well_model = simulator->problem().wellModel();
+    auto logger_guard = well_model.groupStateHelper().pushLogger();
+    auto& deferred_logger = well_model.groupStateHelper().deferredLogger();
+    well_model.calculateExplicitQuantities();
+
+    const auto& schedule = simulator->vanguard().schedule();
+    const auto& summary_state = simulator->vanguard().summaryState();
+    auto& well_state = well_model.wellState();
+    const auto& group_state = well_model.groupState();
+    const auto& comm = simulator->vanguard().grid().comm();
+    GLiftEclWells ecl_well_map;
+    Opm::BlackoilWellModelGasLift<TypeTag>::
+        initGliftEclWellMap(well_model.localNonshutWells(), ecl_well_map);
+    const auto& iterCtx = simulator->problem().iterationContext();
+    GasLiftGroupInfo group_info {ecl_well_map, schedule, summary_state, report_step, iterCtx,
+                                 deferred_logger, well_state, group_state, comm,
+                                 /*glift_debug=*/false,
+                                 well_model.groupStateHelper()};
+    group_info.initialize();
+    typename Synthetic::GLiftSyncGroups sync_groups;
+    Synthetic glift {well_model.getWell("B-1H"), deferred_logger, well_state, group_state, summary_state,
+                     group_info, schedule, report_step, sync_groups, comm, /*min_flow_alq=*/0.0,
+                     /*max_flow_alq=*/unlimited_max_flow_alq};
+
+    // The oil rate of the synthetic well grows by 0.001 m3/s per increment.
+    const double increment = glift.increment();
+    const double alq = 2.0 * increment;
+    const double present_oil = glift.oilRate(alq);
+    for (const double oil : {present_oil, present_oil - 0.0005}) {
+        const Opm::GasLiftWellState<double> state {
+            oil, present_oil, /*oil_is_limited=*/oil < present_oil,
+            10.0 * oil, 10.0 * present_oil, /*gas_is_limited=*/false,
+            alq, /*alq_is_limited=*/false,
+            0.0, 0.0, /*water_is_limited=*/false,
+            /*bhp=*/188.0e5, /*increase=*/std::nullopt};
+        for (const bool increase : {true, false}) {
+            const auto gradient = glift.calcIncOrDecGradient(state, /*gr_name_dont_limit=*/"", increase);
+            BOOST_REQUIRE(gradient.has_value());
+            BOOST_CHECK_CLOSE(gradient->grad, 0.001 / increment, 1e-6);
+        }
+    }
+
+    // The calculated BHP depends a little on the BHP the calculation starts from. When the well gets
+    // and loses the same increment again and again, the gain and the loss must still be equal.
+    // Otherwise the second stage can move the increment between two wells without end.
+    glift.setStartBhpInfluence(-0.1);
+    Opm::GasLiftWellState<double> state {
+        present_oil, present_oil, /*oil_is_limited=*/false,
+        10.0 * present_oil, 10.0 * present_oil, /*gas_is_limited=*/false,
+        alq, /*alq_is_limited=*/false,
+        0.0, 0.0, /*water_is_limited=*/false,
+        /*bhp=*/188.0e5, /*increase=*/std::nullopt};
+    const auto changeAlq = [&glift, &state](const bool increase)
+    {
+        const auto gradient = glift.calcIncOrDecGradient(state, /*gr_name_dont_limit=*/"", increase);
+        BOOST_REQUIRE(gradient.has_value());
+        state.update(gradient->new_oil_rate, gradient->new_oil_pot, gradient->oil_is_limited,
+                     gradient->new_gas_rate, gradient->new_gas_pot, gradient->gas_is_limited,
+                     gradient->alq, gradient->alq_is_limited,
+                     gradient->new_water_rate, gradient->new_water_pot, gradient->water_is_limited,
+                     gradient->bhp, increase);
+        return gradient->grad;
+    };
+    double gain = 0.0;
+    double loss = 0.0;
+    for (int round = 0; round < 20; ++round) {
+        gain = changeAlq(/*increase=*/true);
+        loss = changeAlq(/*increase=*/false);
+    }
+    BOOST_CHECK_CLOSE(gain, loss, 1e-6);
 }
 
 // Lift gas rates up to the highest one with which the well could not operate earlier in the time
