@@ -726,7 +726,7 @@ namespace Opm
 
 
     template <typename TypeTag>
-    void
+    bool
     MultisegmentWell<TypeTag>::
     updateWellState(const Simulator& simulator,
                     const BVectorWell& dwells,
@@ -734,7 +734,7 @@ namespace Opm
                     WellStateType& well_state,
                     const Scalar relaxation_factor)
     {
-        if (!this->isOperableAndSolvable() && !this->wellIsStopped()) return;
+        if (!this->isOperableAndSolvable() && !this->wellIsStopped()) return false;
 
         auto& deferred_logger = groupStateHelper.deferredLogger();
 
@@ -745,12 +745,13 @@ namespace Opm
         const auto controlled_phases = stop_or_zero_rate_target
             ? std::array<bool, 3>{false, false, false}
             : this->rateControlledPhases(well_state.well(this->index_of_well_));
-        this->primary_variables_.updateNewton(dwells,
-                                              relaxation_factor,
-                                              dFLimit,
-                                              stop_or_zero_rate_target,
-                                              max_pressure_change,
-                                              controlled_phases);
+        const bool pressure_step_cut =
+            this->primary_variables_.updateNewton(dwells,
+                                                  relaxation_factor,
+                                                  dFLimit,
+                                                  stop_or_zero_rate_target,
+                                                  max_pressure_change,
+                                                  controlled_phases);
 
         const auto& summary_state = simulator.vanguard().summaryState();
         this->primary_variables_.copyToWellState(*this, getRefDensity(),
@@ -767,6 +768,8 @@ namespace Opm
         const bool isThermal = simulator.vanguard().eclState().getSimulationConfig().isThermal();
         const bool co2store = simulator.vanguard().eclState().runspec().co2Storage();
         Base::calculateReservoirRates( (isThermal || co2store), well_state.well(this->index_of_well_));
+
+        return pressure_step_cut;
     }
 
 
@@ -1408,7 +1411,7 @@ namespace Opm
                 Scalar trans_mult(0.0);
                 getTransMult(trans_mult, simulator, cell_idx);
                 const auto& wellstate_nupcol = simulator.problem().wellModel().nupcolWellState().well(this->index_of_well_);
-                std::vector<Scalar> tw_perf(this->num_conservation_quantities_, this->well_index_[perf] * trans_mult);
+                std::vector<Scalar> tw_perf(this->num_conservation_quantities_, this->well_index_[local_perf_index] * trans_mult);
                 this->getTw(tw_perf, local_perf_index, int_quantities, trans_mult, wellstate_nupcol);
                 std::vector<Scalar> ipr_a_perf(this->ipr_a_.size());
                 std::vector<Scalar> ipr_b_perf(this->ipr_b_.size());
@@ -1737,6 +1740,11 @@ namespace Opm
         Scalar relaxation_factor = 1.;
         bool converged = false;
         bool relax_convergence = false;
+        // While the pressure step of a segment is cut, the residual changes slowly although the well is
+        // on its way to the limit where it changes its control. In the strict iterations that is not
+        // taken for stagnation. With a fixed control there is no such change, and a target that
+        // cannot be reached has to end the iterations as before.
+        bool pressure_step_cut = false;
         this->regularize_ = false;
         const auto& summary_state = groupStateHelper.summaryState();
 
@@ -1834,7 +1842,9 @@ namespace Opm
                                                                         this->param_.tolerance_pressure_ms_wells_,
                                                                         deferred_logger));
                 bool min_relaxation_reached = this->update_relaxation_factor(measure_history, relaxation_factor, this->regularize_, deferred_logger);
-                if (min_relaxation_reached || this->repeatedStagnation(measure_history, this->regularize_, deferred_logger)) {
+                const bool slow_approach = !fixed_control && pressure_step_cut && it <= this->param_.strict_inner_iter_wells_;
+                if (min_relaxation_reached ||
+                    (!slow_approach && this->repeatedStagnation(measure_history, this->regularize_, deferred_logger))) {
                     converged = false;
                     break;
                 }
@@ -1845,7 +1855,7 @@ namespace Opm
                     const auto linear_solve_timer = this->solveLinearSolveTimer();
                     dx_well = this->linSys_.solve();
                 }
-                updateWellState(simulator, dx_well, groupStateHelper, well_state, relaxation_factor);
+                pressure_step_cut = updateWellState(simulator, dx_well, groupStateHelper, well_state, relaxation_factor);
             }
             catch(const NumericalProblem& exp) {
                 // Add information about the well and log to deferred logger

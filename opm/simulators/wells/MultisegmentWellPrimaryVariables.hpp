@@ -103,7 +103,8 @@ public:
     //!        sum of fractions of these phases is reduced by at most a factor 1/2,
     //!        avoiding (singular) states with zero fraction of the controlled phase(s)
     //!        in the control equation.
-    void updateNewton(const BVectorWell& dwells,
+    //! \return True if the pressure change of a segment was cut to \p max_pressure_change
+    bool updateNewton(const BVectorWell& dwells,
                       const Scalar relaxation_factor,
                       const Scalar DFLimit,
                       const bool stop_or_zero_rate_target,

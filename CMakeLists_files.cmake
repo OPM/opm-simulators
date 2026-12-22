@@ -591,6 +591,8 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_upwindtransportmatrix.cpp
   tests/test_vfpproperties.cpp
   tests/test_SystemCprwPressureStage.cpp
+  tests/test_msw_distributed_ipr.cpp
+  tests/test_msw_far_pressure.cpp
   tests/test_MswCprWellDiagonal.cpp
   tests/test_WellMatrixMerger.cpp
   tests/test_WellPerformanceEventTracker.cpp
@@ -774,6 +776,9 @@ list (APPEND TEST_DATA_FILES
   tests/SOURCE_ENERGY.DATA
   tests/VFPPROD1
   tests/VFPPROD2
+  tests/MSW_DISTRIBUTED_IPR.DATA
+  tests/MSW_DISTRIBUTED_IPR.partition
+  tests/MSW_FAR_PRESSURE.DATA
   tests/msw.data
   tests/TEMP_SOURCE_HEAT.DATA
   tests/TESTTIMER.DATA
