@@ -353,7 +353,10 @@ calculateBhpFromThp(const WellState<Scalar, IndexTraits>& well_state,
                                                                       vfp_ref_depth,
                                                                       rho,
                                                                       well_.gravity());
-    return bhp_tab - dp_hydro + bhp_adjustment;
+    // getVfpBhpAdjustment() returns a number without derivatives. Its derivative with respect to the
+    // table value is the scaling factor minus one.
+    const Scalar dadjustment_dbhp = well_.wellEcl().getWVFPDP().getPLossScalingFactor() - 1.0;
+    return bhp_tab + dadjustment_dbhp * (bhp_tab - bhp_tab_double_value) - dp_hydro + bhp_adjustment;
 }
 
 template<typename Scalar, typename IndexTraits>
@@ -869,6 +872,8 @@ isStableSolution(const WellState<Scalar, IndexTraits>& well_state,
     auto bhp = VFPHelpers<double>::bhp(table, aqua, liquid, vapour, thp,
                                        well_.getALQ(well_state), wfr, gfr,
                                        use_vfpexplicit);
+    // WVFPDP scales the pressure loss in the tubing, and with it the slope of the curve.
+    bhp.dflo *= well_.wellEcl().getWVFPDP().getPLossScalingFactor();
 
     if (bhp.dflo >= 0) {
         return true;
