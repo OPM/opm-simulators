@@ -242,7 +242,6 @@ void MultisegmentWellPrimaryVariables<FluidSystem,Indices>::
 copyToWellState(const  MultisegmentWellGeneric<Scalar, IndexTraits>& mswell,
                 const Scalar rho,
                 WellState<Scalar, IndexTraits>& well_state,
-                const SummaryState& summary_state,
                 DeferredLogger& deferred_logger) const
 {
     const auto pvtReg = std::max(well_.wellEcl().pvt_table_number() - 1, 0);
@@ -465,7 +464,7 @@ copyToWellState(const  MultisegmentWellGeneric<Scalar, IndexTraits>& mswell,
     // Use the ALQ from the well state, as in the StandardWell, since it is changed by gas lift optimization.
     WellBhpThpCalculator(well_)
         .updateThp(rho, [this, &well_state]() { return well_.getALQ(well_state); },
-                   well_state, summary_state, deferred_logger);
+                   well_state, deferred_logger);
 }
 
 template<class FluidSystem, class Indices>

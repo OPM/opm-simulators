@@ -752,10 +752,8 @@ namespace Opm
                                               max_pressure_change,
                                               controlled_phases);
 
-        const auto& summary_state = simulator.vanguard().summaryState();
         this->primary_variables_.copyToWellState(*this, getRefDensity(),
                                                  well_state,
-                                                 summary_state,
                                                  deferred_logger);
 
         {
@@ -1326,7 +1324,6 @@ namespace Opm
                                                                                    bhp_limit,
                                                                                    this->getRefDensity(),
                                                                                    this->getALQ(well_state),
-                                                                                   thp_limit,
                                                                                    deferred_logger);
                 if ( (this->isProducer() && thp < thp_limit) || (this->isInjector() && thp > thp_limit) ) {
                     this->operability_status_.obey_thp_limit_under_bhp_limit = false;

@@ -51,7 +51,8 @@ thp(const int    table_id,
     const Scalar aqua,
     const Scalar liquid,
     const Scalar vapour,
-    const Scalar bhp_arg) const
+    const Scalar bhp_arg,
+    const WVFPDP& pressure_loss) const
 {
     const VFPInjTable& table = detail::getTable(m_tables, table_id);
 
@@ -74,6 +75,7 @@ thp(const int    table_id,
     for (std::size_t i = 0; i < nthp; ++i) {
         auto thp_i = VFPHelpers<Scalar>::findInterpData(thp_array[i], thp_array);
         bhp_array[i] = VFPHelpers<Scalar>::interpolate(table, flo_i, thp_i).value;
+        bhp_array[i] += pressure_loss.getPressureLoss(bhp_array[i], thp_array[i]);
     }
 
     return VFPHelpers<Scalar>::findTHP(bhp_array, thp_array, bhp_arg, /*find_largest*/ false);
