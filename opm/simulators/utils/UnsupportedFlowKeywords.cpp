@@ -222,7 +222,6 @@ const KeywordValidation::UnsupportedKeywords& unsupportedKeywords()
         {"GIMODEL", {true, std::nullopt}},
         {"GINODE", {true, std::nullopt}},
         {"GNETDP", {true, std::nullopt}},
-        {"GNETINJE", {true, std::nullopt}},
         {"GNETPUMP", {true, std::nullopt}},
         {"GRADGRUP", {true, std::nullopt}},
         {"GRADRESV", {true, std::nullopt}},
