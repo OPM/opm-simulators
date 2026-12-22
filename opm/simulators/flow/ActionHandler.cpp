@@ -45,6 +45,7 @@
 
 #include <opm/simulators/wells/BlackoilWellModelGeneric.hpp>
 
+#include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/ParallelCommunication.hpp>
 #include <opm/simulators/utils/ParallelSerialization.hpp>
 #include <opm/simulators/utils/PrePostTimings.hpp>
@@ -192,6 +193,23 @@ ActionHandler(EclipseState& ecl_state,
 {}
 
 template<typename Scalar, typename IndexTraits>
+template<class F>
+void ActionHandler<Scalar, IndexTraits>::
+runOnApplyingRanks(const bool distributed, F&& f) const
+{
+    if (!distributed) {
+        f();
+        return;
+    }
+
+    OPM_BEGIN_PARALLEL_TRY_CATCH();
+    if (this->comm_.rank() == 0) {
+        f();
+    }
+    OPM_END_PARALLEL_TRY_CATCH(std::string("Action on rank 0: "), this->comm_);
+}
+
+template<typename Scalar, typename IndexTraits>
 void ActionHandler<Scalar, IndexTraits>::
 applyActions(const int reportStep,
              const double sim_time,
@@ -212,7 +230,6 @@ applyActions(const int reportStep,
     // If the schedule is held in full by rank 0 only, rank 0 alone runs the
     // Python code and changes the schedule, and then sends the result.
     const bool distributed = ScheduleDistributor::instance().active();
-    const bool applyHere = !distributed || (this->comm_.rank() == 0);
 
     SimulatorUpdate sim_update;
     bool python_ran = false;
@@ -220,30 +237,37 @@ applyActions(const int reportStep,
         // The std::unordered_map<std::string, Scalar> wellpi contains the well production indices from the last
         // timestep. This map is needed for the keyword WELPI. For a PyAction, we do not know which wells are
         // affected by the PyAction, thus we get the production indices for all wells.
-        const std::vector<std::string> wellpi_wells = schedule_[reportStep].well_order().names();
+        std::vector<std::string> wellpi_wells;
+        if (!distributed || (this->comm_.rank() == 0)) {
+            wellpi_wells = schedule_[reportStep].well_order().names();
+        }
+        if (distributed) {
+            // Earlier Python actions may have added wells, so far on rank 0 only.
+            this->broadcastFromRoot(wellpi_wells);
+        }
         std::optional<PrePostTimings::Scope> scope;
         scope.emplace(PrePostTimings::ActWellPI);
         const auto wellpi = fetchWellPI<Scalar>(this->wellModel_, wellpi_wells, this->comm_);
         python_ran = true;
-        if (!applyHere) {
-            continue;
-        }
-        scope.emplace(PrePostTimings::ActPython);
-        auto sim_update_current = schedule_.runPyAction(reportStep, *pyaction, actionState_,
-                                                ecl_state_, summaryState_, wellpi);
-        scope.reset();
-
-        if (const auto pyRes = this->actionState_.python_result(pyaction->name());
-            !pyRes.has_value() || !*pyRes)
+        this->runOnApplyingRanks(distributed, [&]()
         {
-            logInactivePyAction(pyaction->name(), ts);
-            continue;
-        }
-        else {
-            logActivePyAction(pyaction->name(), ts);
-        }
+            scope.emplace(PrePostTimings::ActPython);
+            auto sim_update_current = schedule_.runPyAction(reportStep, *pyaction, actionState_,
+                                                    ecl_state_, summaryState_, wellpi);
+            scope.reset();
 
-        sim_update.append(sim_update_current);
+            if (const auto pyRes = this->actionState_.python_result(pyaction->name());
+                !pyRes.has_value() || !*pyRes)
+            {
+                logInactivePyAction(pyaction->name(), ts);
+                return;
+            }
+            else {
+                logActivePyAction(pyaction->name(), ts);
+            }
+
+            sim_update.append(sim_update_current);
+        });
     }
 
     if (distributed && python_ran) {
@@ -267,14 +291,15 @@ applyActions(const int reportStep,
         // timestep. This map is needed for the keyword WELPI. For an ActionX, we know which wells are affected by
         // the ActionX, thus fetch the well production indices only for the affected wells.
         std::vector<std::string> wellpi_wells;
-        if (applyHere) {
+        this->runOnApplyingRanks(distributed, [&]()
+        {
             actionResult.emplace(action->eval(context));
             satisfied = actionResult->conditionSatisfied() ? 1 : 0;
             if (satisfied) {
                 wellpi_wells = action->wellpi_wells(schedule_.wellMatcher(reportStep),
                                                     actionResult->matches());
             }
-        }
+        });
         if (distributed) {
             this->broadcastFromRoot(satisfied, wellpi_wells);
         }
@@ -288,7 +313,8 @@ applyActions(const int reportStep,
         const auto wellpi = fetchWellPI<Scalar>(this->wellModel_, wellpi_wells, this->comm_);
 
         triggered = true;
-        if (applyHere) {
+        this->runOnApplyingRanks(distributed, [&]()
+        {
             const auto& matches = actionResult->matches();
             logActiveAction(action->name(), matches.wells(), ts);
 
@@ -297,7 +323,7 @@ applyActions(const int reportStep,
 
             sim_update.append(sim_update_current);
             this->actionState_.add_run(*action, simTime, *actionResult);
-        }
+        });
     }
 
     if (non_triggered > 0) {

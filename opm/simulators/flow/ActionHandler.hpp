@@ -125,6 +125,13 @@ public:
                               bool& commit_wellstate);
 
 private:
+    /// Runs \p f on the ranks that apply the actions: on every rank, or on
+    /// rank 0 alone if \p distributed (the schedule is held in full by rank 0
+    /// only). In the latter case an exception on rank 0 is thrown on every
+    /// rank, instead of leaving the others waiting for rank 0.
+    template<class F>
+    void runOnApplyingRanks(bool distributed, F&& f) const;
+
     /// Sends \p data from rank 0 to the other ranks.
     template<class... T>
     void broadcastFromRoot(T&... data) const;
