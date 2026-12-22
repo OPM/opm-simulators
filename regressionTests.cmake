@@ -4077,6 +4077,23 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    gecon_gaswater
+  FILENAME
+    GECON_GASWATER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    gecon
+)
+
+add_test_compareECLFiles(
+  CASENAME
     cecon_01
   FILENAME
     CECON-01

@@ -67,10 +67,17 @@ GroupEconomicLimitsChecker(const BlackoilWellModelGeneric<Scalar, IndexTraits>& 
     , well_test_state_{well_test_state}
     , gecon_props_{well_model_.schedule()[report_step_idx_].gecon().get_group_prop(well_model_.summaryState(), group_.name())}
 {
+    const auto& pu = this->well_model_.phaseUsage();
     for (std::size_t i = 0; i < this->phase_idx_map_.size(); i++) {
         auto phase_idx = this->phase_idx_map_[i];
         this->phase_idx_reverse_map_[phase_idx] = static_cast<int>(i);
-        auto phase_pos = this->well_model_.phaseUsage().canonicalToActivePhaseIdx(phase_idx);
+        if (!pu.phaseIsActive(phase_idx)) {
+            // E.g. the oil phase in a gas-water run.  Limits involving an
+            // inactive phase are not checked (see phaseIsActive_()).
+            this->production_rates_[i] = 0.0;
+            continue;
+        }
+        auto phase_pos = pu.canonicalToActivePhaseIdx(phase_idx);
         Scalar production_rate = this->well_model_.groupStateHelper().sumWellSurfaceRates(
             this->group_, phase_pos, /*isInjector*/false
         );
@@ -150,6 +157,10 @@ template<typename Scalar, typename IndexTraits>
 bool GroupEconomicLimitsChecker<Scalar, IndexTraits>::
 minGasRate()
 {
+    // Like WECON: a minimum rate of an inactive phase is not checked.
+    if (!this->phaseIsActive_(IndexTraits::gasPhaseIdx)) {
+        return false;
+    }
     auto phase_idx = this->phase_idx_reverse_map_[IndexTraits::gasPhaseIdx];
     auto gas_production_rate = this->production_rates_[phase_idx];
     if (this->debug_) {
@@ -177,6 +188,10 @@ template<typename Scalar, typename IndexTraits>
 bool GroupEconomicLimitsChecker<Scalar, IndexTraits>::
 minOilRate()
 {
+    // Like WECON: a minimum rate of an inactive phase is not checked.
+    if (!this->phaseIsActive_(IndexTraits::oilPhaseIdx)) {
+        return false;
+    }
     auto phase_idx = this->phase_idx_reverse_map_[IndexTraits::oilPhaseIdx];
     auto oil_production_rate = this->production_rates_[phase_idx];
     if (this->debug_) {
@@ -282,6 +297,13 @@ WGR()
 /****************************************
  * Private methods in alphabetical order
  ****************************************/
+
+template<typename Scalar, typename IndexTraits>
+bool GroupEconomicLimitsChecker<Scalar, IndexTraits>::
+phaseIsActive_(const unsigned phase_idx) const
+{
+    return this->well_model_.phaseUsage().phaseIsActive(phase_idx);
+}
 
 template<typename Scalar, typename IndexTraits>
 void GroupEconomicLimitsChecker<Scalar, IndexTraits>::
@@ -504,7 +526,10 @@ groupRatioDetails(const RatioViolation ratio_violation) const
     switch (ratio_violation) {
     case RatioViolation::WGR: {
         const auto max_wgr = this->gecon_props_.maxWaterGasRatio();
-        if (!max_wgr.has_value()) {
+        if (!max_wgr.has_value() ||
+            !this->phaseIsActive_(IndexTraits::waterPhaseIdx) ||
+            !this->phaseIsActive_(IndexTraits::gasPhaseIdx))
+        {
             return std::nullopt;
         }
         const auto water_phase_idx = this->phase_idx_reverse_map_.at(IndexTraits::waterPhaseIdx);
@@ -518,7 +543,10 @@ groupRatioDetails(const RatioViolation ratio_violation) const
     }
     case RatioViolation::GOR: {
         const auto max_gor = this->gecon_props_.maxGasOilRatio();
-        if (!max_gor.has_value()) {
+        if (!max_gor.has_value() ||
+            !this->phaseIsActive_(IndexTraits::oilPhaseIdx) ||
+            !this->phaseIsActive_(IndexTraits::gasPhaseIdx))
+        {
             return std::nullopt;
         }
         const auto oil_phase_idx = this->phase_idx_reverse_map_.at(IndexTraits::oilPhaseIdx);
@@ -532,7 +560,10 @@ groupRatioDetails(const RatioViolation ratio_violation) const
     }
     case RatioViolation::WATER_CUT: {
         const auto max_water_cut = this->gecon_props_.maxWaterCut();
-        if (!max_water_cut.has_value()) {
+        if (!max_water_cut.has_value() ||
+            !this->phaseIsActive_(IndexTraits::oilPhaseIdx) ||
+            !this->phaseIsActive_(IndexTraits::waterPhaseIdx))
+        {
             return std::nullopt;
         }
         const auto oil_phase_idx = this->phase_idx_reverse_map_.at(IndexTraits::oilPhaseIdx);
