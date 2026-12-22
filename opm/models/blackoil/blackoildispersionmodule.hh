@@ -98,8 +98,7 @@ public:
     }
 
     /*!
-     * \brief Adds the mass flux due to dispersion to the flux vector over the
-     *        flux integration point.
+     * \brief Adds the dispersive component fluxes at the integration point.
      */
     template <class Context>
     static void addDispersiveFlux(RateVector& flux, const Context& context,
@@ -118,39 +117,28 @@ public:
     }
 
     /*!
-     * \brief Adds the mass flux due to dispersion to the flux vector over the
-     *        integration point. Following the notation in blackoilmodel.hh,
-     *        the dispersive flux for component \f$\kappa\f$ in phase \f$\alpha\f$
-     *        is given by: \f$-b_\alpha E||\mathrm{v}_\alpha||\mathbf{grad}X_\alpha^\kappa\f$,
-     *        where \f$b_\alpha\f$ is the shrinkage/expansion factor [-], E is the isotropic
-     *        dispersivity coefficient [L], \f$\mathrm{v}_\alpha\f$ is the filter velocity
-     *        [L/T], and \f$X_\alpha^\kappa\f$ the component mass fraction [-]. Each component mass
-     *        fraction can be computed using \f$R_s,\;R_v,\;R_{sw},\;R_{vw}\f$. For example,
-     *        \f$X_w^G=\frac{R_{sw}}{R_{sw}+\rho_w/\rho_g}\f$, where \f$\rho_w\f$ and \f$\rho_g\f$
-     *        are the reference densities.
-     *        Following the implementation of the diffusive flux (blackoildiffusionmodule.hh) and considering
-     *        the case for the water phase and gas component as an example, for cells i and j, the discrete version
-     *        of the dispersive flux at the face's integration point is given by
-     *        \f$-b_{w,ij}v_{w,ij}(\frac{1}{R_{sw,ij}+\rho_w/\rho_g})D_{ij}(R_{sw,i}-R_{sw,j})\f$
-     *        where \f$b_{w,ij}\f$, \f$v_{w,ij}\f$, and \f$R_{sw,ij}\f$ are computed using the arithmetic mean, and
-     *        the ratio \f$\frac{1}{R_{sw,ij}+\rho_w/\rho_g}\f$ is denoted as conversion factor. The dispersivity
-     *        \f$D_{ij}\f$ is computed in ecltransmissibility_impl.hh, using the dispersion coefficients \f$E_i\f$
-     *        and \f$E_j\f$.
+     * \brief Adds the dispersive component fluxes in surface-volume units.
+     *
+     * As for diffusion, the solvent flux is proportional to
+     * \f$-\Delta R/(r+\bar R)\f$, where \f$R\f$ is the dissolved gas ratio
+     * and \f$r\f$ is the liquid/gas reference mass density ratio. Dispersion
+     * uses \f$\bar b E |\mathbf{v}|\f$ in place of \f$\overline{b S}\phi D\f$.
+     * The dissolved gas flux is \f$-r\f$ times the liquid component flux.
      */
-    template<class IntensiveQuantities, class Scalar>
+    template<class IntensiveQuantities, class VelocityArray>
     static void addDispersiveFlux(RateVector& flux,
                                   const IntensiveQuantities& inIq,
                                   const IntensiveQuantities& exIq,
                                   const Evaluation& dispersivity,
-                                  const Scalar& normVelocityAvg)
+                                  const VelocityArray& normVelocityAvg)
     {
         const auto& inFs = inIq.fluidState();
         const auto& exFs = exIq.fluidState();
-        Evaluation diffR = 0.0;
         if constexpr(enableBioeffects) {
             // The dispersion coefficients are given for mass concentrations
             const Evaluation bAvg = (inFs.invB(waterPhaseIdx) + Toolbox::value(exFs.invB(waterPhaseIdx))) / 2;
-            diffR = inIq.microbialConcentration() - Toolbox::value(exIq.microbialConcentration());
+            Evaluation diffR = inIq.microbialConcentration()
+                             - Toolbox::value(exIq.microbialConcentration());
             flux[contiMicrobialEqIdx] +=
                  bAvg *
                  normVelocityAvg[waterPhaseIdx] *
@@ -173,14 +161,9 @@ public:
             }
         }
 
-        unsigned pvtRegionIndex = inFs.pvtRegionIndex();
+        const unsigned pvtRegionIndex = inFs.pvtRegionIndex();
         for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
             if (!FluidSystem::phaseIsActive(phaseIdx)) {
-                continue;
-            }
-
-            // no dispersion in water for blackoil models unless water can contain dissolved gas
-            if (!FluidSystem::enableDissolvedGasInWater() && FluidSystem::waterPhaseIdx == phaseIdx) {
                 continue;
             }
 
@@ -191,76 +174,34 @@ public:
                 continue;
             }
 
-            // arithmetic mean of the phase's b factor
-            Evaluation bAvg = inFs.invB(phaseIdx);
-            bAvg += Toolbox::value(exFs.invB(phaseIdx));
-            bAvg /= 2;
-
-            Evaluation convFactor = 1.0;
-            if (FluidSystem::enableDissolvedGas() &&
-                FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx) &&
-                phaseIdx == FluidSystem::oilPhaseIdx)
-            {
-                const Evaluation rsAvg = (inFs.Rs() + Toolbox::value(exFs.Rs())) / 2;
-                convFactor = 1.0 / (toMassFractionGasOil(pvtRegionIndex) + rsAvg);
-                diffR = inFs.Rs() - Toolbox::value(exFs.Rs());
+            Evaluation rIn;
+            Scalar rEx;
+            if (phaseIdx == FluidSystem::waterPhaseIdx && FluidSystem::enableDissolvedGasInWater()) {
+                rIn = inFs.Rsw();
+                rEx = Toolbox::value(exFs.Rsw());
             }
-            if (FluidSystem::enableVaporizedOil() &&
-                FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx) &&
-                phaseIdx == FluidSystem::gasPhaseIdx)
-            {
-                const Evaluation rvAvg = (inFs.Rv() + Toolbox::value(exFs.Rv())) / 2;
-                convFactor = toMassFractionGasOil(pvtRegionIndex) /
-                             (1.0 + rvAvg * toMassFractionGasOil(pvtRegionIndex));
-                diffR = inFs.Rv() - Toolbox::value(exFs.Rv());
+            else if (phaseIdx == FluidSystem::oilPhaseIdx && FluidSystem::enableDissolvedGas()
+                     && FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)) {
+                rIn = inFs.Rs();
+                rEx = Toolbox::value(exFs.Rs());
             }
-            if (FluidSystem::enableDissolvedGasInWater() && phaseIdx == FluidSystem::waterPhaseIdx) {
-                const Evaluation rsAvg = (inFs.Rsw() + Toolbox::value(exFs.Rsw())) / 2;
-                convFactor = 1.0 / (toMassFractionGasWater(pvtRegionIndex) + rsAvg);
-                diffR = inFs.Rsw() - Toolbox::value(exFs.Rsw());
-            }
-            if (FluidSystem::enableVaporizedWater() && phaseIdx == FluidSystem::gasPhaseIdx) {
-                const Evaluation rvAvg = (inFs.Rvw() + Toolbox::value(exFs.Rvw())) / 2;
-                convFactor = toMassFractionGasWater(pvtRegionIndex) /
-                             (1.0 + rvAvg * toMassFractionGasWater(pvtRegionIndex));
-                diffR = inFs.Rvw() - Toolbox::value(exFs.Rvw());
+            else {
+                continue;
             }
 
-            // mass flux of solvent component
+            const Scalar densityRatio = FluidSystem::referenceDensity(phaseIdx, pvtRegionIndex)
+                / FluidSystem::referenceDensity(FluidSystem::gasPhaseIdx, pvtRegionIndex);
+            const Evaluation bAvg = (inFs.invB(phaseIdx) + Toolbox::value(exFs.invB(phaseIdx))) / 2;
+            const Evaluation rAvg = (rIn + rEx) / 2;
+            const Evaluation factor = bAvg * normVelocityAvg[phaseIdx] * dispersivity
+                                    * (rIn - rEx) / (densityRatio + rAvg);
+
             const unsigned solventCompIdx = FluidSystem::solventComponentIndex(phaseIdx);
-            const unsigned activeSolventCompIdx = FluidSystem::canonicalToActiveCompIdx(solventCompIdx);
-            flux[conti0EqIdx + activeSolventCompIdx] +=
-                    -bAvg *
-                    normVelocityAvg[phaseIdx] *
-                    convFactor *
-                    dispersivity *
-                    diffR;
-
-            // mass flux of solute component
             const unsigned soluteCompIdx = FluidSystem::soluteComponentIndex(phaseIdx);
-            const unsigned activeSoluteCompIdx = FluidSystem::canonicalToActiveCompIdx(soluteCompIdx);
-            flux[conti0EqIdx + activeSoluteCompIdx] +=
-                    bAvg *
-                    normVelocityAvg[phaseIdx] *
-                    convFactor *
-                    dispersivity *
-                    diffR;
+            flux[conti0EqIdx + FluidSystem::canonicalToActiveCompIdx(solventCompIdx)] -= factor;
+            flux[conti0EqIdx + FluidSystem::canonicalToActiveCompIdx(soluteCompIdx)] +=
+                densityRatio * factor;
         }
-    }
-
-private:
-    static Scalar toMassFractionGasOil (unsigned regionIdx)
-    {
-        const Scalar rhoO = FluidSystem::referenceDensity(FluidSystem::oilPhaseIdx, regionIdx);
-        const Scalar rhoG = FluidSystem::referenceDensity(FluidSystem::gasPhaseIdx, regionIdx);
-        return rhoO / rhoG;
-    }
-
-    static Scalar toMassFractionGasWater (unsigned regionIdx)
-    {
-        const Scalar rhoW = FluidSystem::referenceDensity(FluidSystem::waterPhaseIdx, regionIdx);
-        const Scalar rhoG = FluidSystem::referenceDensity(FluidSystem::gasPhaseIdx, regionIdx);
-        return rhoW / rhoG;
     }
 };
 

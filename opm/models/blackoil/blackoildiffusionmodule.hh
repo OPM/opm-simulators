@@ -86,7 +86,7 @@ public:
      */
     static void initFromState(const EclipseState& eclState)
     {
-        // TODO: support use_move_fraction on GPUs
+        // TODO: support use_mole_fraction_ on GPUs
         #if OPM_IS_INSIDE_HOST_FUNCTION
         use_mole_fraction_ = eclState.getTableManager().diffMoleFraction();
         #else
@@ -101,26 +101,19 @@ public:
     {}
 
     /*!
-     * \brief Adds the mass flux due to molecular diffusion to the flux vector over the
-     *        integration point. Following the notation in blackoilmodel.hh,
-     *        the diffusive flux for component \f$\kappa\f$ in phase \f$\alpha\f$
-     *        is given by: \f$-\phi b_\alpha S_\alpha D \mathbf{grad}X_\alpha^\kappa\f$,
-     *        where \f$b_\alpha\f$ is the shrinkage/expansion factor [-],
-     *        \f$S_\alpha\f$ is the saturation [-] D is the diffusion coefficient [L/T^2]
-     *        and \f$X_\alpha^\kappa\f$ the component mass fraction [-] or molar fraction [-],
-     *        depending on the input use_mole_fraction_ (default true)
-     *        Each component mass/molar fraction can be computed using \f$R_s,\;R_v,\;R_{sw},\;R_{vw}\f$.
-     *        For example the mass fraction are given by,
-     *        \f$X_w^G=\frac{R_{sw}}{R_{sw}+\rho_w/\rho_g}\f$, where \f$\rho_w\f$ and \f$\rho_g\f$
-     *        are the reference densities.
-     *        Considering the water phase and gas component as an example, for cells i and j, the discrete version
-     *        of the diffusive flux at the face's integration point is given by
-     *        \f$-b_{w,ij}S_{w,ij}D_{w,ij}(\frac{1}{R_{sw,ij}+\rho_w/\rho_g})DT_{ij}(R_{sw,i}-R_{sw,j})\f$
-     *        where \f$b_{w,ij}\f$, \f$S_{w,ij}\f$, \f$D_{w,ij}\f$, and \f$R_{sw,ij}\f$ are computed using the arithmetic mean, and
-     *        the ratio \f$\frac{1}{R_{sw,ij}+\rho_w/\rho_g}\f$ is denoted as conversion factor. The diffusivity
-     *        \f$DT_{ij}\f$ is computed in ecltransmissibility_impl.hh, using the cells porosity, face area and distance between
-     *        cell center and the integration point.
-     *        For mol fraction the convertion factor is given by \f$\frac{1}{R_{sw,ij}+(Mm_g\rho_w)/(Mm_w\rho_g)}\f$
+     * \brief Adds the diffusive component fluxes in surface-volume units.
+     *
+     * Let \f$R\f$ be the solute/solvent surface-volume ratio
+     * (\f$R_s, R_{sw}, R_v\f$ or \f$R_{vw}\f$) and \f$r\f$ the solvent/solute
+     * reference density ratio. The solute fraction is \f$X = R/(r+R)\f$.
+     * For mole fractions, use reference molar densities.
+     *
+     * Linearizing \f$X\f$ at the face average of \f$R\f$ gives the solvent
+     * surface-volume flux \f$-\overline{b S} D T_D \Delta R/(r+\bar R)\f$,
+     * where \f$\Delta R = R_{\mathrm{in}}-R_{\mathrm{ex}}\f$ and \f$T_D\f$
+     * includes porosity and face geometry. For equal diffusion coefficients,
+     * the solute flux is \f$-r\f$ times the solvent flux, so the mass (or
+     * molar) fluxes cancel.
      */
     template <class Context>
     OPM_HOST_DEVICE static void addDiffusiveFlux(RateVector& flux, const Context& context,
@@ -154,25 +147,19 @@ public:
 
         const auto& inFs = inIq.fluidState();
         const auto& exFs = exIq.fluidState();
-        unsigned pvtRegionIndex = inFs.pvtRegionIndex();
-        Evaluation diffR = 0.0;
+        const unsigned pvtRegionIndex = inFs.pvtRegionIndex();
 
         for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
             if (!fsys.phaseIsActive(phaseIdx)) {
                 continue;
             }
 
-            // no diffusion in water for blackoil models
-            if (!fsys.enableDissolvedGasInWater() && fsys.waterPhaseIdx == phaseIdx) {
-                continue;
-            }
-
-            // no diffusion in gas phase in water + gas system.
+            // No diffusion in the gas phase in a water + gas system.
             if (fsys.gasPhaseIdx == phaseIdx && !fsys.phaseIsActive(fsys.oilPhaseIdx)) {
                 continue;
             }
 
-            // arithmetic mean of the phase's b factor weighed by saturation
+            // Arithmetic mean of the phase's b factor weighted by saturation.
             Evaluation bSAvg = inFs.saturation(phaseIdx) * inFs.invB(phaseIdx);
             bSAvg += Toolbox::value(exFs.saturation(phaseIdx)) * Toolbox::value(exFs.invB(phaseIdx));
             bSAvg /= 2;
@@ -181,55 +168,50 @@ public:
             if (bSAvg < 1.0e-6) {
                 continue;
             }
-            Evaluation convFactor = 1.0;
-            if (fsys.enableDissolvedGas() &&
-                fsys.phaseIsActive(fsys.gasPhaseIdx) &&
-                phaseIdx == fsys.oilPhaseIdx)
-            {
-                const Evaluation rsAvg = (inFs.Rs() + Toolbox::value(exFs.Rs())) / 2;
-                convFactor = 1.0 / (toFractionGasOil(pvtRegionIndex, fsys) + rsAvg);
-                diffR = inFs.Rs() - Toolbox::value(exFs.Rs());
+
+            Evaluation rIn;
+            Scalar rEx;
+            unsigned solutePhaseIdx;
+            if (phaseIdx == fsys.waterPhaseIdx && fsys.enableDissolvedGasInWater()) {
+                rIn = inFs.Rsw();
+                rEx = Toolbox::value(exFs.Rsw());
+                solutePhaseIdx = fsys.gasPhaseIdx;
             }
-            if (fsys.enableVaporizedOil() &&
-                fsys.phaseIsActive(fsys.oilPhaseIdx) &&
-                phaseIdx == fsys.gasPhaseIdx)
-            {
-                const Evaluation rvAvg = (inFs.Rv() + Toolbox::value(exFs.Rv())) / 2;
-                convFactor = toFractionGasOil(pvtRegionIndex, fsys) /
-                             (1.0 + rvAvg * toFractionGasOil(pvtRegionIndex, fsys));
-                diffR = inFs.Rv() - Toolbox::value(exFs.Rv());
+            else if (phaseIdx == fsys.oilPhaseIdx && fsys.enableDissolvedGas()
+                     && fsys.phaseIsActive(fsys.gasPhaseIdx)) {
+                rIn = inFs.Rs();
+                rEx = Toolbox::value(exFs.Rs());
+                solutePhaseIdx = fsys.gasPhaseIdx;
             }
-            if (fsys.enableDissolvedGasInWater() && phaseIdx == fsys.waterPhaseIdx) {
-                const Evaluation rsAvg = (inFs.Rsw() + Toolbox::value(exFs.Rsw())) / 2;
-                convFactor = 1.0 / (toFractionGasWater(pvtRegionIndex, fsys) + rsAvg);
-                diffR = inFs.Rsw() - Toolbox::value(exFs.Rsw());
+            else if (phaseIdx == fsys.gasPhaseIdx && fsys.enableVaporizedWater()) {
+                rIn = inFs.Rvw();
+                rEx = Toolbox::value(exFs.Rvw());
+                solutePhaseIdx = fsys.waterPhaseIdx;
             }
-            if (fsys.enableVaporizedWater() && phaseIdx == fsys.gasPhaseIdx) {
-                const Evaluation rvAvg = (inFs.Rvw() + Toolbox::value(exFs.Rvw())) / 2;
-                convFactor = toFractionGasWater(pvtRegionIndex, fsys) /
-                             (1.0 + rvAvg * toFractionGasWater(pvtRegionIndex, fsys));
-                diffR = inFs.Rvw() - Toolbox::value(exFs.Rvw());
+            else if (phaseIdx == fsys.gasPhaseIdx && fsys.enableVaporizedOil()) {
+                rIn = inFs.Rv();
+                rEx = Toolbox::value(exFs.Rv());
+                solutePhaseIdx = fsys.oilPhaseIdx;
+            }
+            else {
+                continue;
             }
 
-            // mass flux of solvent component (oil in oil or gas in gas)
             const unsigned solventCompIdx = fsys.solventComponentIndex(phaseIdx);
-            const unsigned activeSolventCompIdx = fsys.canonicalToActiveCompIdx(solventCompIdx);
-            flux[conti0EqIdx + activeSolventCompIdx] +=
-                    -bSAvg *
-                    convFactor *
-                    diffR *
-                    diffusivity *
-                    effectiveDiffusionCoefficient[phaseIdx][solventCompIdx];
-
-            // mass flux of solute component (gas in oil or oil in gas)
             const unsigned soluteCompIdx = fsys.soluteComponentIndex(phaseIdx);
-            const unsigned activeSoluteCompIdx = fsys.canonicalToActiveCompIdx(soluteCompIdx);
-            flux[conti0EqIdx + activeSoluteCompIdx] +=
-                    bSAvg *
-                    diffR *
-                    convFactor *
-                    diffusivity *
-                    effectiveDiffusionCoefficient[phaseIdx][soluteCompIdx];
+            Scalar densityRatio = fsys.referenceDensity(phaseIdx, pvtRegionIndex)
+                                / fsys.referenceDensity(solutePhaseIdx, pvtRegionIndex);
+            if (use_mole_fraction_) {
+                densityRatio *= fsys.molarMass(soluteCompIdx, pvtRegionIndex)
+                              / fsys.molarMass(solventCompIdx, pvtRegionIndex);
+            }
+
+            const Evaluation rAvg = (rIn + rEx) / 2;
+            const Evaluation factor = bSAvg * diffusivity * (rIn - rEx) / (densityRatio + rAvg);
+            flux[conti0EqIdx + fsys.canonicalToActiveCompIdx(solventCompIdx)] -=
+                factor * effectiveDiffusionCoefficient[phaseIdx][solventCompIdx];
+            flux[conti0EqIdx + fsys.canonicalToActiveCompIdx(soluteCompIdx)] +=
+                densityRatio * factor * effectiveDiffusionCoefficient[phaseIdx][soluteCompIdx];
         }
     }
 
@@ -273,28 +255,8 @@ public:
     }
 
 private:
-    template<class FluidSystemT>
-    OPM_HOST_DEVICE static Scalar toFractionGasOil (unsigned regionIdx, const FluidSystemT& fsys)
-    {
-        const Scalar mMOil = use_mole_fraction_ ? fsys.molarMass(fsys.oilCompIdx, regionIdx) : 1;
-        const Scalar rhoO = fsys.referenceDensity(fsys.oilPhaseIdx, regionIdx);
-        const Scalar mMGas = use_mole_fraction_ ? fsys.molarMass(fsys.gasCompIdx, regionIdx) : 1;
-        const Scalar rhoG = fsys.referenceDensity(fsys.gasPhaseIdx, regionIdx);
-        return rhoO * mMGas / (rhoG * mMOil);
-    }
-
-    template<class FluidSystemT>
-    OPM_HOST_DEVICE static Scalar toFractionGasWater (unsigned regionIdx, const FluidSystemT& fsys)
-    {
-        const Scalar mMWater = use_mole_fraction_ ? fsys.molarMass(fsys.waterCompIdx, regionIdx) : 1;
-        const Scalar rhoW = fsys.referenceDensity(fsys.waterPhaseIdx, regionIdx);
-        const Scalar mMGas = use_mole_fraction_ ? fsys.molarMass(fsys.gasCompIdx, regionIdx) : 1;
-        const Scalar rhoG = fsys.referenceDensity(fsys.gasPhaseIdx, regionIdx);
-        return rhoW * mMGas / (rhoG * mMWater);
-    }
-
     #if OPM_IS_INSIDE_DEVICE_FUNCTION
-    constexpr static bool use_mole_fraction_ = false; // currently only false i supported on GPU.
+    constexpr static bool use_mole_fraction_ = false; // Only mass fractions are supported on GPU.
     #else
     static bool use_mole_fraction_;
     #endif

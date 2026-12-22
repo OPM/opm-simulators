@@ -1,0 +1,150 @@
+#include <config.h>
+
+#include "TestTypeTag.hpp"
+
+#include <opm/models/blackoil/blackoildiffusionmodule.hh>
+#include <opm/models/blackoil/blackoildispersionmodule.hh>
+
+#include <opm/input/eclipse/Deck/Deck.hpp>
+#include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/Parser/Parser.hpp>
+
+#define BOOST_TEST_MODULE BlackOilDiffusion
+#include <boost/test/unit_test.hpp>
+
+namespace Opm::Properties {
+
+template<class TypeTag>
+struct EnableDisgasInWater<TypeTag, TTag::TestTypeTag>
+{ static constexpr bool value = true; };
+
+template<class TypeTag>
+struct EnableVapwat<TypeTag, TTag::TestTypeTag>
+{ static constexpr bool value = true; };
+
+} // namespace Opm::Properties
+
+namespace {
+
+using TypeTag = Opm::Properties::TTag::TestTypeTag;
+using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+using IntensiveQuantities = Opm::GetPropType<TypeTag, Opm::Properties::IntensiveQuantities>;
+using Evaluation = Opm::GetPropType<TypeTag, Opm::Properties::Evaluation>;
+using RateVector = Opm::GetPropType<TypeTag, Opm::Properties::RateVector>;
+using Diffusion = Opm::BlackOilDiffusionModule<TypeTag, true>;
+using Dispersion = Opm::BlackOilDispersionModule<TypeTag, true>;
+
+constexpr double rhoOil = 800.0;
+constexpr double rhoWater = 1000.0;
+constexpr double rhoGas = 2.0;
+
+struct Face
+{
+    IntensiveQuantities inside, outside;
+    Diffusion::ExtensiveQuantities::EvaluationArray coefficients{};
+    Dispersion::ExtensiveQuantities::ScalarArray velocity{};
+
+    explicit Face(unsigned phase)
+    {
+        FluidSystem::initBegin(1);
+        FluidSystem::setReferenceDensities(rhoOil, rhoWater, rhoGas, 0);
+        FluidSystem::initEnd();
+        for (auto* cell : {&inside, &outside}) {
+            auto& fs = cell->fluidState();
+            fs.setPvtRegionIndex(0);
+            for (unsigned p = 0; p < FluidSystem::numPhases; ++p) {
+                fs.setSaturation(p, p == phase ? 1.0 : 0.0);
+                fs.setInvB(p, 1.0);
+            }
+        }
+        coefficients[phase].fill(1e-5);
+        velocity[phase] = 1e-5;
+    }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(DissolvedGasInWater)
+{
+    Face face(FluidSystem::waterPhaseIdx);
+    FluidSystem::setEnableDissolvedGasInWater(true);
+    face.inside.fluidState().setRsw(Evaluation::createVariable(20.0, 0));
+
+    // DIFFAWAT selects mass fractions. Match the diffusive and dispersive coefficients.
+    const auto deck = Opm::Parser{}.parseString(
+        "RUNSPEC\nWATER\nGAS\nDIMENS\n 1 1 1 /\nTABDIMS\n /\nGRID\nDX\n 1 /\nDY\n 1 /\nDZ\n 1 /\n"
+        "TOPS\n 0 /\nPORO\n 0.2 /\nPROPS\nDIFFAWAT\n 0.864 0.864 /\nEND\n");
+    Diffusion::initFromState(Opm::EclipseState{deck});
+    RateVector diffusion(0.0), dispersion(0.0);
+    Diffusion::addDiffusiveFlux(diffusion, face.inside, face.outside, 0.2, face.coefficients);
+    Dispersion::addDispersiveFlux(dispersion, face.inside, face.outside, 0.2, face.velocity);
+
+    const double ratio = rhoWater / rhoGas;
+    const double waterFlux = -0.2 * 1e-5 * 20.0 / (ratio + 10.0);
+    const double derivative = -0.2 * 1e-5 * ratio / ((ratio + 10.0) * (ratio + 10.0));
+    for (const auto& flux : {diffusion, dispersion}) {
+        const auto& water = flux[FluidSystem::waterCompIdx];
+        const auto& gas = flux[FluidSystem::gasCompIdx];
+        BOOST_CHECK_CLOSE(water.value(), waterFlux, 1e-9);
+        BOOST_CHECK_CLOSE(gas.value() * rhoGas, -waterFlux * rhoWater, 1e-9);
+        BOOST_CHECK_CLOSE(water.derivative(0), derivative, 1e-9);
+        BOOST_CHECK_CLOSE(gas.derivative(0), -ratio * derivative, 1e-9);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(DissolvedGasInOil)
+{
+    Face face(FluidSystem::oilPhaseIdx);
+    FluidSystem::setEnableDissolvedGas(true);
+    face.outside.fluidState().setRs(40.0);
+    // Gas is present but carries no vaporized liquid. Only the oil phase contributes.
+    for (auto* cell : {&face.inside, &face.outside}) {
+        cell->fluidState().setSaturation(FluidSystem::oilPhaseIdx, 0.5);
+        cell->fluidState().setSaturation(FluidSystem::gasPhaseIdx, 0.5);
+    }
+    face.coefficients[FluidSystem::gasPhaseIdx].fill(1e-5);
+    face.coefficients[FluidSystem::oilPhaseIdx][FluidSystem::gasCompIdx] = 2e-5;
+    Diffusion::initFromState(Opm::EclipseState{});
+    RateVector diffusion(0.0), dispersion(0.0);
+    Diffusion::addDiffusiveFlux(diffusion, face.inside, face.outside, 0.2, face.coefficients);
+    Dispersion::addDispersiveFlux(dispersion, face.inside, face.outside, 0.2, face.velocity);
+
+    // Default diffusion uses mole fractions, while dispersion always uses mass fractions.
+    const double gasMolarDensity = rhoGas / FluidSystem::molarMass(FluidSystem::gasCompIdx, 0);
+    const double oilMolarDensity = rhoOil / FluidSystem::molarMass(FluidSystem::oilCompIdx, 0);
+    const double oilDiff = 0.5 * 0.2 * 1e-5 * 40.0 / (oilMolarDensity / gasMolarDensity + 20.0);
+    const double oilDisp = 0.2 * 1e-5 * 40.0 / (rhoOil / rhoGas + 20.0);
+    BOOST_CHECK_CLOSE(diffusion[FluidSystem::oilCompIdx].value(), oilDiff, 1e-9);
+    BOOST_CHECK_CLOSE(diffusion[FluidSystem::gasCompIdx].value() * gasMolarDensity,
+                      -2.0 * oilDiff * oilMolarDensity, 1e-9);
+    BOOST_CHECK_CLOSE(dispersion[FluidSystem::oilCompIdx].value(), oilDisp, 1e-9);
+    BOOST_CHECK_CLOSE(dispersion[FluidSystem::gasCompIdx].value() * rhoGas,
+                      -oilDisp * rhoOil, 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(VaporizedLiquid)
+{
+    Diffusion::initFromState(Opm::EclipseState{});
+    for (const auto liquid : {FluidSystem::oilCompIdx, FluidSystem::waterCompIdx}) {
+        Face face(FluidSystem::gasPhaseIdx);
+        if (liquid == FluidSystem::oilCompIdx) {
+            FluidSystem::setEnableVaporizedOil(true);
+            face.inside.fluidState().setRv(0.01);
+        }
+        else {
+            FluidSystem::setEnableVaporizedWater(true);
+            face.inside.fluidState().setRvw(0.01);
+        }
+        RateVector flux(0.0);
+        Diffusion::addDiffusiveFlux(flux, face.inside, face.outside, 0.2, face.coefficients);
+
+        // The gas is now the solvent, so the reference density ratio is reversed.
+        const double rho = liquid == FluidSystem::oilCompIdx ? rhoOil : rhoWater;
+        const double gasMolarDensity = rhoGas / FluidSystem::molarMass(FluidSystem::gasCompIdx, 0);
+        const double liquidMolarDensity = rho / FluidSystem::molarMass(liquid, 0);
+        const double gasFlux = -0.2 * 1e-5 * 0.01 / (gasMolarDensity / liquidMolarDensity + 0.005);
+        BOOST_CHECK_CLOSE(flux[FluidSystem::gasCompIdx].value(), gasFlux, 1e-9);
+        BOOST_CHECK_CLOSE(flux[liquid].value() * liquidMolarDensity,
+                          -gasFlux * gasMolarDensity, 1e-9);
+    }
+}

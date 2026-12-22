@@ -491,6 +491,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_aquifergridutils.cpp
   tests/test_aqantrc_flow_keyword.cpp
   tests/test_blackoil_amg.cpp
+  tests/test_blackoil_diffusion.cpp
   tests/test_blackoilprimaryvariables.cpp
   tests/test_boundary_heat.cpp
   tests/test_compequil.cpp
