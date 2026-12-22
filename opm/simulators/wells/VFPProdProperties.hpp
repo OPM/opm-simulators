@@ -20,6 +20,8 @@
 #ifndef OPM_AUTODIFF_VFPPRODPROPERTIES_HPP_
 #define OPM_AUTODIFF_VFPPRODPROPERTIES_HPP_
 
+#include <opm/input/eclipse/Schedule/Well/WVFPDP.hpp>
+
 #include <functional>
 #include <map>
 #include <vector>
@@ -109,6 +111,7 @@ public:
      * @param explicit_wfr Explicit wfr
      * @param explicit_gfr Explicit gfr
      * @param use_expvfp True to use explicit VFP calculations
+     * @param pressure_loss Pressure loss that is added to the values of the table
      *
      * @return The tubing hole pressure, interpolated/extrapolated linearly using
      * the above parameters from the values in the input table.
@@ -121,7 +124,8 @@ public:
                const Scalar alq,
                const Scalar explicit_wfr,
                const Scalar explicit_gfr,
-               const bool use_expvfp) const;
+               const bool use_expvfp,
+               const WVFPDP& pressure_loss = {}) const;
 
     /**
      * Returns the table associated with the ID, or throws an exception if

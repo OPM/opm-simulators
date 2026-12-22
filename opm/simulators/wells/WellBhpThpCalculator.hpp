@@ -57,7 +57,6 @@ public:
                                const Scalar bhp,
                                const Scalar rho,
                                const std::optional<Scalar>& alq,
-                               const Scalar thp_limit,
                                DeferredLogger& deferred_logger) const;
 
     //! \brief Compute BHP from THP limit for a producer.
@@ -178,13 +177,6 @@ private:
                                 const std::array<Scalar, 2>& range,
                                 Scalar& low, Scalar& high,
                                 DeferredLogger& deferred_logger);
-
-
-    Scalar findThpFromBhpIteratively(const std::function<Scalar(const Scalar, const Scalar)>& thp_func,
-                                     const Scalar bhp,
-                                     const Scalar thp_limit,
-                                     const Scalar dp,
-                                     DeferredLogger& deferred_logger) const;
 
     const WellInterfaceGeneric<Scalar, IndexTraits>& well_; //!< Reference to well interface
 };
