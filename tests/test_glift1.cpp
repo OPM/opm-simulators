@@ -453,6 +453,24 @@ public:
     }
 };
 
+// The second stage of the gas lift optimization, with access to one of its changes.
+template<class IndexTraits>
+class GasLiftStage2Probe : public Opm::GasLiftStage2<double, IndexTraits>
+{
+public:
+    using Opm::GasLiftStage2<double, IndexTraits>::GasLiftStage2;
+
+    // Takes one increment of lift gas from a well, in its state and in the rates of its groups.
+    void removeIncrement(const std::string& well_name)
+    {
+        auto gradient = this->stage1_wells_.at(well_name)->calcIncOrDecGradient(
+            *this->well_state_map_.at(well_name), /*gr_name_dont_limit=*/"", /*increase=*/false);
+        BOOST_REQUIRE(gradient.has_value());
+        this->saveDecGrad_(well_name, *gradient);
+        this->updateGroupInfo(well_name, /*add=*/false);
+    }
+};
+
 // A well of the well model, which the test may modify.
 template<class Wells>
 auto& wellByName(const Wells& wells, const std::string& name)
@@ -1180,4 +1198,76 @@ BOOST_AUTO_TEST_CASE(StoppedWellWithoutBhpAtThpLimit)
                             "bhp at the THP limit with ALQ " << test_alq);
         BOOST_CHECK(well.wellIsStopped());
     }
+}
+
+// The efficiency factor of a well counts once in the rates of its group when the second stage of the
+// optimization changes the lift gas of the well. GLIFT1.DATA, report step 5: lift gas limit on PLAT-A.
+BOOST_AUTO_TEST_CASE(EfficiencyFactorOnceInGroupRates)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using FluidSystem = Opm::GetPropType<TypeTag, Opm::Properties::FluidSystem>;
+    using IndexTraits = typename FluidSystem::IndexTraitsType;
+    using GasLift = Opm::BlackoilWellModelGasLift<TypeTag>;
+    using GasLiftSingleWell = Opm::GasLiftSingleWell<TypeTag>;
+    using GasLiftGroupInfo = Opm::GasLiftGroupInfo<double, IndexTraits>;
+
+    const int report_step = 5;
+    auto simulator = initSimulatorAtReportStep<TypeTag>("GLIFT1.DATA", "test_glift1_efficiency", report_step);
+    auto& well_model = simulator->problem().wellModel();
+    auto logger_guard = well_model.groupStateHelper().pushLogger();
+    auto& deferred_logger = well_model.groupStateHelper().deferredLogger();
+    well_model.calculateExplicitQuantities();
+
+    const auto& schedule = simulator->vanguard().schedule();
+    const auto& summary_state = simulator->vanguard().summaryState();
+    auto& well_state = well_model.wellState();
+    const auto& group_state = well_model.groupState();
+    const auto& comm = simulator->vanguard().grid().comm();
+    const auto& wells = well_model.localNonshutWells();
+    const double efficiency = 0.8;
+    for (const auto& well : wells) {
+        well_state.updateEfficiencyScalingFactor(well->name(), efficiency);
+    }
+
+    typename GasLiftGroupInfo::GLiftEclWells ecl_well_map;
+    GasLift::initGliftEclWellMap(wells, ecl_well_map);
+    const auto& iterCtx = simulator->problem().iterationContext();
+    GasLiftGroupInfo group_info {ecl_well_map, schedule, summary_state, report_step, iterCtx,
+                                 deferred_logger, well_state, group_state, comm,
+                                 /*glift_debug=*/false,
+                                 well_model.groupStateHelper()};
+    group_info.initialize();
+    typename Opm::GasLiftSingleWellGeneric<double, IndexTraits>::GLiftSyncGroups sync_groups;
+    typename GasLift::GLiftOptWells glift_wells;
+    typename GasLift::GLiftProdWells prod_wells;
+    typename GasLift::GLiftWellStateMap state_map;
+    for (const auto& well : wells) {
+        if (group_info.hasWell(well->name())) {
+            auto glift = std::make_unique<GasLiftSingleWell>(*well, *simulator, summary_state, deferred_logger,
+                                                             well_state, group_state, group_info, sync_groups,
+                                                             comm, /*glift_debug=*/false);
+            if (auto state = glift->runOptimize(iterCtx.iteration())) {
+                state_map.emplace(well->name(), std::move(state));
+                glift_wells.emplace(well->name(), std::move(glift));
+            }
+            prod_wells.insert({well->name(), well.get()});
+        }
+    }
+
+    GasLiftStage2Probe<IndexTraits> stage2 {report_step, comm, schedule, summary_state, deferred_logger,
+                                            well_state, group_state, prod_wells, glift_wells, group_info,
+                                            state_map, /*glift_debug=*/false};
+    const auto& state = *state_map.at("B-1H");
+    const double alq = state.alq();
+    const double oil = state.oilRate();
+    const double gas = state.gasRate();
+    const double group_alq = group_info.alqRate("PLAT-A");
+    const double group_oil = group_info.oilRate("PLAT-A");
+    const double group_gas = group_info.gasRate("PLAT-A");
+    stage2.removeIncrement("B-1H");
+    BOOST_REQUIRE_CLOSE(alq - state.alq(), schedule.glo(report_step).gaslift_increment(), 1e-8);
+    BOOST_REQUIRE_GT(std::abs(oil - state.oilRate()), 1e-6); // the test needs a change
+    BOOST_CHECK_CLOSE(group_alq - group_info.alqRate("PLAT-A"), efficiency * (alq - state.alq()), 1e-6);
+    BOOST_CHECK_CLOSE(group_oil - group_info.oilRate("PLAT-A"), efficiency * (oil - state.oilRate()), 1e-6);
+    BOOST_CHECK_CLOSE(group_gas - group_info.gasRate("PLAT-A"), efficiency * (gas - state.gasRate()), 1e-6);
 }
