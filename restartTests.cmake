@@ -291,6 +291,35 @@ add_test_compare_restarted_simulation(
     spe1
 )
 
+# Resolve the first 0.864 seconds after restart. A monthly report hides a
+# transient loss of solvent when the initial wellbore mixture contains only gas.
+set(solvent_deck "${OPM_TESTS_ROOT}/spe1_solvent/SPE1CASE2_GASWATER_H2SOL_DIFFUSE.DATA")
+if(EXISTS "${solvent_deck}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${solvent_deck}")
+  file(READ "${solvent_deck}" solvent_input)
+  # Reuse the model and controls, then supply the report schedule for this test.
+  string(FIND "${solvent_input}" "\nTSTEP" schedule_start)
+  if(schedule_start EQUAL -1)
+    message(WARNING "Skipping SOLVENT_SHORT_STEP because ${solvent_deck} has no TSTEP")
+  else()
+    string(SUBSTRING "${solvent_input}" 0 ${schedule_start} short_step_input)
+    string(APPEND short_step_input "\nTSTEP\n31 28 31 30 31 30 31 0.00001 30.99999 30 31 30 31 /\nEND\n")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/tests/SOLVENT_SHORT_STEP.DATA"
+         CONTENT "${short_step_input}")
+    add_test_compare_restarted_simulation(
+      CASENAME     solvent_short_step
+      FILENAME     SOLVENT_SHORT_STEP
+      SIMULATOR    flow
+      DEV_SIMULATOR flow_gaswater_solvent
+      ABS_TOL      ${abs_tol_restart}
+      REL_TOL      ${rel_tol_restart}
+      RESTART_STEP 7
+      DIR          "${CMAKE_CURRENT_BINARY_DIR}/tests"
+      TEST_ARGS    --sched-restart=false
+    )
+  endif()
+endif()
+
 # Restart runs with a well which has not been given a control mode.  The
 # well is shut at report step 2, and stopped from report step 3.
 foreach(step 2 3)

@@ -42,6 +42,8 @@
 #include <dune/common/dynvector.hh>
 #include <dune/common/dynmatrix.hh>
 
+#include <array>
+#include <cassert>
 #include <memory>
 #include <optional>
 
@@ -83,10 +85,39 @@ namespace Opm
         using Base::has_energy;
         using Base::has_bioeffects;
         using Base::has_micp;
+        using Base::has_watVapor;
+        using Base::has_disgas_in_water;
 
         using FoamModule = BlackOilFoamModule<TypeTag, has_foam>;
         using PolymerModule =  BlackOilPolymerModule<TypeTag, has_polymer>;
+        using SolventModule = BlackOilSolventModule<TypeTag, has_solvent>;
         using typename Base::PressureMatrix;
+
+        // True when the composition switch primary variable is active, i.e. both oil and
+        // gas phases are present so that Rs/Rv are stored in the fluid state.
+        static constexpr bool compositionSwitchEnabled =
+            Indices::compositionSwitchIdx != std::numeric_limits<unsigned>::max();
+
+        template <typename ValueType>
+        using PhaseValues = std::array<ValueType, FluidSystem::numPhases>;
+
+        // Reservoir volumes of the free phases of a mixture with the given component surface
+        // volumes, both by canonical phase index. Rs/Rv couple gas and oil, Rsw/Rvw gas and
+        // water, and the factor of an inactive transfer is zero. An inactive phase takes a zero
+        // surface volume and a nonzero inverse formation volume factor.
+        template <typename ValueType>
+        static PhaseValues<ValueType>
+        freePhaseVolumes(const PhaseValues<ValueType>& surface_volumes,
+                         const PhaseValues<ValueType>& inv_b,
+                         const ValueType& rs,
+                         const ValueType& rv,
+                         const ValueType& rsw,
+                         const ValueType& rvw);
+
+        // True when the fluid state stores a temperature, also in thermal modes without an
+        // energy equation.
+        static constexpr bool enable_temperature =
+            Base::energyModuleType != EnergyModules::NoTemperature;
 
         // number of the conservation equations
         static constexpr int numWellConservationEq = Indices::numPhases + Indices::numSolvents;
@@ -118,6 +149,25 @@ namespace Opm
 
         using IndexTraits = typename FluidSystem::IndexTraitsType;
         using WellStateType = WellState<Scalar, IndexTraits>;
+
+        struct WellboreStorage {
+            static constexpr Scalar volume = 0.1 * unit::cubic(unit::feet);
+            Scalar initial_ratio{1.0};
+            std::array<Scalar, numWellConservationEq> initial_fractions{};
+
+            // Hold the ratio fixed for stopped wells and zero rate targets. For flowing
+            // wells, use the current ratio without its large pressure derivative.
+            template<class Value>
+            Value accumulation(const int component, const Value& fraction,
+                               const std::optional<Scalar> current_ratio,
+                               const Scalar regularization, const double dt) const
+            {
+                assert(dt > 0);
+                const Scalar initial = initial_fractions[component] * (volume / initial_ratio);
+                const Scalar surface_volume = volume / current_ratio.value_or(initial_ratio);
+                return (fraction * surface_volume - initial) * regularization / dt;
+            }
+        };
 
         StandardWell(const Well& well,
                      const ParallelWellInfo<Scalar>& pw_info,
@@ -477,6 +527,16 @@ namespace Opm
 
         // density of the first perforation, might not be from this rank
         Scalar cachedRefDensity{0};
+
+        WellboreStorage storage_;
+
+        // Explicit over a time step. Potential calculations can precede the first assembly.
+        mutable std::optional<typename Base::FSInfo> first_perf_fs_info_;
+
+        using Fractions = std::array<EvalWell, numWellConservationEq>;
+        Fractions surfaceFractions() const;
+        void computeInitialFluids();
+        Scalar wellboreVolumeRatio(const Fractions& fractions) const;
     };
 
 }
