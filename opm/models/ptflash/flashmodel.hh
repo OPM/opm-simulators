@@ -245,6 +245,11 @@ public:
         Parameters::Register<Parameters::FlashTwoPhaseMethod>
             ("Method for solving vapor-liquid composition. Available options include: "
              "ssi, newton, ssi+newton");
+        Parameters::Register<Parameters::FlashKeepSinglePhaseLabel>
+            ("After the first Newton iteration of a time step, a single phase whose equation "
+             "of state has one root keeps its phase label. Near Li's pseudo-critical "
+             "temperature the label can otherwise alternate between iterations, which with "
+             "gravity changes the face fluxes and keeps Newton from converging");
 
         Parameters::SetDefault<Parameters::FlashTolerance<Scalar>>(1.e-8);
         Parameters::SetDefault<Parameters::EnableIntensiveQuantityCache>(true);

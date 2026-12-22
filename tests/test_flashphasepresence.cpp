@@ -26,6 +26,7 @@
 #include <opm/material/densead/Math.hpp>
 #include <opm/models/utils/parametersystem.hpp>
 #include <opm/models/ptflash/flashintensivequantities.hh>
+#include <opm/simulators/flow/NewtonIterationContext.hpp>
 
 #include <array>
 
@@ -48,6 +49,8 @@ struct TestFluidSystem
 
     static bool phaseIsActive(unsigned phase) { return phase < numPhases; }
     static double molarMass(unsigned) { return 0.02; }
+    //! The vapour root's molar volume; equal to the liquid's: one root
+    static inline double vapourMolarVolume = 1.0;
 
     // The critical pressure is 1 MPa higher in each further EOS region.
     struct EosRegion {
@@ -63,7 +66,8 @@ struct TestFluidSystem
         explicit ParameterCache(unsigned) {}
         template<class FluidState>
         void updatePhase(const FluidState&, unsigned) {}
-        Eval molarVolume(unsigned) const { return Eval{1.0}; }
+        Eval molarVolume(unsigned phase) const
+        { return Eval{phase == gasPhaseIdx ? vapourMolarVolume : 1.0}; }
         Eval correctedMolarVolume(unsigned) const { return Eval{1.0}; }
         void setPvtRegionIndex(unsigned pvtRegionIdx) { pvtRegionIdx_ = pvtRegionIdx; }
         unsigned pvtRegionIndex() const { return pvtRegionIdx_; }
@@ -208,7 +212,10 @@ struct TestProblem
     Dune::FieldMatrix<double, 3, 3> intrinsicPermeability(const Context&, unsigned, unsigned) const
     { return Dune::FieldMatrix<double, 3, 3>{1.0}; }
 
-    // the same cell for the update without an element context
+    // the same cell for the update without an element context, with the Newton
+    // iteration it is in
+    Opm::NewtonIterationContext context;
+    const Opm::NewtonIterationContext& iterationContext() const { return context; }
     double extrusionFactor() const { return 1.0; }
     double temperature(unsigned, unsigned) const { return 300.0; }
     TestMaterialLaw::Params materialLawParams(unsigned) const { return {}; }
@@ -239,6 +246,7 @@ struct ParametersFixture
         Opm::Parameters::Register<Opm::Parameters::FlashTolerance<double>>("Flash tolerance");
         Opm::Parameters::Register<Opm::Parameters::FlashVerbosity>("Flash verbosity");
         Opm::Parameters::Register<Opm::Parameters::FlashTwoPhaseMethod>("Flash method");
+        Opm::Parameters::Register<Opm::Parameters::FlashKeepSinglePhaseLabel>("Keep the label");
         Opm::Parameters::endRegistration();
     }
 };
@@ -381,4 +389,80 @@ BOOST_AUTO_TEST_CASE(BothUpdatesFlashInTheCellsEosRegion)
     BOOST_CHECK_EQUAL(FixedFlash::eosRegion, 1u);
     BOOST_CHECK_CLOSE(FixedFlash::initialK, wilsonK, 1e-10);
     BOOST_CHECK_EQUAL(direct.fluidState().eosRegionIndex(), 1u);
+}
+
+namespace {
+
+// Two Newton iterates of one cell without an element context: the flash labels
+// the single phase gas (L = 0) at the first and liquid (L = 1) at the second, as
+// at Li's pseudo-critical temperature. Returns the label of the second iterate.
+double secondLabel(double firstFlashL, bool keepLabel)
+{
+    using IQ = IntensiveQuantities<false>;
+    auto settings = IQ::FlashSettings::fromParameters();
+    settings.keepSinglePhaseLabel = keepLabel;
+    TestProblem problem;
+    TestPrimaryVariables priVars;
+    IQ iq;
+    FixedFlash::liquidFraction = firstFlashL;
+    iq.update(problem, priVars, 0, 0, settings);
+    problem.context.advanceIteration();
+    FixedFlash::liquidFraction = 1.0;
+    iq.update(problem, priVars, 0, 0, settings, /*warmStartFlash=*/true);
+    FixedFlash::liquidFraction = 0.4;
+    return iq.fluidState().L().value();
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(OneRootSinglePhaseKeepsItsLabelInsideTheNewtonLoop)
+{
+    // One root: both labels have the same molar volume and composition.
+    using IQ = IntensiveQuantities<false>;
+    auto settings = IQ::FlashSettings::fromParameters();
+    settings.keepSinglePhaseLabel = true;
+    TestProblem problem;
+    TestPrimaryVariables priVars;
+    IQ iq;
+
+    FixedFlash::liquidFraction = 0.0;
+    iq.update(problem, priVars, 0, 0, settings);
+    BOOST_CHECK_EQUAL(iq.fluidState().L().value(), 0.0);
+
+    problem.context.advanceIteration();
+    FixedFlash::liquidFraction = 1.0;
+    iq.update(problem, priVars, 0, 0, settings, /*warmStartFlash=*/true);
+    BOOST_CHECK_EQUAL(iq.fluidState().L().value(), 0.0);
+    BOOST_CHECK_EQUAL(iq.fluidState().saturation(0).value(), 0.0);
+    BOOST_CHECK_EQUAL(iq.fluidState().saturation(1).value(), 1.0);
+    BOOST_CHECK_EQUAL(iq.relativePermeability(0).value(), 0.0);
+    BOOST_CHECK_EQUAL(iq.relativePermeability(1).value(), 1.0);
+
+    // The first update of the next time step takes the flash's label.
+    problem.context.resetForNewTimestep();
+    iq.update(problem, priVars, 0, 0, settings, /*warmStartFlash=*/true);
+    BOOST_CHECK_EQUAL(iq.fluidState().L().value(), 1.0);
+    BOOST_CHECK_EQUAL(iq.fluidState().saturation(0).value(), 1.0);
+    FixedFlash::liquidFraction = 0.4;
+}
+
+BOOST_AUTO_TEST_CASE(ThreeRootSinglePhaseTakesTheFlashLabel)
+{
+    // With three roots the label chooses the root, so the flash's label stands.
+    TestFluidSystem<false>::vapourMolarVolume = 2.0;
+    BOOST_CHECK_EQUAL(secondLabel(0.0, /*keepLabel=*/true), 1.0);
+    TestFluidSystem<false>::vapourMolarVolume = 1.0;
+}
+
+BOOST_AUTO_TEST_CASE(TwoPhaseIterateLeavesTheLabelToTheFlash)
+{
+    // Only a single phase has a label to keep.
+    BOOST_CHECK_EQUAL(secondLabel(0.4, /*keepLabel=*/true), 1.0);
+}
+
+BOOST_AUTO_TEST_CASE(WithoutTheOptionTheLabelFollowsTheFlash)
+{
+    // --flash-keep-single-phase-label is off by default.
+    BOOST_CHECK(!IntensiveQuantities<false>::FlashSettings::fromParameters().keepSinglePhaseLabel);
+    BOOST_CHECK_EQUAL(secondLabel(0.0, /*keepLabel=*/false), 1.0);
 }

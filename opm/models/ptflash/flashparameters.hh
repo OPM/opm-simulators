@@ -40,6 +40,10 @@ struct FlashTwoPhaseMethod { static constexpr auto value = "ssi+newton"; };
 //! The verbosity level of the flash solver
 struct FlashVerbosity { static constexpr int value = 0; };
 
+//! After the first Newton iteration of a time step, a single phase whose equation
+//! of state has one root keeps the phase label of the cell's previous iterate
+struct FlashKeepSinglePhaseLabel { static constexpr bool value = false; };
+
 } // namespace Opm::Parameters
 
 #endif
