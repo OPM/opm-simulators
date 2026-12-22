@@ -44,12 +44,14 @@ namespace Opm
                             const double elapsed_time,
                             const double last_step_taken,
                             const int report_step,
-                            const double max_time_step )
+                            const double max_time_step,
+                            const double min_time_step )
         : start_date_time_{ std::make_shared<boost::posix_time::ptime>(simulation_start_time) }
         , start_time_{ elapsed_time }
         , total_time_{ start_time_ + step_length }
         , report_step_{ report_step }
         , max_time_step_{ max_time_step }
+        , min_time_step_{ min_time_step }
         , current_time_{ start_time_ }
         , dt_{ 0.0 }
         , current_step_{ 0 }
@@ -91,33 +93,23 @@ namespace Opm
             OPM_THROW(std::runtime_error,
                       "Time step size is not positive");
         }
-        if( remaining > 0 ) {
+        if (remaining <= 0.0) {
+            return;
+        }
 
-            // set new time step (depending on remaining time)
-            if( 1.05 * dt_ > remaining ) {
-                dt_ = remaining;
-                // check max time step again and use half remaining if too large
-                if( dt_ > max_time_step_ ) {
-                    dt_ = 0.5 * remaining;
-                }
-                if (!(dt_ > 0)) {
-                    OPM_THROW(std::runtime_error,
-                              "Time step size is not positive");
-                }
-                return;
-            }
+        // A tuned retry must not round back up to the failed step.
+        if (last_step_failed_ && min_time_step_ > 0.0) {
+            dt_ = std::min(dt_, remaining);
+            return;
+        }
 
-            // check for half interval step to avoid very small step at the end
-            // remaining *= 0.5;
-
-            if( 1.5 * dt_ > remaining ) {
-                dt_ = 0.5 * remaining;
-                if (!(dt_ > 0)) {
-                    OPM_THROW(std::runtime_error,
-                              "Time step size is not positive");
-                }
-                return;
-            }
+        if (1.05 * dt_ > remaining && remaining <= max_time_step_) {
+            dt_ = remaining;
+        }
+        // Avoid a tiny final step, unless splitting would create two
+        // sub-minimum steps when only the last one needs to be short.
+        else if (1.5 * dt_ > remaining && 0.5 * remaining >= min_time_step_) {
+            dt_ = 0.5 * remaining;
         }
     }
 
