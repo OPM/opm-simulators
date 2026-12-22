@@ -65,6 +65,7 @@ namespace Opm {
 #include <opm/material/densead/Evaluation.hpp>
 
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace Opm
@@ -163,6 +164,9 @@ public:
     /// Virtual destructor
     virtual ~WellInterface() = default;
 
+    /// A copy of the well, for solves that must not change the well itself
+    virtual std::unique_ptr<WellInterface<TypeTag>> clone() const = 0;
+
     virtual void init(const std::vector<Scalar>& depth_arg,
                       const Scalar gravity_arg,
                       const std::vector<Scalar>& B_avg,
@@ -209,12 +213,15 @@ public:
                                     const Scalar alq_value,
                                     bool iterate_if_no_solution) const = 0;
 
+    /// The bhp at which the well flows at its thp limit with the given lift gas, if any.
+    /// The well equations are solved with a copy of the well: neither the well nor the
+    /// well state is changed.
     std::optional<Scalar>
     computeBhpAtThpLimitProdWithAlqUsingIPR(const Simulator& simulator,
                                             const WellStateType& well_state,
                                             Scalar bhp,
                                             const SummaryState& summary_state,
-                                            const Scalar alq_value);
+                                            const Scalar alq_value) const;
     /// using the solution x to recover the solution xw for wells and applying
     /// xw to update Well State
     virtual void recoverWellSolutionAndUpdateWellState(const Simulator& simulator,

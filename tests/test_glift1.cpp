@@ -203,6 +203,54 @@ BOOST_AUTO_TEST_CASE(G1)
 }
 
 
+// The bhp at which a well flows with a given amount of lift gas is only asked for, the well
+// must be the same afterwards. In particular it must stay open or stopped.
+BOOST_AUTO_TEST_CASE(LiftGasQuestionKeepsWell)
+{
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+
+    auto simulator = Opm::initSimulator<TypeTag>("GLIFT1.DATA", "test_glift1", /*threads=*/2);
+    simulator->model().applyInitialSolution();
+    simulator->setEpisodeIndex(-1);
+    simulator->setEpisodeLength(0.0);
+    simulator->startNextEpisode(/*episodeStartTime=*/0.0, /*episodeLength=*/1e30);
+    simulator->setTimeStepSize(43200);
+    simulator->problem().resetIterationForNewTimestep();
+    auto& well_model = simulator->problem().wellModel();
+    well_model.beginReportStep(0);
+    well_model.beginTimeStep();
+    auto logger_guard = well_model.groupStateHelper().pushLogger();
+    auto& deferred_logger = well_model.groupStateHelper().deferredLogger();
+    well_model.calculateExplicitQuantities();
+    well_model.prepareTimeStep(deferred_logger);
+
+    const auto& summary_state = simulator->vanguard().summaryState();
+    const auto& well_state = well_model.wellState();
+    auto well = dynamic_cast<const Opm::StandardWell<TypeTag>&>(well_model.getWell("B-1H"));
+    const double alq = 12500.0 / 86400.0;
+
+    // Far above the pressure of the reservoir the well can not produce, and the solve stops it.
+    // Its own bhp is within the range where it flows.
+    const double bhp = well_state.well("B-1H").bhp;
+    for (const double asked_bhp : {bhp, 1000.0e5}) {
+        for (const bool stopped : {false, true}) {
+            if (stopped) {
+                well.stopWell();
+            } else {
+                well.openWell();
+            }
+            const bool operable = well.isOperableAndSolvable();
+            well.computeBhpAtThpLimitProdWithAlqUsingIPR(*simulator, well_state, asked_bhp,
+                                                         summary_state, alq);
+            BOOST_TEST_CONTEXT("asked at " << asked_bhp / 1.0e5 << " bar, stopped before: " << stopped) {
+                BOOST_CHECK_EQUAL(well.wellIsStopped(), stopped);
+                BOOST_CHECK_EQUAL(well.isOperableAndSolvable(), operable);
+            }
+        }
+    }
+}
+
+
 BOOST_AUTO_TEST_CASE(G2)
 {
     //using TypeTag = Opm::Properties::TTag::FlowProblemBlackoil;
