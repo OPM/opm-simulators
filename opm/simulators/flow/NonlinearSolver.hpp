@@ -38,6 +38,7 @@
 #include <opm/simulators/timestepping/TimeStepControl.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace Opm::Parameters {
 
@@ -64,6 +65,11 @@ void detectOscillations(const std::vector<std::vector<Scalar>>& residualHistory,
                         const int it, const int numPhases, const Scalar relaxRelTol,
                         const int minimumOscillatingPhases,
                         bool& oscillate, bool& stagnate);
+
+/// Has the largest residual decreased without any equation oscillating?
+template<class Scalar>
+bool canIncreaseRelaxation(const std::vector<std::vector<Scalar>>& residualHistory,
+                           Scalar relaxRelTol);
 
 /// Apply a stabilization to dx, depending on dxOld and relaxation parameters.
 /// Implemention for Dune block vectors.

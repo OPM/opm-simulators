@@ -496,6 +496,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_compequil.cpp
   tests/test_compequil_solvd.cpp
   tests/test_compositional_cpr_weights.cpp
+  tests/test_compositional_relaxation.cpp
   tests/test_compositionalcontainer.cpp
   tests/test_compositional_source.cpp
   tests/test_compwell_bhp_limit.cpp

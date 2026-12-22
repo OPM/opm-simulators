@@ -32,6 +32,7 @@
 
 #include <opm/models/utils/parametersystem.hpp>
 
+#include <opm/simulators/flow/NonlinearSolver.hpp>
 #include <opm/simulators/linalg/FlowLinearSolverParameters.hpp>
 #include <opm/simulators/linalg/setupPropertyTree.hpp>
 
@@ -250,6 +251,15 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
                     OpmLog::info("    Oscillating behavior detected: Relaxation set to "
                                  + std::to_string(this->current_relaxation_));
                 }
+            }
+            // The damping trigger checks only numPhases residuals. Before stepping
+            // back towards full Newton updates, check every component and water.
+            else if (this->current_relaxation_ < 1.0
+                     && detail::canIncreaseRelaxation(this->residual_norms_history_,
+                                                      nonlinearSolver.relaxRelTol())) {
+                this->current_relaxation_ = std::min(this->current_relaxation_
+                                                     + nonlinearSolver.relaxIncrement(),
+                                                     Scalar{1.0});
             }
 
             nonlinearSolver.stabilizeNonlinearUpdate(x, this->dx_old_, this->current_relaxation_);
