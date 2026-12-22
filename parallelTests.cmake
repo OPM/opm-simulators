@@ -1442,3 +1442,53 @@ foreach(case M1_DP M1_DKM_ALL M1_DP_SIG M1_DK_ALL_SIG)
       --solver-max-time-step-in-days=1
   )
 endforeach()
+
+# Tracer transport across the boundaries between ranks. The tracer equations of
+# the overlap cells must be assembled for the inflow from other ranks to be
+# implicit and the tracer mass to be conserved.
+# BASE_WT_TRACER: tracer slug from a water injector, 3D.
+# DIFF_WT_TRACER: tracer from a boundary condition with advection and diffusion, 1D.
+# Tight flow and tracer solver tolerances, so that the parallel and serial
+# linear solves give the same results within the comparison tolerances.
+add_test_compare_parallel_simulation(
+  CASENAME
+    base_wt_tracer
+  FILENAME
+    BASE_WT_TRACER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${rel_tol_parallel}
+  DIR
+    tracer
+  TEST_ARGS
+    --linear-solver-reduction=1e-7
+    --tolerance-cnv=5e-6
+    --tolerance-mb=1e-8
+    --tracer-linear-solver-reduction=1e-6
+)
+
+add_test_compare_parallel_simulation(
+  CASENAME
+    diff_wt_tracer
+  FILENAME
+    DIFF_WT_TRACER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_onephase
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${rel_tol_parallel}
+  DIR
+    tracer
+  TEST_ARGS
+    --linear-solver-reduction=1e-7
+    --tolerance-cnv=5e-6
+    --tolerance-mb=1e-8
+)
