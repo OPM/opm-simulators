@@ -36,6 +36,7 @@
 
 #include <opm/simulators/flow/CnvRelaxation.hpp>
 #include <opm/simulators/flow/countGlobalCells.hpp>
+#include <opm/simulators/flow/LocalLinearResidualCorrection.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -277,6 +278,7 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
         BVector x(nc);
 
         linear_solve_setup_time_ = 0.0;
+        extra_linear_iterations_ = 0;
         try {
             this->wellModel().linearize(this->simulator().model().linearizer().jacobian(),
                                         this->simulator().model().linearizer().residual());
@@ -285,12 +287,12 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
 
             report.linear_solve_setup_time += linear_solve_setup_time_;
             report.linear_solve_time += perfTimer.stop();
-            report.total_linear_iterations += linearIterationsLastSolve();
+            report.total_linear_iterations += linearIterationsLastSolve() + extra_linear_iterations_;
         }
         catch (...) {
             report.linear_solve_setup_time += linear_solve_setup_time_;
             report.linear_solve_time += perfTimer.stop();
-            report.total_linear_iterations += linearIterationsLastSolve();
+            report.total_linear_iterations += linearIterationsLastSolve() + extra_linear_iterations_;
 
             this->failureReport_ += report;
             throw;
@@ -457,6 +459,13 @@ solveJacobianSystem(BVector& x)
     }
 #endif
 
+    // The solves overwrite the right hand side; the local residual check needs the original.
+    const bool localCheck = this->param_.linear_local_residual_reduction_ > 0.0;
+    BVector b0;
+    if (localCheck) {
+        b0 = residual;
+    }
+
     const int numSolvers = linSolver.numAvailableSolvers();
     if (numSolvers > 1 && (linSolver.getSolveCount() % 100 == 0)) {
         if (this->terminal_output_) {
@@ -505,6 +514,100 @@ solveJacobianSystem(BVector& x)
         // discretizations does not need to be synchronized across processes to be
         // consistent, this is not relevant for OPM-flow...
         linSolver.solve(x);
+    }
+    if (localCheck) {
+        this->correctLocalLinearResidual_(x, b0);
+    }
+}
+
+template <class TypeTag>
+typename NonlinearSystemBlackOilReservoir<TypeTag>::Scalar
+NonlinearSystemBlackOilReservoir<TypeTag>::
+maxCnvScaled_(const BVector& v,
+              const std::vector<Scalar>& dtOverPv,
+              const std::vector<Scalar>& weight) const
+{
+    Scalar m = 0.0;
+    const std::size_t numComp = std::min<std::size_t>(weight.size(), BVector::block_type::dimension);
+    for (std::size_t cell = 0; cell < dtOverPv.size(); ++cell) {
+        if (dtOverPv[cell] == 0.0) {
+            continue;
+        }
+        for (std::size_t c = 0; c < numComp; ++c) {
+            using std::abs;
+            m = std::max(m, Scalar(abs(weight[c] * v[cell][c]) * dtOverPv[cell]));
+        }
+    }
+    return this->grid_.comm().max(m);
+}
+
+template <class TypeTag>
+void
+NonlinearSystemBlackOilReservoir<TypeTag>::
+correctLocalLinearResidual_(BVector& x, const BVector& b0)
+{
+    OPM_TIMEBLOCK(correctLocalLinearResidual);
+    auto& linSolver = this->simulator_.model().newtonMethod().linearSolver();
+    auto& residual = this->simulator_.model().linearizer().residual();
+    const auto& model = this->simulator_.model();
+    const auto& problem = this->simulator_.problem();
+
+    // dt / pore volume of the interior cells, zero elsewhere (the CNV scaling).
+    const double dt = this->simulator_.timeStepSize();
+    std::vector<Scalar> dtOverPv(x.size(), 0.0);
+    ElementContext elemCtx(this->simulator_);
+    for (const auto& elem : elements(this->simulator_.gridView(), Dune::Partitions::interior)) {
+        elemCtx.updatePrimaryStencil(elem);
+        const unsigned cell = elemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
+        const Scalar pv = problem.referencePorosity(cell, /*timeIdx=*/0) * model.dofTotalVolume(cell);
+        if (pv > 0.0 && cell < dtOverPv.size()) {
+            dtOverPv[cell] = dt / pv;
+        }
+    }
+
+    // The CNV scaling of each equation, relative to the tolerance of the mass equations, as in
+    // getMaxCoeff() and getReservoirConvergence().
+    const Scalar tolCnv = this->param_.tolerance_cnv_;
+    std::vector<Scalar> weight(B_avg_);
+    if constexpr (has_polymermw_) {
+        if (contiPolymerMWEqIdx < weight.size()) {
+            weight[contiPolymerMWEqIdx] /= 100.;
+        }
+    }
+    if constexpr (has_energy_) {
+        if (contiEnergyEqIdx < weight.size() && this->param_.tolerance_cnv_energy_ > 0.0) {
+            weight[contiEnergyEqIdx] *= tolCnv / this->param_.tolerance_cnv_energy_;
+        }
+    }
+
+    const auto result = correctLocalLinearResidual(
+        x, b0,
+        this->param_.linear_local_residual_reduction_,
+        this->param_.linear_local_max_corrections_,
+        tolCnv,
+        [&linSolver](const BVector& in, BVector& out) { return linSolver.applyOperator(in, out); },
+        [this, &linSolver, &residual](const BVector& rhs, BVector& dx)
+        {
+            // The solver reports the iterations of its last solve only, which
+            // linearIterationsLastSolve() counts: add those of the solve before.
+            extra_linear_iterations_ += linSolver.iterations();
+            residual = rhs;  // the right hand side of the prepared linear system
+            try {
+                linSolver.solve(dx);
+            }
+            catch (const NumericalProblem&) {
+                return false;  // keep the current solution
+            }
+            return true;
+        },
+        [this, &dtOverPv, &weight](const BVector& v) { return this->maxCnvScaled_(v, dtOverPv, weight); });
+
+    if (this->terminal_output_ && result.history.size() > 1) {
+        std::string msg = "    Local linear residual (max CNV-scaled):";
+        for (const auto& l : result.history) {
+            msg += fmt::format(" {:.3e}", l);
+        }
+        OpmLog::debug(msg + fmt::format(" ({} corrections)", result.corrections));
     }
 }
 
@@ -1085,6 +1188,7 @@ getConvergence(const SimulatorTimerInterface& timer,
     auto report = getReservoirConvergence(timer.simulationTimeElapsed(),
                                           timer.currentStepLength(),
                                           maxIter, B_avg, residual_norms);
+    B_avg_ = B_avg;
     {
         OPM_TIMEBLOCK(getWellConvergence);
         report += this->wellModel().getWellConvergence(B_avg,

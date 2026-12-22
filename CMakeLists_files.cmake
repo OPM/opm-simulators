@@ -545,6 +545,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_LgrTransIndex.cpp
   tests/test_lgr_block_data.cpp
   tests/test_linearleastsquares.cpp
+  tests/test_local_linear_residual.cpp
   tests/test_LogOutputHelper.cpp
   tests/test_milu.cpp
   tests/test_multmatrixtransposed.cpp
@@ -1218,6 +1219,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/InterRegFlows.hpp
   opm/simulators/flow/KeywordValidation.hpp
   opm/simulators/flow/LgrOutputTransGather.hpp
+  opm/simulators/flow/LocalLinearResidualCorrection.hpp
   opm/simulators/flow/LogOutputHelper.hpp
   opm/simulators/flow/Main.hpp
   opm/simulators/flow/MechContainer.hpp

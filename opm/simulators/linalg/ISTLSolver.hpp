@@ -439,6 +439,25 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
             return solveCount_;
         }
 
+        bool applyOperator(const Vector& x, Vector& y) const override
+        {
+            if (flexibleSolver_.empty() || !flexibleSolver_[activeSolverNum_].op_) {
+                return false;
+            }
+            y.resize(x.size());
+#if HAVE_MPI
+            if (isParallel()) {
+                // The operator reads the ghost entries of x.
+                Vector xc(x);
+                comm_->copyOwnerToAll(xc, xc);
+                flexibleSolver_[activeSolverNum_].op_->apply(xc, y);
+                return true;
+            }
+#endif
+            flexibleSolver_[activeSolverNum_].op_->apply(x, y);
+            return true;
+        }
+
         void resetSolveCount() {
             solveCount_ = 0;
         }

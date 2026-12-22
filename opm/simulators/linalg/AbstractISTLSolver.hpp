@@ -178,6 +178,15 @@ public:
      */
     virtual int getSolveCount() const = 0;
 
+    /**
+     * \brief Compute y = A x with the operator of the last prepared system,
+     *        including the well contributions that are not in the matrix.
+     *
+     * \return false if the solver does not support this, then y is undefined.
+     */
+    virtual bool applyOperator(const Vector& /* x */, Vector& /* y */) const
+    { return false; }
+
 protected:
 
     /**

@@ -49,6 +49,8 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     tolerance_energy_balance_relaxed_ = std::max(tolerance_energy_balance_, Parameters::Get<Parameters::ToleranceEnergyBalanceRelaxed<Scalar>>());
     tolerance_cnv_ = Parameters::Get<Parameters::ToleranceCnv<Scalar>>();
     tolerance_cnv_relaxed_ = std::max(tolerance_cnv_, Parameters::Get<Parameters::ToleranceCnvRelaxed<Scalar>>());
+    linear_local_residual_reduction_ = Parameters::Get<Parameters::LinearLocalResidualReduction<Scalar>>();
+    linear_local_max_corrections_ = Parameters::Get<Parameters::LinearLocalMaxCorrections>();
     tolerance_cnv_energy_ = Parameters::Get<Parameters::ToleranceCnvEnergy<Scalar>>();
     tolerance_cnv_energy_relaxed_ = std::max(tolerance_cnv_energy_, Parameters::Get<Parameters::ToleranceCnvEnergyRelaxed<Scalar>>());
     tolerance_max_dp_ = Parameters::Get<Parameters::ToleranceMaxDp<Scalar>>();
@@ -163,6 +165,12 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::ToleranceCnvRelaxed<Scalar>>
         ("Relaxed local convergence tolerance that applies for iterations "
          "after the iterations with the strict tolerance");
+    Parameters::Register<Parameters::LinearLocalResidualReduction<Scalar>>
+        ("Required reduction of the maximum CNV-scaled linear residual in each Newton "
+         "iteration; the linear solver makes correction solves until it is reached. "
+         "0 disables the check");
+    Parameters::Register<Parameters::LinearLocalMaxCorrections>
+        ("Maximum number of correction solves for --linear-local-residual-reduction");
     Parameters::Register<Parameters::ToleranceCnvEnergy<Scalar>>
         ("Local energy convergence tolerance (Maximum of local energy errors)");
     Parameters::Register<Parameters::ToleranceCnvEnergyRelaxed<Scalar>>
