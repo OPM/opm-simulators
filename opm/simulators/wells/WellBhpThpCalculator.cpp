@@ -46,7 +46,6 @@
 #include <fmt/format.h>
 
 static constexpr bool extraBhpAtThpLimitOutput = false;
-static constexpr bool extraThpFromBhpOutput = false;
 
 namespace Opm {
 
@@ -112,7 +111,6 @@ calculateThpFromBhp(const std::vector<Scalar>& rates,
                     const Scalar bhp,
                     const Scalar rho,
                     const std::optional<Scalar>& alq,
-                    const Scalar thp_limit,
                     DeferredLogger& deferred_logger) const
 {
     assert(int(rates.size()) == 3); // the vfp related only supports three phases now.
@@ -128,13 +126,8 @@ calculateThpFromBhp(const std::vector<Scalar>& rates,
         assert(!alq.has_value());
         const Scalar vfp_ref_depth = well_.vfpProperties()->getInj()->getTable(table_id).getDatumDepth();
         const Scalar dp = wellhelpers::computeHydrostaticCorrection(well_.refDepth(), vfp_ref_depth, rho, well_.gravity());
-        auto thp_func =
-            [this, table_id, aqua, liquid, vapour, dp](
-                const Scalar bhp_value, const Scalar pressure_loss) {
-                    return this->well_.vfpProperties()->getInj()->thp(
-                           table_id, aqua, liquid, vapour, bhp_value + dp - pressure_loss);
-                };
-        thp = findThpFromBhpIteratively(thp_func, bhp, thp_limit, dp, deferred_logger);
+        thp = well_.vfpProperties()->getInj()->thp(
+                  table_id, aqua, liquid, vapour, bhp + dp, well_.wellEcl().getWVFPDP());
     }
     else if (well_.isProducer()) {
         const Scalar vfp_ref_depth = well_.vfpProperties()->getProd()->getTable(table_id).getDatumDepth();
@@ -142,51 +135,12 @@ calculateThpFromBhp(const std::vector<Scalar>& rates,
         const bool use_vfpexp = well_.useVfpExplicit();
         const Scalar wfr = well_.vfpProperties()->getExplicitWFR(table_id, well_.indexOfWell());
         const Scalar gfr = well_.vfpProperties()->getExplicitGFR(table_id, well_.indexOfWell());
-        auto thp_func =
-            [this, table_id, aqua, liquid, vapour, dp, &alq, wfr, gfr, use_vfpexp]
-                (const Scalar bhp_value, const Scalar pressure_loss) {
-                    return this->well_.vfpProperties()->getProd()->thp(
-                       table_id, aqua, liquid, vapour, bhp_value + dp - pressure_loss, alq.value(), wfr, gfr, use_vfpexp);
-                };
-        thp = findThpFromBhpIteratively(thp_func, bhp, thp_limit, dp, deferred_logger);
+        thp = well_.vfpProperties()->getProd()->thp(
+                  table_id, aqua, liquid, vapour, bhp + dp, alq.value(), wfr, gfr, use_vfpexp,
+                  well_.wellEcl().getWVFPDP());
     }
     else {
         OPM_DEFLOG_THROW(std::logic_error, "Expected INJECTOR or PRODUCER well", deferred_logger);
-    }
-    return thp;
-}
-
-template<typename Scalar, typename IndexTraits>
-Scalar WellBhpThpCalculator<Scalar, IndexTraits>::
-findThpFromBhpIteratively(const std::function<Scalar(const Scalar, const Scalar)>& thp_func,
-                          const Scalar bhp,
-                          const Scalar thp_limit,
-                          const Scalar dp,
-                          DeferredLogger& deferred_logger) const
-{
-    auto pressure_loss = getVfpBhpAdjustment(bhp + dp, thp_limit);
-    auto thp = thp_func(bhp, pressure_loss);
-    const Scalar tolerance = 1e-5 * unit::barsa;
-    int it = 1;
-    int max_iterations = 50;
-    while (true) {
-        if (it > max_iterations) {
-            break;
-        }
-        Scalar thp_prev = thp;
-        pressure_loss = getVfpBhpAdjustment(bhp + dp - pressure_loss, thp_prev);
-        thp = thp_func(bhp, pressure_loss);
-        auto error = std::fabs(thp - thp_prev);
-        if (extraThpFromBhpOutput) {
-            const std::string msg = fmt::format(
-                "findThpFromBhpIteratively(): iteration {}, thp = {}, bhp = {}, "
-                "pressure_loss = {}, error = {}", it, thp, bhp+dp-pressure_loss, pressure_loss, error);
-            deferred_logger.debug(msg);
-        }
-        if (std::fabs(thp - thp_prev) < tolerance) {
-            break;
-        }
-        it++;
     }
     return thp;
 }
@@ -301,7 +255,7 @@ void WellBhpThpCalculator<Scalar, IndexTraits>::
 updateThp(const Scalar rho,
           const std::function<Scalar()>& alq_value,
           WellState<Scalar, IndexTraits>& well_state,
-          const SummaryState& summary_state,
+          const SummaryState& /*summary_state*/,
           DeferredLogger& deferred_logger) const
 {
     auto& ws = well_state.well(well_.indexOfWell());
@@ -336,8 +290,7 @@ updateThp(const Scalar rho,
         rates[IndexTraits::gasPhaseIdx] = ws.surface_rates[gas_pos];
     }
     const std::optional<Scalar> alq = this->well_.isProducer() ? std::optional<Scalar>(alq_value()) : std::nullopt;
-    const Scalar thp_limit = well_.getTHPConstraint(summary_state);
-    ws.thp = this->calculateThpFromBhp(rates, ws.bhp, rho, alq, thp_limit, deferred_logger);
+    ws.thp = this->calculateThpFromBhp(rates, ws.bhp, rho, alq, deferred_logger);
 }
 
 template<typename Scalar, typename IndexTraits>

@@ -21,6 +21,8 @@
 #define OPM_AUTODIFF_VFPINJPROPERTIES_HPP_
 
 
+#include <opm/input/eclipse/Schedule/Well/WVFPDP.hpp>
+
 #include <functional>
 #include <map>
 #include <vector>
@@ -104,6 +106,7 @@ public:
      * @param liquid Oil phase
      * @param vapour Gas phase
      * @param bhp Bottom hole pressure
+     * @param pressure_loss Pressure loss that is added to the values of the table
      *
      * @return The tubing hole pressure, interpolated/extrapolated linearly using
      * the above parameters from the values in the input table.
@@ -112,7 +115,8 @@ public:
                const Scalar aqua,
                const Scalar liquid,
                const Scalar vapour,
-               const Scalar bhp) const;
+               const Scalar bhp,
+               const WVFPDP& pressure_loss = {}) const;
 
 protected:
     // Map which connects the table number with the table itself
