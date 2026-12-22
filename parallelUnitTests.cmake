@@ -274,6 +274,17 @@ foreach(NPROC 2 3 4)
   )
 endforeach()
 
+opm_add_test(test_msw_distributed_ipr_np2
+  EXE_TARGET
+    test_msw_distributed_ipr
+  DRIVER_ARGS
+    -n 2
+  WORKING_DIRECTORY
+    ${PROJECT_BINARY_DIR}/tests
+  PROCESSORS
+    2
+)
+
 opm_add_test(test_broadcast
   DEPENDS
     opmsimulators
