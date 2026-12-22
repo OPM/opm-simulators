@@ -93,5 +93,6 @@ void eclBroadcast(Parallel::Communication comm, T& data)
 template void eclBroadcast(Parallel::Communication, TransMult&);
 template void eclBroadcast(Parallel::Communication, Schedule&);
 template void eclBroadcast(Parallel::Communication, SummaryConfig&);
+template void eclBroadcast(Parallel::Communication, UDQState&);
 
 }
