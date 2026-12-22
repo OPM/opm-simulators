@@ -37,6 +37,8 @@ using Dispersion = Opm::BlackOilDispersionModule<TypeTag, true>;
 constexpr double rhoOil = 800.0;
 constexpr double rhoWater = 1000.0;
 constexpr double rhoGas = 2.0;
+constexpr double rhoOil2 = 850.0;
+constexpr double rhoGas2 = 1.6;
 
 struct Face
 {
@@ -46,8 +48,9 @@ struct Face
 
     explicit Face(unsigned phase)
     {
-        FluidSystem::initBegin(1);
+        FluidSystem::initBegin(2);
         FluidSystem::setReferenceDensities(rhoOil, rhoWater, rhoGas, 0);
+        FluidSystem::setReferenceDensities(rhoOil2, rhoWater, rhoGas2, 1);
         FluidSystem::initEnd();
         for (auto* cell : {&inside, &outside}) {
             auto& fs = cell->fluidState();
@@ -120,6 +123,41 @@ BOOST_AUTO_TEST_CASE(DissolvedGasInOil)
     BOOST_CHECK_CLOSE(dispersion[FluidSystem::oilCompIdx].value(), oilDisp, 1e-9);
     BOOST_CHECK_CLOSE(dispersion[FluidSystem::gasCompIdx].value() * rhoGas,
                       -oilDisp * rhoOil, 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(FluxAcrossPvtRegions)
+{
+    Face face(FluidSystem::oilPhaseIdx);
+    FluidSystem::setEnableDissolvedGas(true);
+    Diffusion::initFromState(Opm::EclipseState{});
+    face.inside.fluidState().setRs(150.0);
+    face.outside.fluidState().setPvtRegionIndex(1);
+    face.outside.fluidState().setRs(50.0);
+
+    // TPFA assembles each cell separately, with that cell on the inside of the face.
+    RateVector diffIn(0.0), diffEx(0.0), dispIn(0.0), dispEx(0.0);
+    Diffusion::addDiffusiveFlux(diffIn, face.inside, face.outside, 0.2, face.coefficients);
+    Diffusion::addDiffusiveFlux(diffEx, face.outside, face.inside, 0.2, face.coefficients);
+    Dispersion::addDispersiveFlux(dispIn, face.inside, face.outside, 0.2, face.velocity);
+    Dispersion::addDispersiveFlux(dispEx, face.outside, face.inside, 0.2, face.velocity);
+
+    constexpr auto oil = FluidSystem::oilCompIdx;
+    constexpr auto gas = FluidSystem::gasCompIdx;
+    for (const auto comp : {oil, gas}) {
+        BOOST_CHECK_CLOSE(diffIn[comp].value(), -diffEx[comp].value(), 1e-9);
+        BOOST_CHECK_CLOSE(dispIn[comp].value(), -dispEx[comp].value(), 1e-9);
+    }
+
+    // Equal coefficients balance moles for diffusion and mass for dispersion.
+    const double oilMoles = rhoOil / FluidSystem::molarMass(oil, 0)
+                          + rhoOil2 / FluidSystem::molarMass(oil, 1);
+    const double gasMoles = rhoGas / FluidSystem::molarMass(gas, 0)
+                          + rhoGas2 / FluidSystem::molarMass(gas, 1);
+    BOOST_CHECK_GT(diffIn[gas].value(), 0.0);
+    BOOST_CHECK_GT(dispIn[gas].value(), 0.0);
+    BOOST_CHECK_CLOSE(diffIn[oil].value() * oilMoles, -diffIn[gas].value() * gasMoles, 1e-9);
+    BOOST_CHECK_CLOSE(dispIn[oil].value() * (rhoOil + rhoOil2),
+                      -dispIn[gas].value() * (rhoGas + rhoGas2), 1e-9);
 }
 
 BOOST_AUTO_TEST_CASE(VaporizedLiquid)

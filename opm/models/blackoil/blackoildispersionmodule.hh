@@ -33,6 +33,7 @@
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
 
+#include <opm/models/blackoil/blackoildiffusionflux.hh>
 #include <opm/models/blackoil/blackoilmodules.hpp>
 #include <opm/models/blackoil/blackoilproperties.hh>
 #include <opm/models/common/multiphasebaseproperties.hh>
@@ -161,7 +162,6 @@ public:
             }
         }
 
-        const unsigned pvtRegionIndex = inFs.pvtRegionIndex();
         for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
             if (!FluidSystem::phaseIsActive(phaseIdx)) {
                 continue;
@@ -189,8 +189,9 @@ public:
                 continue;
             }
 
-            const Scalar densityRatio = FluidSystem::referenceDensity(phaseIdx, pvtRegionIndex)
-                / FluidSystem::referenceDensity(FluidSystem::gasPhaseIdx, pvtRegionIndex);
+            const Scalar densityRatio = BlackOil::faceDensityRatio(
+                inIq.getFluidSystem(), phaseIdx, FluidSystem::gasPhaseIdx,
+                inFs.pvtRegionIndex(), exFs.pvtRegionIndex(), /*useMoleFraction=*/false);
             const Evaluation bAvg = (inFs.invB(phaseIdx) + Toolbox::value(exFs.invB(phaseIdx))) / 2;
             const Evaluation rAvg = (rIn + rEx) / 2;
             const Evaluation factor = bAvg * normVelocityAvg[phaseIdx] * dispersivity

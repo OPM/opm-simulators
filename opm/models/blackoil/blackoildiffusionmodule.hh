@@ -37,6 +37,7 @@
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
 
+#include <opm/models/blackoil/blackoildiffusionflux.hh>
 #include <opm/models/blackoil/blackoilmodules.hpp>
 #include <opm/models/blackoil/blackoilproperties.hh>
 #include <opm/models/common/multiphasebaseproperties.hh>
@@ -147,7 +148,6 @@ public:
 
         const auto& inFs = inIq.fluidState();
         const auto& exFs = exIq.fluidState();
-        const unsigned pvtRegionIndex = inFs.pvtRegionIndex();
 
         for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
             if (!fsys.phaseIsActive(phaseIdx)) {
@@ -199,12 +199,9 @@ public:
 
             const unsigned solventCompIdx = fsys.solventComponentIndex(phaseIdx);
             const unsigned soluteCompIdx = fsys.soluteComponentIndex(phaseIdx);
-            Scalar densityRatio = fsys.referenceDensity(phaseIdx, pvtRegionIndex)
-                                / fsys.referenceDensity(solutePhaseIdx, pvtRegionIndex);
-            if (use_mole_fraction_) {
-                densityRatio *= fsys.molarMass(soluteCompIdx, pvtRegionIndex)
-                              / fsys.molarMass(solventCompIdx, pvtRegionIndex);
-            }
+            const Scalar densityRatio = BlackOil::faceDensityRatio(
+                fsys, phaseIdx, solutePhaseIdx, inFs.pvtRegionIndex(), exFs.pvtRegionIndex(),
+                use_mole_fraction_);
 
             const Evaluation rAvg = (rIn + rEx) / 2;
             const Evaluation factor = bSAvg * diffusivity * (rIn - rEx) / (densityRatio + rAvg);
