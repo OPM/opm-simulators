@@ -1,0 +1,121 @@
+-- This deck is used by test_producer_without_flow.cpp.
+-- One oil producer under group control, in a cell at 250 bar. It produces about
+-- 2 m3/d per bar. Its THP limit is 10 bar, and with that it could produce about
+-- 215 m3/d. The group asks for 100 m3/d, which needs a THP of more than 10 bar.
+RUNSPEC
+
+DIMENS
+ 1 1 1 /
+
+OIL
+GAS
+WATER
+METRIC
+
+TABDIMS
+/
+
+WELLDIMS
+ 1 1 1 1 /
+
+VFPPDIMS
+ 5 2 2 2 1 1 /
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 100 /
+DY
+ 100 /
+DZ
+ 10 /
+TOPS
+ 2000 /
+PORO
+ 0.3 /
+PERMX
+ 1000 /
+PERMY
+ 1000 /
+PERMZ
+ 100 /
+
+PROPS
+
+SWOF
+ 0.2 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+
+SGOF
+ 0.0 0.0 1.0 0.0
+ 0.8 1.0 0.0 0.0 /
+
+PVTW
+ 200 1.0 4.0E-5 0.5 0.0 /
+
+PVDO
+ 100 1.01 1.0
+ 300 1.00 1.0 /
+
+PVDG
+ 100 0.0110 0.015
+ 300 0.0040 0.025 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 200 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 250 /
+SWAT
+ 0.2 /
+SGAS
+ 0.0 /
+
+SCHEDULE
+
+VFPPROD
+ 1 2005 'OIL' 'WCT' 'GOR' /
+ 10 50 100 200 400 /
+ 10 20 /
+ 0 1 /
+ 0 100 /
+ 0 /
+ 1 1 1 1  260 210 160 140 170 /
+ 1 1 2 1  260 210 160 140 170 /
+ 1 2 1 1  260 210 160 140 170 /
+ 1 2 2 1  260 210 160 140 170 /
+ 2 1 1 1  270 220 170 150 180 /
+ 2 1 2 1  270 220 170 150 180 /
+ 2 2 1 1  270 220 170 150 180 /
+ 2 2 2 1  270 220 170 150 180 /
+/
+
+WELSPECS
+ 'PROD' 'G' 1 1 2005 'OIL' /
+/
+
+-- connection factor 2.0 and oil viscosity 1.0: 2 m3/d per bar
+COMPDAT
+ 'PROD' 1 1 1 1 'OPEN' 1* 2.0 0.2 /
+/
+
+WCONPROD
+ 'PROD' 'OPEN' 'GRUP' 6* 10 1 /
+/
+
+GCONPROD
+ 'G' 'ORAT' 100 /
+/
+
+TSTEP
+ 1 /
+
+END
