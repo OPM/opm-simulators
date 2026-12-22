@@ -2067,6 +2067,23 @@ add_test_compareECLFiles(
     gconinje
 )
 
+add_test_compareECLFiles(
+  CASENAME
+    gconinje_vrep_gaswater
+  FILENAME
+    GCONINJE_VREP_GASWATER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    gconinje
+)
+
 set(_gconprod_cases
   T1L
   T1W
