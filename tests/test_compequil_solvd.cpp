@@ -44,11 +44,41 @@
 
 namespace {
 
+const std::string zeroPc = R"(SWFN
+0.01 0.00 0.0
+0.40 0.05 0.0
+0.70 0.40 0.0
+1.00 1.00 0.0
+/
+0.15 0.00 0.0
+0.40 0.05 0.0
+0.70 0.40 0.0
+1.00 1.00 0.0
+/
+)";
+
+// Table 1 has a transition zone and nonzero pressure at both endpoints.
+// Table 2 has a sharp contact with a constant offset of 0.5 bar.
+const std::string nonzeroPc = R"(SWFN
+0.01 0.00 0.80
+0.40 0.05 0.60
+0.70 0.40 0.40
+1.00 1.00 0.25
+/
+0.15 0.00 0.50
+0.40 0.05 0.50
+0.70 0.40 0.50
+1.00 1.00 0.50
+/
+)";
+
 // Two columns of ten cells, each its own equilibration region with water
 // under a liquid column. The layers thicken with depth, and column 2 lies
 // 10 m below column 1. The bottom cell of column 1 uses saturation table 2,
 // whose connate water is 0.15 against 0.01 for table 1.
-std::string deck(const std::string& rptsol)
+std::string deck(const std::string& rptsol,
+                 const std::string& swfn = zeroPc,
+                 const std::string& aquifer = {})
 {
     return R"(RUNSPEC
 METRIC
@@ -88,7 +118,7 @@ PERMZ
 20*100 /
 PORO
 20*0.2 /
-
+)" + aquifer + R"(
 PROPS
 CNAMES
 CO2
@@ -123,18 +153,7 @@ SGFN
 0.5  0.30 0.0
 0.85 0.70 0.0
 /
-SWFN
-0.01 0.00 0.0
-0.40 0.05 0.0
-0.70 0.40 0.0
-1.00 1.00 0.0
-/
-0.15 0.00 0.0
-0.40 0.05 0.0
-0.70 0.40 0.0
-1.00 1.00 0.0
-/
-SOF3
+)" + swfn + R"(SOF3
 0.0  0.00 0.0
 0.2  0.00 0.0
 0.5  0.20 0.2
@@ -171,6 +190,8 @@ SOLUTION
 EQUIL
 2020 200 2041.5 0 2000 0 /
 2030 205 2050.0 0 2010 0 /
+RPTRST
+PRESSURE PCOW /
 RPTSOL
 )" + rptsol + R"( /
 
@@ -199,6 +220,7 @@ struct RunOutput
 {
     std::string prt;
     std::vector<float> pressure;
+    std::vector<float> pcow;
 };
 
 // Runs the deck through the simulator's main entry point on every rank. Rank 0
@@ -244,6 +266,7 @@ RunOutput run(const std::string& name, const std::string& deck_text)
         BOOST_REQUIRE(rst.hasReportStepNumber(0));
         rst.loadReportStepNumber(0);
         output.pressure = rst.getRestartData<float>("PRESSURE", 0);
+        output.pcow = rst.getRestartData<float>("PCOW", 0);
     }
     return output;
 }
@@ -349,6 +372,73 @@ BOOST_AUTO_TEST_CASE(ReportsEachRegionFromItsCells)
             }
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(NumericalAquiferStartsAtSpecifiedWaterPressure)
+{
+    // The last cell of column 1 is a numerical aquifer with saturation table 2.
+    const auto output = run("AQPC", deck("RESTART=2 PRESSURE", nonzeroPc, R"(
+AQUNUM
+1  1 1 10  100 10 0.2 5 2055 230 1 2 /
+/
+AQUCON
+1  1 1 1 1 9 9  'K+' 0.1 /
+/
+)"));
+    if (Opm::FlowGenericVanguard::comm().rank() != 0) {
+        return;
+    }
+
+    BOOST_REQUIRE_EQUAL(output.pressure.size(), 20u);
+    BOOST_REQUIRE_EQUAL(output.pcow.size(), 20u);
+    constexpr std::size_t cell = 18;
+    BOOST_CHECK_CLOSE(output.pcow[cell], 0.5, 1e-5);
+    BOOST_CHECK_CLOSE(output.pressure[cell] - output.pcow[cell], 230.0, 1e-5);
+}
+
+BOOST_AUTO_TEST_CASE(SolvdWaterDensityUsesWaterPressureOnlyAtMaximumWaterSaturation)
+{
+    const auto output = run("SOLVD_PC", deck("RESTART=2 SOLVD", nonzeroPc));
+    if (Opm::FlowGenericVanguard::comm().rank() != 0) {
+        return;
+    }
+
+    const auto reports = printedReports(output.prt);
+    BOOST_REQUIRE_EQUAL(reports.size(), 2u);
+    for (const auto& report : reports) {
+        BOOST_REQUIRE_EQUAL(report.rows.size(), 50u);
+    }
+
+    // PVTW and DENSITY above. The report rounds pressure and density to
+    // three decimal places.
+    const auto checkDensity = [](const auto& row, const double pressure) {
+        const double x = 4.0e-5 * (pressure - 200.0);
+        const double density = 1000.0 * (1.0 + x + 0.5 * x * x) / 1.01;
+        BOOST_TEST_CONTEXT("Depth " << row[Depth]) {
+            BOOST_CHECK_SMALL(row[Denw] - density, 0.001);
+        }
+    };
+
+    // Both the constant curve and the transition zone use the oil column
+    // until water reaches its maximum, which can happen above the contact.
+    bool transition = false;
+    bool filledAboveContact = false;
+    for (std::size_t r = 0; r < reports.size(); ++r) {
+        const auto& rows = reports[r].rows;
+        BOOST_REQUIRE_EQUAL(rows.front()[Swat], connateWater[r]);
+        for (const auto& row : rows) {
+            const bool maxWater = row[Swat] == 1.0;
+            checkDensity(row, maxWater ? row[Pwat] : row[Poil]);
+            if (!maxWater && row[Swat] > connateWater[r]) {
+                transition = true;
+            }
+            if (maxWater && row[Depth] < waterOilContact[r]) {
+                filledAboveContact = true;
+            }
+        }
+    }
+    BOOST_CHECK(transition);
+    BOOST_CHECK(filledAboveContact);
 }
 
 // Without the SOLVD mnemonic there is no report.

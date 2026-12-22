@@ -423,10 +423,10 @@ std::pair<Scalar, Scalar> reportedShares(const std::string& messages)
 // The connate water of the saturation functions below.
 constexpr Scalar swatinitConnateSw = 0.1;
 
-// A three-phase deck with the SWATINIT values \p swatinit. Its water-oil
-// capillary pressure falls from 2 bar at the connate water to zero at full
-// water saturation, or is zero throughout without \p capillaryPressure.
-// \p ppcwmax is an optional PPCWMAX keyword.
+// A three-phase deck with the SWATINIT values \p swatinit, or without SWATINIT
+// when that is empty. Its water-oil capillary pressure falls from 2 bar at the
+// connate water to zero at full water saturation, or is zero throughout
+// without \p capillaryPressure. \p ppcwmax is an optional PPCWMAX keyword.
 std::string swatinitDeckString(const std::string& equil,
                                const std::string& swatinit,
                                const bool capillaryPressure = true,
@@ -442,7 +442,8 @@ std::string swatinitDeckString(const std::string& equil,
                                          : "SWFN\n 0.1 0.0 0.0\n 0.5 0.2 0.0\n 1.0 1.0 0.0 /\n")
                       + std::string{"SGFN\n 0.0 0.0 0.0\n 0.9 1.0 0.0 /\n"
                                     "SOF3\n 0.0 0.0 0.0\n 0.9 1.0 1.0 /\n"}
-                      + ppcwmax + "SWATINIT\n" + swatinit + " /\n");
+                      + ppcwmax
+                      + (swatinit.empty() ? std::string{} : "SWATINIT\n" + swatinit + " /\n"));
 }
 
 using MaterialTraits = Opm::ThreePhaseMaterialTraits<Scalar,
@@ -1883,8 +1884,8 @@ BOOST_AUTO_TEST_CASE(DatumBelowWaterOilContact)
 BOOST_AUTO_TEST_CASE(WaterOilCapillaryPressureIsPreserved)
 {
     // Retain both pressure columns even in the water zone. A separate reference
-    // pressure supplies the single-pressure flash until it supports capillarity.
-    // Exercise both directions of anchoring the columns at the contact.
+    // pressure gives the pressure the flash starts from. Exercise both
+    // directions of anchoring the columns at the contact.
     for (const Scalar datum : std::array{2010.0, 2062.5}) {
         BOOST_TEST_CONTEXT("Datum depth " << datum) {
             const WaterEquilFixture fix(waterDeckString(
@@ -2220,6 +2221,135 @@ BOOST_AUTO_TEST_CASE(SwatinitAtTheMaximumWaterIsReadOffTheCurve)
         }
     }
     BOOST_CHECK_GT(states[9].saturation(WaterFluidSystem::waterPhaseIdx), 0.5);
+}
+
+BOOST_AUTO_TEST_CASE(WaterFilledCellsStartTheFlashFromTheWaterColumn)
+{
+    // The model takes the water pressure as the flash pressure less the
+    // water-oil capillary pressure. Where the water fills its maximum
+    // saturation, the flash therefore starts from the water column plus the
+    // capillary pressure there, the 0.5 bar this curve keeps at full water
+    // saturation. That includes the cells above the contact where the
+    // hydrocarbon pressure exceeds the water pressure by less than this.
+    // Elsewhere the flash starts from the hydrocarbon column, and the fluid
+    // states keep both columns.
+    const Scalar pcAtFullWater = 0.5 * barsa;
+    const WaterEquilFixture fix(deckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                           "EQLDIMS\n/\n", "",
+                                           "ZMFVD\n 2000 0 0.7 0.3\n 2100 0 0.3 0.7 /\n",
+                                           "RTEMP\n100\n/\n",
+                                           "OIL\nGAS\nWATER\n",
+                                           "SWFN\n 0.1 0.0 2.0\n 0.5 0.2 1.0\n 1.0 1.0 0.5 /\n"
+                                           "SGFN\n 0.0 0.0 0.0\n 0.9 1.0 0.0 /\n"
+                                           "SOF3\n 0.0 0.0 0.0\n 0.9 1.0 1.0 /\n"));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+    BOOST_CHECK_CLOSE(waterOilPc(manager, 0, 1.0), pcAtFullWater, 1e-10);
+    BOOST_CHECK_CLOSE(waterOilPc(manager, 0, 0.5), 1.0 * barsa, 1e-10);
+
+    const auto computer = fix.compute(std::vector<int>(20, 0),
+                                      std::vector<Scalar>(20, swatinitConnateSw),
+                                      std::vector<Scalar>(20, 1.0),
+                                      /*pvtnum=*/{},
+                                      /*eosnum=*/{},
+                                      /*swatinit=*/{},
+                                      &manager);
+    const auto& states = computer.fluidStates();
+    const auto& flashPressures = computer.referencePressures();
+    int numFilledAboveContact = 0;
+    for (std::size_t c = 0; c < states.size(); ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            const auto& fs = states[c];
+            const Scalar sw = fs.saturation(WaterFluidSystem::waterPhaseIdx);
+            if (fix.depths[c] > 2050.0) {
+                BOOST_CHECK_CLOSE(sw, 1.0, 1e-10);
+            }
+            if (sw > 1.0 - 1.0e-6) {
+                BOOST_CHECK_CLOSE(flashPressures[c],
+                                  fs.pressure(WaterFluidSystem::waterPhaseIdx) + pcAtFullWater,
+                                  1e-10);
+                numFilledAboveContact += (fix.depths[c] < 2050.0);
+            }
+            else {
+                BOOST_CHECK_EQUAL(flashPressures[c], fs.pressure(WaterFluidSystem::oilPhaseIdx));
+            }
+        }
+    }
+    BOOST_CHECK_GT(numFilledAboveContact, 0);
+}
+
+BOOST_AUTO_TEST_CASE(WithoutSwatinitTheWaterIsReadOffTheCurve)
+{
+    // Without SWATINIT a cell above the contact takes the water at which its
+    // capillary pressure curve meets the hydrocarbon pressure less the water
+    // pressure, or its connate water where the curve stays below that
+    // difference. In the transition zone the model's water pressure, the
+    // flash pressure less the capillary pressure, is then the water column.
+    const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                   /*swatinit=*/""));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+
+    const auto computer =
+        fix.compute(std::vector<int>(20, 0),
+                    std::vector<Scalar>(20, swatinitConnateSw),
+                    std::vector<Scalar>(20, 1.0),
+                    /*pvtnum=*/{},
+                    /*eosnum=*/{},
+                    /*swatinit=*/{},
+                    &manager);
+    const auto& states = computer.fluidStates();
+    const auto& flashPressures = computer.referencePressures();
+    std::array<int, 2> numCells{}; // At the connate water and in the transition zone.
+    for (unsigned c = 0; c < states.size(); ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            const auto& fs = states[c];
+            const Scalar sw = fs.saturation(WaterFluidSystem::waterPhaseIdx);
+            if (fix.depths[c] > 2050.0) {
+                BOOST_CHECK_CLOSE(sw, 1.0, 1e-10);
+            }
+            else {
+                checkWaterOnCurve(manager, c, fs);
+                BOOST_CHECK_EQUAL(flashPressures[c], fs.pressure(WaterFluidSystem::oilPhaseIdx));
+                const bool inTransition = sw > swatinitConnateSw;
+                ++numCells[inTransition];
+                if (inTransition) {
+                    BOOST_CHECK_CLOSE(flashPressures[c] - waterOilPc(manager, c, sw),
+                                      fs.pressure(WaterFluidSystem::waterPhaseIdx), 1e-8);
+                }
+            }
+        }
+    }
+    BOOST_CHECK_GT(numCells[0], 0);
+    BOOST_CHECK_GT(numCells[1], 0);
+}
+
+BOOST_AUTO_TEST_CASE(ConstantCapillaryPressureKeepsASharpContact)
+{
+    // A curve without capillary pressure has no transition zone: the cells
+    // take their connate water above the contact and their maximum water
+    // below it.
+    const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                   /*swatinit=*/"",
+                                                   /*capillaryPressure=*/false));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+
+    const auto states =
+        fix.compute(std::vector<int>(20, 0),
+                    std::vector<Scalar>(20, swatinitConnateSw),
+                    std::vector<Scalar>(20, 1.0),
+                    /*pvtnum=*/{},
+                    /*eosnum=*/{},
+                    /*swatinit=*/{},
+                    &manager)
+        .fluidStates();
+    for (std::size_t c = 0; c < states.size(); ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            BOOST_CHECK_CLOSE(states[c].saturation(WaterFluidSystem::waterPhaseIdx),
+                              (fix.depths[c] > 2050.0) ? 1.0 : swatinitConnateSw, 1e-10);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(PpcwmaxCapsTheScaledCapillaryPressure)
@@ -2635,6 +2765,65 @@ BOOST_AUTO_TEST_CASE(SolvdReportOfWaterZone)
     };
     BOOST_CHECK_CLOSE(compressibility(0, 24, &ReportRow::poil),
                       compressibility(25, 49, &ReportRow::pwat), 0.1);
+}
+
+BOOST_AUTO_TEST_CASE(SolvdReportReadsTheWaterOffTheRepresentativeCurve)
+{
+    // With a capillary pressure curve the report reads the water of each row
+    // off the curve of the cell that represents the region, at the oil
+    // pressure less the water pressure, as the cells take theirs. A constant
+    // curve leaves the report a sharp contact.
+    using ReportRegion = WaterEquilFixture::Computer::ReportRegion;
+    const unsigned representative = 19;
+    const auto reportOf = [](const bool capillaryPressure) {
+        const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                       /*swatinit=*/"", capillaryPressure));
+        auto manager = std::make_unique<MaterialLawManager>();
+        initMaterialLaw(*manager, fix.eclState, fix.depths.size());
+        const auto computer =
+            fix.compute(std::vector<int>(20, 0),
+                        std::vector<Scalar>(20, swatinitConnateSw),
+                        std::vector<Scalar>(20, 1.0),
+                        /*pvtnum=*/{},
+                        /*eosnum=*/{},
+                        /*swatinit=*/{},
+                        manager.get());
+        ReportRegion region{2000.0, 2100.0, swatinitConnateSw, 1.0, 0};
+        region.water = computer.reportWater(0, region, representative, *manager);
+        auto rows = computer.compositionVersusDepth({region}).front();
+        return std::tuple{std::move(manager), std::move(region), std::move(rows)};
+    };
+
+    const auto [manager, region, rows] = reportOf(/*capillaryPressure=*/true);
+    BOOST_REQUIRE_EQUAL(region.water.size(), numReportDepths);
+    int numInTransition = 0;
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_TEST_CONTEXT("Row " << i) {
+            const auto& row = rows[i];
+            BOOST_CHECK_EQUAL(row.swat, region.water[i].swat);
+            BOOST_CHECK_SMALL(row.swat + row.soil + row.sgas - 1.0, 1.0e-12);
+            const Scalar pcow = row.poil - row.pwat;
+            if (reportDepth(i) > 2050.0) {
+                BOOST_CHECK_EQUAL(row.swat, 1.0);
+            }
+            else if (row.swat > swatinitConnateSw) {
+                ++numInTransition;
+                BOOST_CHECK_CLOSE(waterOilPc(*manager, representative, row.swat), pcow, 1e-6);
+            }
+            else {
+                BOOST_CHECK_GE(pcow, waterOilPc(*manager, representative, swatinitConnateSw));
+            }
+        }
+    }
+    BOOST_CHECK_GT(numInTransition, 0);
+
+    const auto [constantManager, constantRegion, constantRows] =
+        reportOf(/*capillaryPressure=*/false);
+    BOOST_CHECK(constantRegion.water.empty());
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_CHECK_EQUAL(constantRows[i].swat,
+                          (reportDepth(i) > 2050.0) ? 1.0 : swatinitConnateSw);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(SolvdReportGivesTheWaterZoneCompositionUnderAGasCap)
