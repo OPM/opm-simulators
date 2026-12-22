@@ -150,6 +150,20 @@ class OutputBlackOilModule : public GenericOutputModule<GetPropType<TypeTag, Pro
         return v.empty() ? 0.0 : v[idx];
     }
 
+    // The phase of the reported cell pressure: oil, else gas, else water.
+    // FlowProblem tracks the minimum pressure of rock compaction (PRESROCC)
+    // in the same phase.
+    static unsigned pressurePhaseIdx()
+    {
+        if (FluidSystem::phaseIsActive(oilPhaseIdx)) {
+            return oilPhaseIdx;
+        }
+        if (FluidSystem::phaseIsActive(gasPhaseIdx)) {
+            return gasPhaseIdx;
+        }
+        return waterPhaseIdx;
+    }
+
 public:
     OutputBlackOilModule(const Simulator& simulator,
                          const SummaryConfig& smryCfg,
@@ -1434,7 +1448,7 @@ private:
             Entry{ScalarEntry{&this->minimumOilPressure_,
                               [&problem = this->simulator_.problem()](const Context& ectx)
                               {
-                                  return std::min(getValue(ectx.fs.pressure(oilPhaseIdx)),
+                                  return std::min(getValue(ectx.fs.pressure(pressurePhaseIdx())),
                                                            problem.minOilPressure(ectx.globalDofIdx));
                               }
                   }
@@ -1616,20 +1630,7 @@ private:
             },
             Entry{ScalarEntry{&this->fluidPressure_,
                               [](const Context& ectx)
-                              {
-                                  if (FluidSystem::phaseIsActive(oilPhaseIdx)) {
-                                      // Output oil pressure as default
-                                      return getValue(ectx.fs.pressure(oilPhaseIdx));
-                                  }
-                                  else if (FluidSystem::phaseIsActive(gasPhaseIdx)) {
-                                      // Output gas if oil is not present
-                                      return getValue(ectx.fs.pressure(gasPhaseIdx));
-                                  }
-                                  else {
-                                      // Output water if neither oil nor gas is present
-                                      return getValue(ectx.fs.pressure(waterPhaseIdx));
-                                  }
-                              }
+                              { return getValue(ectx.fs.pressure(pressurePhaseIdx())); }
                   }
             },
             Entry{ScalarEntry{&this->gasDissolutionFactor_,
