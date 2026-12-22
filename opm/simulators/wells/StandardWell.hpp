@@ -130,6 +130,9 @@ namespace Opm
                      const int index_of_well,
                      const std::vector<PerforationData<Scalar>>& perf_data);
 
+        std::unique_ptr<WellInterface<TypeTag>> clone() const override
+        { return std::make_unique<StandardWell<TypeTag>>(*this); }
+
         virtual void init(const std::vector<Scalar>& depth_arg,
                           const Scalar gravity_arg,
                           const std::vector<Scalar>& B_avg,
