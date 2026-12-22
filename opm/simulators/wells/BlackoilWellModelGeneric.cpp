@@ -61,6 +61,7 @@
 
 #include <opm/simulators/flow/FlowProblemParameters.hpp>
 #include <opm/simulators/utils/DeferredLogger.hpp>
+#include <opm/simulators/utils/ScheduleDistributor.hpp>
 #include <opm/simulators/wells/BlackoilWellModelConstraints.hpp>
 #include <opm/simulators/wells/BlackoilWellModelGasLift.hpp>
 #include <opm/simulators/wells/BlackoilWellModelGuideRates.hpp>
@@ -2125,6 +2126,50 @@ runWellPIScaling(const int reportStepIdx,
     }
 
     const auto nw = this->numLocalWells();
+    if (ScheduleDistributor::instance().active()) {
+        // Rank 0 alone holds the full schedule: it scales the connections
+        // of the wells of every rank, from this report step on, and sends
+        // the changed report steps.
+        const auto& state = this->schedule()[reportStepIdx];
+        std::vector<std::string> names;
+        for (const auto& wname : state.well_order().names()) {
+            if (state.wellgroup_events().hasEvent(wname, ScheduleEvents::Events::WELL_PRODUCTIVITY_INDEX)) {
+                names.push_back(wname);
+            }
+        }
+        if (!names.empty()) {
+            std::vector<Scalar> wellPI(names.size(), Scalar{0});
+            std::vector<int> scaled(names.size(), 0);
+            for (auto wellID = 0*nw; wellID < nw; ++wellID) {
+                if (hasWellPIEvent(wellID)) {
+                    const auto pos = std::ranges::find(names, this->wells_ecl_[wellID].name());
+                    if (pos != names.end()) {
+                        const auto i = std::distance(names.begin(), pos);
+                        wellPI[i] = this->wellPI(wellID);
+                        scaled[i] = 1;
+                    }
+                }
+            }
+            this->comm_.max(wellPI.data(), wellPI.size());
+            this->comm_.max(scaled.data(), scaled.size());
+            if (this->comm_.rank() == 0) {
+                for (std::size_t i = 0; i < names.size(); ++i) {
+                    if (scaled[i] != 0) {
+                        schedule_.applyWellProdIndexScaling(names[i], reportStepIdx, wellPI[i]);
+                    }
+                }
+            }
+            ScheduleDistributor::instance().sendChangesFrom(schedule_, reportStepIdx);
+            for (auto wellID = 0*nw; wellID < nw; ++wellID) {
+                if (hasWellPIEvent(wellID)) {
+                    updateEclWell(wellID);
+                }
+            }
+        }
+        this->last_run_wellpi_ = reportStepIdx;
+        return;
+    }
+
     for (auto wellID = 0*nw; wellID < nw; ++wellID) {
         if (hasWellPIEvent(wellID)) {
             rescaleWellPI(wellID, this->wellPI(wellID));
