@@ -1682,6 +1682,7 @@ if(MPI_FOUND)
     tests/rescoup/test_chopstep.cpp
     tests/rescoup/test_flow_change_limit.cpp
     tests/rescoup/test_rescoup_constraints.cpp
+    tests/rescoup/test_rescoup_wait_timer.cpp
   )
 endif()
 if(HYPRE_FOUND)

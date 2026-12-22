@@ -194,6 +194,8 @@ public:
 
     ReservoirCoupling::Logger& logger() { return this->logger_; }
     ReservoirCoupling::Logger& logger() const { return this->logger_; }
+    /// @brief Time spent communicating with (i.e. waiting for) the slaves. See ReservoirCoupling::WaitTimer.
+    ReservoirCoupling::WaitTimer& waitTimer() const { return this->wait_timer_; }
     void maybeActivate(int report_step);
     void maybeReceiveActivationHandshakeFromSlaves(double current_time);
     double maybeChopSubStep(double suggested_timestep, double current_time) const;
@@ -411,6 +413,7 @@ private:
     std::map<std::pair<std::string, Phase>, int> effective_injection_gcw_;
 
     mutable ReservoirCoupling::Logger logger_;
+    mutable ReservoirCoupling::WaitTimer wait_timer_;
 
     // Whether the slave has activated. Unfortunatley, we cannot use std::vector<bool> since
     // it is not supported to get a pointer to the underlying array of bools needed
