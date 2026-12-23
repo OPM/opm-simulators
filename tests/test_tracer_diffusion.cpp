@@ -73,10 +73,11 @@ namespace {
 
 using TypeTag = Opm::Properties::TTag::TestTracerDiffusion;
 
-// A closed row of ten cells with a step in Rs. The gas tracer (free and in solution)
-// and the oil tracer have unit concentration.
+// A closed row of ten cells with a step in Rs. The gas tracer (free and in solution) and the
+// oil tracer have unit concentration in the right half, and tracerLeft in the left half.
 std::string deck(const double dispersivity, const double diffusion,
-                 const double pressureLeft, const double pressureRight)
+                 const double pressureLeft, const double pressureRight,
+                 const double tracerLeft)
 {
     return fmt::format(R"(RUNSPEC
 DIMENS
@@ -150,17 +151,18 @@ SGAS
 RS
  5*80 5*30 /
 TBLKFGT
- 10*1 /
+ 5*{} 5*1 /
 TBLKSGT
- 10*1 /
+ 5*{} 5*1 /
 TBLKFOT
- 10*1 /
+ 5*{} 5*1 /
 SCHEDULE
 TSTEP
  5*0.2 /
 END
 )", dispersivity > 0.0 ? fmt::format("DISPERC\n 10*{} /", dispersivity) : std::string{},
-        diffusion, diffusion, diffusion, diffusion, pressureLeft, pressureRight);
+        diffusion, diffusion, diffusion, diffusion, pressureLeft, pressureRight,
+        tracerLeft, tracerLeft, tracerLeft);
 }
 
 class FlowRun : public Opm::Main
@@ -188,7 +190,9 @@ private:
     std::unique_ptr<Opm::FlowMain<TypeTag>> flowMain_;
 };
 
-void checkUniformTracers(const std::string& deckString, const std::string& tracerSolver)
+// Runs the deck and calls check(cell, gas tracer in solution, free oil tracer) for each cell.
+template<class Check>
+void checkTracers(const std::string& deckString, const std::string& tracerSolver, Check&& check)
 {
     const std::string filename = "TRACER_DIFFUSION_TEST.DATA";
     std::ofstream(filename) << deckString;
@@ -222,9 +226,32 @@ void checkUniformTracers(const std::string& deckString, const std::string& trace
 
     for (int cell = 0; cell < 10; ++cell) {
         BOOST_TEST_CONTEXT("cell " << cell) {
-            BOOST_CHECK_CLOSE(tracers.solTracerConcentration(/*tracerIdx=*/0, cell), 1.0, 1e-3);
-            BOOST_CHECK_CLOSE(tracers.freeTracerConcentration(/*tracerIdx=*/1, cell), 1.0, 1e-3);
+            check(cell,
+                  tracers.solTracerConcentration(/*tracerIdx=*/0, cell),
+                  tracers.freeTracerConcentration(/*tracerIdx=*/1, cell));
         }
+    }
+}
+
+void checkUniform(const int, const double gasTracer, const double oilTracer)
+{
+    BOOST_CHECK_CLOSE(gasTracer, 1.0, 1e-3);
+    BOOST_CHECK_CLOSE(oilTracer, 1.0, 1e-3);
+}
+
+// Oil diffuses to the left, against the Darcy flow. With the upstream cell of the Darcy flow
+// the oil tracer would not follow, and its concentration would exceed 1.
+void checkStep(const int cell, const double gasTracer, const double oilTracer)
+{
+    for (const double tracer : {gasTracer, oilTracer}) {
+        BOOST_CHECK_GT(tracer, -1e-5);
+        BOOST_CHECK_LT(tracer, 1.0 + 1e-5);
+    }
+    if (cell == 4) {
+        BOOST_CHECK_GT(oilTracer, 0.01);
+    }
+    if (cell == 5) {
+        BOOST_CHECK_LT(gasTracer, 0.99);
     }
 }
 
@@ -233,11 +260,20 @@ void checkUniformTracers(const std::string& deckString, const std::string& trace
 BOOST_DATA_TEST_CASE(UniformTracersWithDiffusion,
                      boost::unit_test::data::make({"istl", "reorder"}), tracerSolver)
 {
-    checkUniformTracers(deck(/*dispersivity=*/0.0, /*diffusion=*/0.01, 450.0, 450.0), tracerSolver);
+    checkTracers(deck(/*dispersivity=*/0.0, /*diffusion=*/0.01, 450.0, 450.0, /*tracerLeft=*/1.0),
+                 tracerSolver, checkUniform);
 }
 
 BOOST_AUTO_TEST_CASE(UniformTracersWithDispersion)
 {
     // The initial pressure step drives the flow that disperses the gas.
-    checkUniformTracers(deck(/*dispersivity=*/5.0, /*diffusion=*/0.0, 480.0, 420.0), "istl");
+    checkTracers(deck(/*dispersivity=*/5.0, /*diffusion=*/0.0, 480.0, 420.0, /*tracerLeft=*/1.0),
+                 "istl", checkUniform);
+}
+
+BOOST_DATA_TEST_CASE(TracerStepWithDiffusion,
+                     boost::unit_test::data::make({"istl", "reorder"}), tracerSolver)
+{
+    checkTracers(deck(/*dispersivity=*/0.0, /*diffusion=*/0.01, 450.0, 450.0, /*tracerLeft=*/0.0),
+                 tracerSolver, checkStep);
 }
