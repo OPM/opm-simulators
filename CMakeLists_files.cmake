@@ -530,6 +530,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_flashphasepresence.cpp
   tests/test_flexiblesolver.cpp
   tests/test_GasSatfuncConsistencyChecks.cpp
+  tests/test_gas_sales_limit.cpp
   tests/test_gconsale.cpp
   tests/test_gconsump.cpp
   tests/test_glift1.cpp
@@ -828,6 +829,7 @@ list (APPEND TEST_DATA_FILES
   tests/options_system_cprw_approx_wells.json
   tests/options_system_cprw_approx_wells_bad_outer.json
   tests/options_system_cprw_complete.json
+  tests/GAS_SALES_LIMIT.DATA
   tests/GCONSALE.DATA
   tests/GCONSUMP.DATA
   tests/GCONSUMP_COMPLEX.DATA

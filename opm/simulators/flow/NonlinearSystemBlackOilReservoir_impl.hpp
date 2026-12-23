@@ -1089,6 +1089,13 @@ getConvergence(const SimulatorTimerInterface& timer,
         OPM_TIMEBLOCK(getWellConvergence);
         report += this->wellModel().getWellConvergence(B_avg,
                                                        /*checkWellGroupControlsAndNetwork*/report.converged());
+        // The sales rates are known only when the wells have converged. If a group gets a
+        // new target, the time step needs more iterations.
+        if (report.converged() &&
+            this->wellModel().applyGasSalesLimits(this->simulator_.episodeIndex()))
+        {
+            report.setWellGroupTargetsViolated(true);
+        }
     }
 
     conv_monitor_.checkPenaltyCard(report, this->simulator_.problem().iterationContext().iteration());
