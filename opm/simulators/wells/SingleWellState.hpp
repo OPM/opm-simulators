@@ -153,6 +153,8 @@ public:
     struct GroupTarget {
         std::string group_name;
         Scalar target_value{0.0};
+        // The rate that target_value limits. Can be another one than the control of the group,
+        // see GroupStateHelper::shareTarget().
         Group::ProductionCMode production_cmode {Group::ProductionCMode::NONE};
         Group::InjectionCMode injection_cmode {Group::InjectionCMode::NONE};
         Scalar guiderate_ratio{1.0}; // well to group guide rate ratio for diagnostics

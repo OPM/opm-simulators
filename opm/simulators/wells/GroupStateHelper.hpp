@@ -348,6 +348,34 @@ public:
 
     GuideRate::RateVector getWellRateVector(const std::string& name) const;
 
+    /// @brief The rate limit by whose potentials a production group keeps dividing its
+    ///   target, see GroupState::kept_rate_control().
+    /// @details The rule holds for the whole group: if a well or a group below it has a
+    ///   guide rate, all of them get their shares as before.
+    /// @return Nothing if the group divides its target by its present control
+    std::optional<Group::ProductionCMode> keptShareControl(const Group& group) const;
+
+    /// @brief The rate by whose potentials a production group divides its target.
+    /// @details This is the rate that the group limits. If each of two limits
+    ///   breaks the other one, because the target is divided differently, the
+    ///   group returns to a limit that it had left in the same time step. From
+    ///   then on it is the rate of the first limit of the group in this time step.
+    /// @param group The group whose target is divided
+    /// @param group_target Rate that the control of the group limits
+    /// @return Rate of the shares. group_target if it is not oil, water, gas or liquid
+    GuideRateModel::Target shareTarget(const Group& group,
+                                       GuideRateModel::Target group_target) const;
+
+    /// @brief Rate of a producer in one target divided by its rate in another one.
+    /// @details From the present rates of the well, or from its potentials if it
+    ///   does not flow or does not produce the phase of the numerator.
+    /// @return The ratio, zero if it is not known. A well without the phase of the
+    ///   numerator gets a tiny ratio instead of zero: the ratio cancels in the target
+    ///   of the well, which then is reduced by the same factor as the other wells.
+    Scalar wellRateRatio(const std::string& name,
+                         GuideRateModel::Target numerator,
+                         GuideRateModel::Target denominator) const;
+
     std::vector<std::string> groupChainTopBot(const std::string& bottom, const std::string& top) const;
 
     /// returns the number of wells that are actively under group control for a given group with name given
@@ -786,6 +814,9 @@ private:
                                         std::optional<Phase> injection_phase) const;
 
     bool isSatelliteGroup_(const Group& group) const;
+
+    /// Whether a producer or a group below \p group has a guide rate
+    bool hasProductionGuideRateBelow_(const Group& group) const;
 
     Scalar satelliteInjectionRate_(const ScheduleState& sched,
                                    const Group& group,

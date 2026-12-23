@@ -66,6 +66,28 @@ BOOST_AUTO_TEST_CASE(GroupStateCreate)
     BOOST_CHECK(gs.production_control("AGROUP") == Group::ProductionCMode::GRAT);
     BOOST_CHECK_THROW(gs.production_control("BGROUP"), std::exception);
 
+    // A group keeps its first rate limit once it returns to a rate limit that it had left.
+    using CMode = Group::ProductionCMode;
+    const auto control = [&gs](const CMode cmode) {
+        gs.production_control("AGROUP", cmode);
+        gs.update_rate_controls();
+        return gs.kept_rate_control("AGROUP");
+    };
+    BOOST_CHECK(!gs.kept_rate_control("AGROUP").has_value());
+    for (const auto cmode : {CMode::GRAT, CMode::GRAT, CMode::ORAT, CMode::LRAT}) {
+        BOOST_CHECK(!control(cmode).has_value());
+    }
+    BOOST_CHECK(control(CMode::ORAT) == CMode::GRAT);
+    BOOST_CHECK(control(CMode::LRAT) == CMode::GRAT);
+
+    // Other controls do not count, and a new time step starts without limits.
+    gs.reset_rate_controls();
+    for (const auto cmode : {CMode::NONE, CMode::ORAT, CMode::RESV, CMode::ORAT, CMode::FLD, CMode::RESV}) {
+        BOOST_CHECK(!control(cmode).has_value());
+    }
+    BOOST_CHECK(!control(CMode::WRAT).has_value());
+    BOOST_CHECK(control(CMode::ORAT) == CMode::ORAT);
+
 
     auto gs2 = gs;
     BOOST_CHECK(gs2 == gs);
