@@ -159,16 +159,24 @@ detail::InterpData<Scalar> VFPHelpers<Scalar>::findInterpDataCapped(const Scalar
 
 template<class Scalar>
 bool VFPHelpers<Scalar>::useExplicitFractions(const VFPProdTable& table,
-                                              const Scalar flo,
+                                              const Scalar aqua,
+                                              const Scalar liquid,
+                                              const Scalar vapour,
                                               const bool use_vfpexplicit)
 {
     // Below the first rate of the table the present fractions are still
     // accurate. With explicit ones the bhp would jump where they start, and
-    // the rate could oscillate from one time step to the next. Only at almost
-    // zero rate, where the present fractions are not defined, the explicit
-    // ones are used.
+    // the rate could oscillate from one time step to the next. The explicit
+    // ones are used only where the present ones are not defined: at almost
+    // zero rate, and if the phases flow in opposite directions, which would
+    // give for example a water fraction above one.
     constexpr Scalar zero_rate_factor = 1.0e-6;
-    return use_vfpexplicit || -flo < zero_rate_factor * table.getFloAxis().front();
+    const Scalar rate = -detail::getFlo(table, aqua, liquid, vapour);
+    const Scalar first_rate = table.getFloAxis().front();
+    const bool opposite_directions = aqua > 0.0 || liquid > 0.0 || vapour > 0.0;
+    return use_vfpexplicit
+        || rate < zero_rate_factor * first_rate
+        || (rate < first_rate && opposite_directions);
 }
 
 template<class Scalar>
@@ -351,7 +359,7 @@ bhp(const VFPProdTable& table,
     Scalar flo = detail::getFlo(table, aqua, liquid, vapour);
     Scalar wfr = detail::getWFR(table, aqua, liquid, vapour);
     Scalar gfr = detail::getGFR(table, aqua, liquid, vapour);
-    if (useExplicitFractions(table, flo, use_vfpexplicit)) {
+    if (useExplicitFractions(table, aqua, liquid, vapour, use_vfpexplicit)) {
         wfr = explicit_wfr;
         gfr = explicit_gfr;
     }

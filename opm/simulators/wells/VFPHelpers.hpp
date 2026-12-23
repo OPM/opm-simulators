@@ -162,12 +162,18 @@ public:
     /**
      * Whether the explicit water and gas fractions replace those of the present rates
      *  @param table Table that is used
-     *  @param flo Rate in the type of the table, negative for producers
+     *  @param aqua Water rate, negative for producers
+     *  @param liquid Oil rate, negative for producers
+     *  @param vapour Gas rate, negative for producers
      *  @param use_vfpexplicit Whether explicit fractions are asked for
-     *  @return True if asked for, or at almost zero rate, where the present fractions are not defined
+     *  @return True if asked for, or if the rate is below the first one of the table and the
+     *          present fractions are not defined: at almost zero rate, or if the phases flow
+     *          in opposite directions
      */
     static bool useExplicitFractions(const VFPProdTable& table,
-                                     const Scalar flo,
+                                     const Scalar aqua,
+                                     const Scalar liquid,
+                                     const Scalar vapour,
                                      const bool use_vfpexplicit);
 
     /**

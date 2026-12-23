@@ -48,7 +48,7 @@ thp(const int    table_id,
     Scalar flo = detail::getFlo(table, aqua, liquid, vapour);
     Scalar wfr = detail::getWFR(table, aqua, liquid, vapour);
     Scalar gfr = detail::getGFR(table, aqua, liquid, vapour);
-    if (VFPHelpers<Scalar>::useExplicitFractions(table, flo, use_expvfp)) {
+    if (VFPHelpers<Scalar>::useExplicitFractions(table, aqua, liquid, vapour, use_expvfp)) {
         wfr = explicit_wfr;
         gfr = explicit_gfr;
     }
@@ -180,7 +180,8 @@ bhp(const int       table_id,
     EvalWell flo = detail::getFlo(table, aqua, liquid, vapour);
     EvalWell wfr = detail::getWFR(table, aqua, liquid, vapour);
     EvalWell gfr = detail::getGFR(table, aqua, liquid, vapour);
-    if (VFPHelpers<Scalar>::useExplicitFractions(table, flo.value(), use_expvfp)) {
+    if (VFPHelpers<Scalar>::useExplicitFractions(table, aqua.value(), liquid.value(),
+                                                 vapour.value(), use_expvfp)) {
         wfr = explicit_wfr;
         gfr = explicit_gfr;
     }

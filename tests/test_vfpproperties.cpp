@@ -23,11 +23,13 @@
 #define BOOST_TEST_MODULE VFPTest
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <map>
 #include <sstream>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include <opm/common/utility/platform_dependent/disable_warnings.h>
@@ -679,6 +681,19 @@ VFPPROD
     // explicit fractions only at zero rate
     BOOST_CHECK_CLOSE(bhp(10.0), 137.625, 1e-8);
     BOOST_CHECK_CLOSE(bhp(0.0), 167.5, 1e-8);
+
+    // and if water and oil flow in opposite directions, here 100 m3/day of liquid in
+    // total: the present water cut would be -0.5 or 1.5, the explicit one is 0.8
+    for (const auto& [water, oil] : {std::pair{50.0, -150.0}, std::pair{-150.0, 50.0}}) {
+        const double aqua = units.to_si(Opm::UnitSystem::measure::liquid_surface_rate, water);
+        const double liquid = units.to_si(Opm::UnitSystem::measure::liquid_surface_rate, oil);
+        const double vapour = -gor * std::abs(liquid);
+        const double bhp_si = properties.bhp(1, aqua, liquid, vapour, thp, 0.0,
+                                             explicit_wct, gor, false);
+        BOOST_CHECK_CLOSE(units.from_si(Opm::UnitSystem::measure::pressure, bhp_si), 168.75, 1e-8);
+        BOOST_CHECK_CLOSE(properties.thp(1, aqua, liquid, vapour, bhp_si, 0.0,
+                                         explicit_wct, gor, false), thp, 1e-8);
+    }
 }
 
 
