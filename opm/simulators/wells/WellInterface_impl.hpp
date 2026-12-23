@@ -2567,7 +2567,7 @@ namespace Opm
                                             const WellStateType& well_state,
                                             Scalar bhp,
                                             const SummaryState& summary_state,
-                                            const Scalar alq_value)
+                                            const Scalar alq_value) const
     {
         OPM_TIMEFUNCTION();
         WellStateType well_state_copy = well_state;
@@ -2575,7 +2575,9 @@ namespace Opm
         GroupStateHelperType groupStateHelper_copy = groupStateHelper;
         auto well_guard = groupStateHelper_copy.pushWellState(well_state_copy);
         const double dt = simulator.timeStepSize();
-        const bool converged = this->solveWellWithBhp(
+        // The solves below can stop or open the well, and they change its unknowns and its equations.
+        const auto well_copy = this->clone();
+        const bool converged = well_copy->solveWellWithBhp(
                 simulator, dt, bhp, groupStateHelper_copy, well_state_copy
             );
 
@@ -2589,33 +2591,31 @@ namespace Opm
             // As when a stopped well is revived (estimateOperableBhp()): solve at the lowest
             // bhp of the VFP curve and use the stable intersection with the IPR, if any.
             well_state_copy.well(this->index_of_well_).alq_state.set(alq_value);
-            const Scalar bhp_min = WellBhpThpCalculator(*this).calculateMinimumBhpFromThp(
-                well_state_copy, this->well_ecl_, summary_state, this->getRefDensity());
-            const auto status_orig = this->wellStatus_;
-            this->openWell();
-            const bool converged_min = this->solveWellWithBhp(
+            const Scalar bhp_min = WellBhpThpCalculator(*well_copy).calculateMinimumBhpFromThp(
+                well_state_copy, this->well_ecl_, summary_state, well_copy->getRefDensity());
+            well_copy->openWell();
+            const bool converged_min = well_copy->solveWellWithBhp(
                 simulator, dt, bhp_min, groupStateHelper_copy, well_state_copy
             );
             auto rates_min = well_state_copy.well(this->index_of_well_).surface_rates;
             const bool flowing = std::ranges::any_of(rates_min, [](const Scalar q) { return q != 0.0; });
             std::optional<Scalar> stable_bhp;
             if (converged_min && flowing) {
-                this->updateIPRImplicit(simulator, groupStateHelper_copy, well_state_copy);
+                well_copy->updateIPRImplicit(simulator, groupStateHelper_copy, well_state_copy);
                 this->adaptRatesForVFP(rates_min);
-                stable_bhp = WellBhpThpCalculator(*this).estimateStableBhp(
-                    well_state_copy, this->well_ecl_, rates_min, this->getRefDensity(), summary_state, alq_value);
+                stable_bhp = WellBhpThpCalculator(*well_copy).estimateStableBhp(
+                    well_state_copy, this->well_ecl_, rates_min, well_copy->getRefDensity(), summary_state, alq_value);
             }
-            this->wellStatus_ = status_orig;
             return stable_bhp;
         }
         // For unconverged bhp the implicit IPR is problematic.
         // Use the old approach for now
         if (!converged) {
-            return  this->computeBhpAtThpLimitProdWithAlq(simulator, groupStateHelper_copy, summary_state, alq_value, /*iterate_if_no_solution */ false);
+            return  well_copy->computeBhpAtThpLimitProdWithAlq(simulator, groupStateHelper_copy, summary_state, alq_value, /*iterate_if_no_solution */ false);
         }
-        this->updateIPRImplicit(simulator, groupStateHelper_copy, well_state_copy);
+        well_copy->updateIPRImplicit(simulator, groupStateHelper_copy, well_state_copy);
         this->adaptRatesForVFP(rates);
-        return WellBhpThpCalculator(*this).estimateStableBhp(well_state_copy, this->well_ecl_, rates, this->getRefDensity(), summary_state, alq_value);
+        return WellBhpThpCalculator(*well_copy).estimateStableBhp(well_state_copy, this->well_ecl_, rates, well_copy->getRefDensity(), summary_state, alq_value);
     }
 
     template <typename TypeTag>
