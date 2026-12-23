@@ -22,10 +22,11 @@
 */
 /*!
  * \file
- * \brief Tests for the gas injection of a group with a sales target (GCONSALE)
+ * \brief Tests for the gas injection and production of a group with a sales target (GCONSALE)
  *
  * Group G in GCONSALE.DATA has a gas injection rate limit of 3000 sm3/day, a
- * reinjection fraction of 0.5 and a sales target of 500 sm3/day. The tests
+ * reinjection fraction of 0.5, a sales target of 500 sm3/day and a highest
+ * sales rate of 600 sm3/day. The tests
  * set the gas the group has (its reinjection rates) and the rates of its wells
  * by hand.
  */
@@ -140,6 +141,10 @@ struct GConSaleFixture : ToleranceAndUnitFixture
         return groupState().injection_control("G", Opm::Phase::GAS);
     }
 
+    //! Check the sales limit, as with the converged rates of a time step
+    //! \return Whether the target of G changed
+    bool applySalesLimit() { return wellModel().applyGasSalesLimits(report_step_); }
+
 private:
     std::unique_ptr<Opm::Simulator<TypeTag>> simulator_;
     int report_step_{0};
@@ -195,6 +200,44 @@ BOOST_AUTO_TEST_CASE(StaysAtRateAtSurplus)
 
     BOOST_CHECK(checkConstraints(Opm::Group::InjectionCMode::RATE)
                 == Opm::Group::InjectionCMode::RATE);
+}
+
+//! A group that sells more than allowed gets a gas target that gives its sales
+//! target, and a lower one if it then injects less.
+BOOST_AUTO_TEST_CASE(LimitsProductionToSales)
+{
+    groupState().production_control("G", Opm::Group::ProductionCMode::ORAT);
+    setWellRates(/*production=*/2500.0, /*injection=*/1000.0);
+    BOOST_CHECK(applySalesLimit());
+    BOOST_CHECK(groupState().production_control("G") == Opm::Group::ProductionCMode::GRAT);
+    checkRate(metric_rate(groupState().grat_sales_target("G")), 1500.0);
+
+    setWellRates(/*production=*/1500.0, /*injection=*/1000.0);
+    BOOST_CHECK(!applySalesLimit());
+
+    setWellRates(/*production=*/1500.0, /*injection=*/400.0);
+    BOOST_CHECK(applySalesLimit());
+    checkRate(metric_rate(groupState().grat_sales_target("G")), 900.0);
+}
+
+//! The limit does not change again if the wells do not follow it. The time step
+//! could not end otherwise.
+BOOST_AUTO_TEST_CASE(KeepsTheLimitThatNoWellFollows)
+{
+    groupState().production_control("G", Opm::Group::ProductionCMode::NONE);
+    setWellRates(/*production=*/2500.0, /*injection=*/1000.0);
+    BOOST_CHECK(applySalesLimit());
+    BOOST_CHECK(!applySalesLimit());
+    checkRate(metric_rate(groupState().grat_sales_target("G")), 1500.0);
+}
+
+//! A group that sells less than the highest sales rate keeps its control.
+BOOST_AUTO_TEST_CASE(KeepsTheControlBelowTheSalesLimit)
+{
+    groupState().production_control("G", Opm::Group::ProductionCMode::ORAT);
+    setWellRates(/*production=*/2500.0, /*injection=*/1950.0);
+    BOOST_CHECK(!applySalesLimit());
+    BOOST_CHECK(groupState().production_control("G") == Opm::Group::ProductionCMode::ORAT);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

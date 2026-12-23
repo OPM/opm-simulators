@@ -165,9 +165,14 @@ GCONINJE
   'G'     'GAS'  'REIN'  3000  1*    0.5 /
 /
 
+GCONPROD
+-- Group  Target  ORAT  WRAT  GRAT  LRAT  Action
+  'G'     'ORAT'  1000  1*    1*    1*    'RATE' /
+/
+
 GCONSALE
--- Group  Gsale  Gsalemax  Gsalemin
-  'G'     500    600       400 /
+-- Group  Gsale  Gsalemax  Gsalemin  Action
+  'G'     500    600       400       'RATE' /
 /
 
 TSTEP

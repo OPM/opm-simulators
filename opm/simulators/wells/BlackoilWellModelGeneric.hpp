@@ -379,6 +379,11 @@ public:
     ///   the reinjection rates, are not changed.  Must be called on all ranks.
     void updateGasConsumptionFromWellState(const int reportStepIdx);
 
+    /// Limit the gas production of the groups that sell more gas than GCONSALE allows.
+    /// To be called with converged well rates, before the time step is accepted.
+    /// \return Whether the target of a group changed, so that the rates are not final.
+    bool applyGasSalesLimits(const int reportStepIdx);
+
     const NewtonIterationContext& iterationContext() const
     { return iter_ctx_; }
 
@@ -549,6 +554,11 @@ protected:
                            std::map<std::string, data::GroupData>& gvalues) const;
 
     void calculateEfficiencyFactors(const int reportStepIdx);
+
+    /// Gas sales rate of a group, and the gas production rate that gives a sales target
+    /// with the present injection, consumption and import.
+    std::pair<Scalar, Scalar> gasSalesRateAndTarget(const Group& group,
+                                                    const Scalar sales_target) const;
 
     void checkGconsaleLimits(const Group& group,
                              WellState<Scalar, IndexTraits>& well_state,
