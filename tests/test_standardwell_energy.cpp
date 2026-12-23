@@ -280,6 +280,14 @@ BOOST_AUTO_TEST_CASE(Injector)
     WaterWell{"WELL_ENERGY_COUPLING.DATA"}.check("INJ", 130.0 * bar, {rate}, {}, {true, true});
 }
 
+//! \brief The pressure is above the fracture pressure, so the injectivity grows
+//!        with the pressure in the well (WINJMULT).
+BOOST_AUTO_TEST_CASE(InjectorAboveFracturePressure)
+{
+    WaterWell{"WELL_INJMULT.DATA"}.check("INJ1", 130.0 * bar, {rate}, {}, {true, true});
+    WaterWell{"WELL_INJMULT.DATA"}.check("INJ2", 130.0 * bar, {rate}, {}, {true, true});
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(LiveOilWetGasWater)

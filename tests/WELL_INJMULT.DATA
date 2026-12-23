@@ -1,0 +1,119 @@
+-- This deck is used by test_standardwell_energy.cpp.
+-- Water and heat, two columns of two layers with different pressures and
+-- permeabilities, and an injector in each column. The injectivity of both
+-- wells grows with the pressure (WINJMULT): with the bottom hole pressure of
+-- INJ1, and with the pressure in each connection of INJ2.
+RUNSPEC
+
+DIMENS
+ 2 1 2 /
+
+WATER
+THERMAL
+METRIC
+
+TABDIMS
+/
+
+WELLDIMS
+ 2 2 1 2 /
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 4*10 /
+DY
+ 4*10 /
+DZ
+ 4*5 /
+BOX
+ 1 2 1 1 1 1 /
+TOPS
+ 2*1000 /
+ENDBOX
+PORO
+ 4*0.3 /
+PERMX
+ 2*1000 2*200 /
+PERMY
+ 2*1000 2*200 /
+PERMZ
+ 4*100 /
+THCROCK
+ 4*250 /
+THCWATER
+ 4*50 /
+
+PROPS
+
+PVTW
+ 100 1.0 4.0E-5 1.0 0.0 /
+
+VISCREF
+ 100 /
+
+WATVISCT
+ 10  1.3
+ 50  0.55
+ 90  0.31 /
+
+WATDENT
+ 293.15 2.5E-4 2.7E-6 /
+
+SPECHEAT
+ 0    2.0 4.18 1.0
+ 100  2.0 4.22 1.0 /
+
+SPECROCK
+ 0    2300
+ 100  2300 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 100 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 2*100 2*120 /
+SWAT
+ 4*1 /
+TEMPI
+ 40 30 20 60 /
+
+SCHEDULE
+
+WELSPECS
+ 'INJ1' 'G' 1 1 1* 'WATER' /
+ 'INJ2' 'G' 2 1 1* 'WATER' /
+/
+
+COMPDAT
+ 'INJ1' 1 1 1 2 'OPEN' 1* 1* 0.2 /
+ 'INJ2' 2 1 1 2 'OPEN' 1* 1* 0.2 /
+/
+
+WCONINJE
+ 'INJ1' 'WATER' 'OPEN' 'BHP' 2* 130 /
+ 'INJ2' 'WATER' 'OPEN' 'BHP' 2* 130 /
+/
+
+WINJMULT
+ 'INJ1' 125 0.1 'WREV' /
+ 'INJ2' 125 0.1 'CREV' /
+/
+
+WTEMP
+ 'INJ1' 15 /
+ 'INJ2' 15 /
+/
+
+TSTEP
+ 1 /
+
+END

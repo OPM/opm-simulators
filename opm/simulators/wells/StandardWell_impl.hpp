@@ -763,7 +763,12 @@ namespace Opm
         if (this->well_ecl_.hasActiveInjMult()) {
             const Scalar bhp = this->primary_variables_.value(Bhp);
             const Scalar perf_press = bhp +  this->connections_.pressure_diff(perf);
-            const Scalar multiplier = this->getInjMult(perf, bhp, perf_press, deferred_logger);
+            Scalar slope = 0.0;
+            Value multiplier = this->getInjMult(perf, bhp, perf_press, deferred_logger, &slope);
+            if constexpr (!std::is_same_v<Value, Scalar>) {
+                // The connection pressure differs from the bhp by a constant
+                multiplier += slope * (this->primary_variables_.eval(Bhp) - bhp);
+            }
             for (std::size_t i = 0; i < mob.size(); ++i) {
                 mob[i] *= multiplier;
             }
