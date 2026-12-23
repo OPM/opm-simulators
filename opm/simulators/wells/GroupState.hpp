@@ -111,6 +111,22 @@ public:
     Group::ProductionCMode production_control(const std::string& gname) const;
     const std::map<std::string, Group::ProductionCMode>& get_production_controls() const;
 
+    /// @brief Forget the rate limits of the last time step.
+    void reset_rate_controls();
+
+    /// @brief Note the rate limit that controls each production group.
+    /// @details Rate limits are ORAT, WRAT, GRAT and LRAT.  Called for the
+    ///   first time in a time step, this notes the controls of the last
+    ///   accepted time step.
+    void update_rate_controls();
+
+    /// @brief The rate limit by which a production group keeps dividing its
+    ///   target for the rest of the time step.
+    /// @return The first rate limit of the group in this time step if the group
+    ///   has returned to a rate limit that it had left, otherwise nothing.
+    std::optional<Group::ProductionCMode>
+    kept_rate_control(const std::string& gname) const;
+
     bool has_injection_control(const std::string& gname, Phase phase) const;
     void injection_control(const std::string& gname, Phase phase, Group::InjectionCMode cmode);
     Group::InjectionCMode injection_control(const std::string& gname, Phase phase) const;
@@ -305,6 +321,7 @@ public:
         serializer(m_network_leaf_node_injection_rates);
         serializer(m_network_leaf_node_production_rates);
         serializer(production_controls);
+        serializer(m_rate_controls);
         serializer(m_prev_production_rates);
         serializer(group_thp);
         serializer(prod_red_rates);
@@ -329,6 +346,8 @@ private:
     std::map<std::string, std::vector<Scalar>> m_network_leaf_node_injection_rates;
     std::map<std::string, std::vector<Scalar>> m_network_leaf_node_production_rates;
     std::map<std::string, Group::ProductionCMode> production_controls;
+    // The rate limits of each production group in this time step, in their order.
+    std::map<std::string, std::vector<Group::ProductionCMode>> m_rate_controls;
     std::map<std::string, std::vector<Scalar>> m_prev_production_rates;
     std::map<std::string, std::vector<Scalar>> prod_red_rates;
     std::map<std::string, std::vector<Scalar>> inj_red_rates;

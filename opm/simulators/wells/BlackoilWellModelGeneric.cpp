@@ -1715,6 +1715,7 @@ updateAndCommunicateGroupData(const int reportStepIdx,
     }
 
     this->wellState().updateGlobalIsGrup(comm_, well_status);
+    this->groupState().update_rate_controls();
 
     GroupStateHelperType &group_state_helper = this->groupStateHelper();
     if (iter_ctx_.withinNupcol(nupcol)) {
@@ -1742,6 +1743,14 @@ updateAndCommunicateGroupData(const int reportStepIdx,
         this->updateGroupRates_(fieldGroup);
     }
     group_state_helper.updateWellRates(fieldGroup, this->nupcolWellState(), this->wellState());
+    for (const auto& [group_name, control] : this->groupState().get_production_controls()) {
+        const Group& group = this->schedule().getGroup(group_name, reportStepIdx);
+        if (group_state_helper.keptShareControl(group).has_value()) {
+            // These rates convert the shares of the wells from one phase to another. They do not
+            // honor NUPCOL, or the group would exceed its limit when the ratios change after it.
+            group_state_helper.updateWellRates(group, this->wellState(), this->wellState());
+        }
+    }
     this->wellState().communicateGroupRates(comm_);
     this->groupState().communicate_rates(comm_);
     this->updateGasConsumption_(reportStepIdx);
@@ -1788,7 +1797,7 @@ updateAndCommunicateGroupData(const int reportStepIdx,
                     // corresponding to original cmode for potential later use in case current cmode is/becomes infeasible
                     const Group& target_group = this->schedule().getGroup(group_target->group_name, reportStepIdx);
                     const auto cmode_orig = target_group.productionControls(summaryState_).cmode;
-                    if (cmode_orig != group_target->production_cmode &&
+                    if (cmode_orig != this->groupState().production_control(group_target->group_name) &&
                         cmode_orig != Group::ProductionCMode::FLD &&
                         cmode_orig != Group::ProductionCMode::NONE) {
                         auto& group_target_fallback = ws.group_target_fallback;

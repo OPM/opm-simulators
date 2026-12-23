@@ -43,6 +43,7 @@
 #include <cassert>
 #include <cstddef>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stack>
@@ -58,6 +59,26 @@ bool hasInjectionTopupControl(const Group::GroupInjectionProperties& injection)
 {
     return (injection.injection_controls & static_cast<int>(Group::InjectionCMode::RESV)) != 0
         || (injection.injection_controls & static_cast<int>(Group::InjectionCMode::VREP)) != 0;
+}
+
+bool isRateLimitTarget(const GuideRateModel::Target target)
+{
+    return target == GuideRateModel::Target::OIL
+        || target == GuideRateModel::Target::WAT
+        || target == GuideRateModel::Target::GAS
+        || target == GuideRateModel::Target::LIQ;
+}
+
+Group::ProductionCMode controlModeFromGuideRateTarget(const GuideRateModel::Target target)
+{
+    switch (target) {
+    case GuideRateModel::Target::OIL: return Group::ProductionCMode::ORAT;
+    case GuideRateModel::Target::WAT: return Group::ProductionCMode::WRAT;
+    case GuideRateModel::Target::GAS: return Group::ProductionCMode::GRAT;
+    case GuideRateModel::Target::LIQ: return Group::ProductionCMode::LRAT;
+    default:
+        throw std::logic_error("Not a rate limit of a production group");
+    }
 }
 
 bool injectsPhase(const Well& well, const Phase phase)
@@ -354,7 +375,9 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsProd(const std::stri
                                                                       &this->guide_rate_,
                                                                       this->getProductionGuideTargetMode(group),
                                                                       /*is_producer=*/true,
-                                                                      /*injection_phase=*/Phase::OIL};
+                                                                      /*injection_phase=*/Phase::OIL,
+                                                                      /*assumed_fld_group=*/"",
+                                                                      this->shareTarget(group, this->getProductionGuideTargetMode(group))};
 
     auto local_fraction_lambda = [&](const std::string& child) { return fcalc.localFraction(child, name); };
 
@@ -401,9 +424,15 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsProd(const std::stri
     if (this->schedule_.hasWell(name) && this->wellState().well(name).group_target) {
         // for wells we already have computed the target
 
-        // Switch sign since 'rates' are negative for producers.
-        const Scalar current_well_rate_available = -tcalc.calcModeRateFromRates(rates);
         const auto& group_target = this->wellState().well(name).group_target;
+        Scalar current_well_rate_available = current_rate_available;
+        if (this->keptShareControl(group).has_value()) {
+            // The target can be in another rate than the one that the group limits.
+            const GroupStateHelpers::TargetCalculator<Scalar, IndexTraits> well_tcalc {
+                *this, resv_coeff, group_target->production_cmode
+            };
+            current_well_rate_available = -well_tcalc.calcModeRateFromRates(rates);
+        }
         const Scalar group_target_rate_available = group_target->target_value;
         Scalar scale = 1.0;
         if (current_well_rate_available > 1e-12) {
@@ -796,7 +825,9 @@ getAutoChokeGroupProductionTargetRate(const Group& bottom_group,
                                                                       &this->guide_rate_,
                                                                       this->getProductionGuideTargetMode(group),
                                                                       true,
-                                                                      Phase::OIL);
+                                                                      Phase::OIL,
+                                                                      /*assumed_fld_group=*/"",
+                                                                      this->shareTarget(group, this->getProductionGuideTargetMode(group)));
 
     auto localFraction = [&](const std::string& child) {
         return fcalc.localFraction(child, child); //Note child needs to be passed to always include since the global isGrup map is not updated yet.
@@ -1040,14 +1071,18 @@ GroupStateHelper<Scalar, IndexTraits>::getWellGroupTargetProducer(const std::str
                                                                     resv_coeff,
                                                                     target_group_cmode};
 
+    const auto group_rate = this->getProductionGuideTargetModeFromControlMode(target_group_cmode);
+    const auto share_rate = this->shareTarget(group, group_rate);
     GroupStateHelpers::FractionCalculator<Scalar, IndexTraits> fcalc {this->schedule_,
                                                                       *this,
                                                                       this->summary_state_,
                                                                       this->report_step_,
                                                                       &this->guide_rate_,
-                                                                      this->getProductionGuideTargetModeFromControlMode(target_group_cmode),
+                                                                      group_rate,
                                                                       /*is_producer=*/true,
-                                                                      /*injection_phase=*/Phase::OIL};
+                                                                      /*injection_phase=*/Phase::OIL,
+                                                                      /*assumed_fld_group=*/"",
+                                                                      share_rate};
 
     auto local_reduction_lambda = [&](const std::string& group_name) {
         const std::vector<Scalar>& group_target_reductions
@@ -1112,8 +1147,41 @@ GroupStateHelper<Scalar, IndexTraits>::getWellGroupTargetProducer(const std::str
         guide_rate_fraction = (well_guide_rate / group_guide_rate);
     }
     // Avoid negative target rates coming from too large local reductions.
-    return GroupTarget{group.name(), std::max(Scalar(0.0), target / efficiency_factor),
-                       target_group_cmode, Group::InjectionCMode::NONE, guide_rate_fraction};
+    GroupTarget result {group.name(), std::max(Scalar(0.0), target / efficiency_factor),
+                        target_group_cmode, Group::InjectionCMode::NONE, guide_rate_fraction};
+    if (fallback_cmode.has_value()) {
+        return result;
+    }
+
+    // A well that follows the group alone gets the target in the rate that the group limits.
+    // There is nothing to divide, and its ratio can change faster than its rate. Wells that
+    // do not produce the limited phase do not count, see wellRateRatio().
+    const auto has_all = [&local_fraction_lambda](const std::string& child) {
+        return local_fraction_lambda(child) >= Scalar(1.0 - 1.0e-6);
+    };
+    if (std::all_of(std::next(chain.begin()), chain.end(), has_all)) {
+        return result;
+    }
+
+    // Give the well its target in the rate of its share. The ratio is the one that the
+    // share was converted with, so it cancels in the target of the well.
+    if (share_rate != group_rate && result.target_value > 0.0 && this->guide_rate_.hasPotentials(name)) {
+        const Scalar ratio = this->wellRateRatio(name, group_rate, share_rate);
+        if (ratio > 0.0) {
+            result.target_value /= ratio;
+            result.production_cmode = controlModeFromGuideRateTarget(share_rate);
+
+            // The well is now controlled by the rate of its share, so whether it can follow
+            // the target does not depend on how much it produces of the limited phase.
+            GroupStateHelpers::FractionCalculator<Scalar, IndexTraits> share_calc {
+                this->schedule_, *this, this->summary_state_, this->report_step_, &this->guide_rate_,
+                share_rate, /*is_producer=*/true, /*injection_phase=*/Phase::OIL};
+            const Scalar well_share = share_calc.guideRate(name, name, /*always_use_potentials=*/false);
+            const Scalar group_share = share_calc.guideRate(group.name(), name, /*always_use_potentials=*/false);
+            result.guiderate_ratio = group_share > 0.0 ? well_share / group_share : Scalar(1.0);
+        }
+    }
+    return result;
 }
 
 template <typename Scalar, typename IndexTraits>
@@ -1121,6 +1189,58 @@ GuideRate::RateVector
 GroupStateHelper<Scalar, IndexTraits>::getWellRateVector(const std::string& name) const
 {
     return this->getGuideRateVector_(this->wellState().currentWellRates(name));
+}
+
+template <typename Scalar, typename IndexTraits>
+std::optional<Group::ProductionCMode>
+GroupStateHelper<Scalar, IndexTraits>::
+keptShareControl(const Group& group) const
+{
+    const auto control = this->groupState().kept_rate_control(group.name());
+    return control.has_value() && !this->hasProductionGuideRateBelow_(group) ? control : std::nullopt;
+}
+
+template <typename Scalar, typename IndexTraits>
+GuideRateModel::Target
+GroupStateHelper<Scalar, IndexTraits>::
+shareTarget(const Group& group, const GuideRateModel::Target group_target) const
+{
+    if (!isRateLimitTarget(group_target)) {
+        return group_target;
+    }
+    const auto control = this->keptShareControl(group);
+    return control.has_value()
+        ? this->getProductionGuideTargetModeFromControlMode(*control)
+        : group_target;
+}
+
+template <typename Scalar, typename IndexTraits>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::
+wellRateRatio(const std::string& name,
+              const GuideRateModel::Target numerator,
+              const GuideRateModel::Target denominator) const
+{
+    constexpr double small_rate = 1.0e-13; // m3/s
+    constexpr double min_ratio = 1.0e-10;
+    const auto rates = this->getWellRateVector(name);
+    if (rates.eval(numerator) > small_rate && rates.eval(denominator) > small_rate) {
+        return std::max<double>(rates.eval(numerator) / rates.eval(denominator), min_ratio);
+    }
+    if (!this->guide_rate_.hasPotentials(name)) {
+        return 0.0;
+    }
+
+    // The potentials are in display units.
+    const auto potential = [this, &name, &rates](const GuideRateModel::Target target) {
+        const auto measure = target == GuideRateModel::Target::GAS
+            ? UnitSystem::measure::gas_surface_rate
+            : UnitSystem::measure::liquid_surface_rate;
+        return this->schedule_.getUnits().to_si(
+            measure, this->guide_rate_.get(name, target, rates, /*always_use_potentials=*/true));
+    };
+    const double divisor = potential(denominator);
+    return divisor > small_rate ? std::max(potential(numerator) / divisor, min_ratio) : 0.0;
 }
 
 template <typename Scalar, typename IndexTraits>
@@ -3027,6 +3147,18 @@ bool
 GroupStateHelper<Scalar, IndexTraits>::isSatelliteGroup_(const Group& group) const
 {
     return group.hasSatelliteProduction() || group.hasSatelliteInjection();
+}
+
+template <typename Scalar, typename IndexTraits>
+bool
+GroupStateHelper<Scalar, IndexTraits>::hasProductionGuideRateBelow_(const Group& group) const
+{
+    const auto has_guide_rate = [this](const std::string& name) { return this->guide_rate_.has(name); };
+    return std::ranges::any_of(group.wells(), has_guide_rate)
+        || std::ranges::any_of(group.groups(), [this, &has_guide_rate](const std::string& name) {
+               return has_guide_rate(name)
+                   || this->hasProductionGuideRateBelow_(this->schedule_.getGroup(name, this->report_step_));
+           });
 }
 
 // Called from getSatelliteRate_().

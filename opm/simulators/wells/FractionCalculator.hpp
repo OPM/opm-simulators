@@ -23,6 +23,7 @@
 
 #include <opm/input/eclipse/Schedule/Group/GuideRate.hpp>
 
+#include <optional>
 #include <string>
 
 namespace Opm {
@@ -55,6 +56,9 @@ public:
     ///        controlled wells. The group is treated as if it was under FLD control with all its
     ///        open wells under group control, i.e. it participates in the guide rate distribution
     ///        of its ancestors. Empty if no group should be treated this way.
+    /// @param share_target Optional rate by whose potentials the producers get their shares,
+    ///        see GroupStateHelper::shareTarget(). The shares are converted to @p target. The
+    ///        same rate as @p target if it is not given.
     FractionCalculator(const Schedule& schedule,
                        const GroupStateHelperType& groupStateHelper,
                        const SummaryState& summary_state,
@@ -63,7 +67,8 @@ public:
                        const GuideRateModel::Target target,
                        const bool is_producer,
                        const Phase injection_phase,
-                       const std::string& assumed_fld_group = "");
+                       const std::string& assumed_fld_group = "",
+                       const std::optional<GuideRateModel::Target> share_target = std::nullopt);
     Scalar fraction(const std::string& name,
                     const std::string& control_group_name,
                     const bool always_include_this);
@@ -99,6 +104,7 @@ private:
     bool is_producer_;
     Phase injection_phase_;
     std::string assumed_fld_group_;
+    GuideRateModel::Target share_target_;
 };
 
 } // namespace Opm::GroupStateHelpers

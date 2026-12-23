@@ -45,6 +45,7 @@ GroupState<Scalar> GroupState<Scalar>::serializationTestObject()
     result.m_network_leaf_node_injection_rates={{"test1", {44.0, 20}}};
     result.m_network_leaf_node_production_rates={{"test1", {1.0, 20}}};
     result.production_controls = {{"test2", Group::ProductionCMode::LRAT}};
+    result.m_rate_controls = {{"test2", {Group::ProductionCMode::GRAT, Group::ProductionCMode::LRAT}}};
     result.prod_red_rates = {{"test3", {3.0, 4.0, 5.0}}};
     result.inj_red_rates = {{"test4", {6.0, 7.0}}};
     result.inj_surface_rates = {{"test5", {8.0}}};
@@ -70,6 +71,7 @@ bool GroupState<Scalar>::operator==(const GroupState& other) const
            this->m_network_leaf_node_injection_rates == other.m_network_leaf_node_injection_rates &&
            this->m_network_leaf_node_production_rates == other.m_network_leaf_node_production_rates &&
            this->production_controls == other.production_controls &&
+           this->m_rate_controls == other.m_rate_controls &&
            this->prod_red_rates == other.prod_red_rates &&
            this->m_prev_production_rates == other.m_prev_production_rates &&
            this->inj_red_rates == other.inj_red_rates &&
@@ -477,6 +479,47 @@ const std::map<std::string, Group::ProductionCMode>&
 GroupState<Scalar>::get_production_controls() const
 {
     return this->production_controls;
+}
+
+template<class Scalar>
+void GroupState<Scalar>::reset_rate_controls()
+{
+    this->m_rate_controls.clear();
+}
+
+template<class Scalar>
+void GroupState<Scalar>::update_rate_controls()
+{
+    for (const auto& [gname, cmode] : this->production_controls) {
+        const bool is_rate_limit = cmode == Group::ProductionCMode::ORAT
+            || cmode == Group::ProductionCMode::WRAT
+            || cmode == Group::ProductionCMode::GRAT
+            || cmode == Group::ProductionCMode::LRAT;
+        // Nothing changes any more after the first return.
+        if (!is_rate_limit || this->kept_rate_control(gname).has_value()) {
+            continue;
+        }
+        auto& limits = this->m_rate_controls[gname];
+        if (limits.empty() || limits.back() != cmode) {
+            limits.push_back(cmode);
+        }
+    }
+}
+
+template<class Scalar>
+std::optional<Group::ProductionCMode>
+GroupState<Scalar>::kept_rate_control(const std::string& gname) const
+{
+    const auto group_iter = this->m_rate_controls.find(gname);
+    if (group_iter == this->m_rate_controls.end())
+        return std::nullopt;
+
+    // Only the last limit can be there twice, see update_rate_controls().
+    const auto& limits = group_iter->second;
+    if (std::ranges::count(limits, limits.back()) < 2)
+        return std::nullopt;
+
+    return limits.front();
 }
 
 //-------------------------------------------------------------------------
