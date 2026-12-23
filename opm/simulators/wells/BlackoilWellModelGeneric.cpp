@@ -634,6 +634,87 @@ checkGEconLimits(
 }
 
 template<typename Scalar, typename IndexTraits>
+std::pair<Scalar, Scalar>
+BlackoilWellModelGeneric<Scalar, IndexTraits>::
+gasSalesRateAndTarget(const Group& group, const Scalar sales_target) const
+{
+    const int gasPos = phase_usage_info_.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
+    Scalar production_rate = this->groupStateHelper().sumWellSurfaceRates(
+        group, gasPos, /*is_injector=*/false
+    );
+    Scalar injection_rate = this->groupStateHelper().sumWellSurfaceRates(
+        group, gasPos, /*is_injector=*/true
+    );
+    // sum over all nodes
+    injection_rate = comm_.sum(injection_rate);
+    production_rate = comm_.sum(production_rate);
+
+    Scalar sales_rate = production_rate - injection_rate;
+    Scalar production_target = sales_target + injection_rate;
+
+    // add import rate and subtract consumption rate for group for gas
+    if (phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx)) {
+        const auto& [requested_consumption, import_rate] = this->groupState().gconsump_rates(group.name());
+        // Use the limited consumption, like the reinjection rate that the SALE
+        // injection target is computed from.
+        const Scalar consumption_rate = this->groupState()
+            .gconsump_limited_rate(group.name()).value_or(requested_consumption);
+        sales_rate += import_rate;
+        sales_rate -= consumption_rate;
+        production_target -= import_rate;
+        production_target += consumption_rate;
+    }
+    return {sales_rate, production_target};
+}
+
+template<typename Scalar, typename IndexTraits>
+bool BlackoilWellModelGeneric<Scalar, IndexTraits>::
+applyGasSalesLimits(const int reportStepIdx)
+{
+    const auto& gconsale = schedule()[reportStepIdx].gconsale();
+    if (gconsale.size() == 0) {
+        return false;
+    }
+    this->updateGasConsumptionFromWellState(reportStepIdx);
+
+    bool changed = false;
+    for (const auto& name : schedule().groupNames(reportStepIdx)) {
+        const auto& group = schedule().getGroup(name, reportStepIdx);
+        if (!gconsale.has(name) || !group.hasInjectionControl(Phase::GAS)) {
+            continue;
+        }
+        const auto limits = gconsale.get(name, summaryState_);
+        if (limits.max_proc != GConSale::MaxProcedure::RATE) {
+            continue;
+        }
+        const auto [sales_rate, target] = this->gasSalesRateAndTarget(group, limits.sales_target);
+        if (sales_rate <= limits.max_sales_rate) {
+            continue;
+        }
+        // A group that is at its gas limit already sells too much if it injects less than when
+        // the target was set. The new target is lower then. If it is not, no producer can follow.
+        const auto old_control = this->groupState().production_control(name);
+        if (old_control == Group::ProductionCMode::GRAT) {
+            const Scalar old_target = this->groupStateHelper().getProductionGroupTarget(group);
+            if (target >= (Scalar{1} - param_.nupcol_group_rate_tolerance_) * old_target) {
+                continue;
+            }
+        }
+        this->groupState().production_control(name, Group::ProductionCMode::GRAT);
+        this->groupState().update_grat_sales_target(name, target);
+        changed = true;
+        if (comm_.rank() == 0) {
+            OpmLog::debug(fmt::format("Group {} sells more gas than GCONSALE allows. Its production control "
+                                      "changes from {} to {} with the maximum sales rate",
+                                      name,
+                                      Group::ProductionCMode2String(old_control),
+                                      Group::ProductionCMode2String(Group::ProductionCMode::GRAT)));
+        }
+    }
+    return changed;
+}
+
+template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelGeneric<Scalar, IndexTraits>::
 checkGconsaleLimits(const Group& group,
                     WellState<Scalar, IndexTraits>& well_state,
@@ -659,32 +740,8 @@ checkGconsaleLimits(const Group& group,
     const auto& gconsale = schedule()[reportStepIdx].gconsale().get(group.name(), summaryState_);
     const Group::ProductionCMode& oldProductionControl = this->groupState().production_control(group.name());
 
-    const int gasPos = phase_usage_info_.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
-    Scalar production_rate = this->groupStateHelper().sumWellSurfaceRates(
-        group, gasPos, /*is_injector=*/false
-    );
-    Scalar injection_rate = this->groupStateHelper().sumWellSurfaceRates(
-        group, gasPos, /*is_injector=*/true
-    );
-    // sum over all nodes
-    injection_rate = comm_.sum(injection_rate);
-    production_rate = comm_.sum(production_rate);
-
-    Scalar sales_rate = production_rate - injection_rate;
-    Scalar production_target = gconsale.sales_target + injection_rate;
-
-    // add import rate and subtract consumption rate for group for gas
-    if (phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx)) {
-        const auto& [requested_consumption, import_rate] = this->groupState().gconsump_rates(group.name());
-        // Use the limited consumption, like the reinjection rate that the SALE
-        // injection target is computed from.
-        const Scalar consumption_rate = this->groupState()
-            .gconsump_limited_rate(group.name()).value_or(requested_consumption);
-        sales_rate += import_rate;
-        sales_rate -= consumption_rate;
-        production_target -= import_rate;
-        production_target += consumption_rate;
-    }
+    const auto [sales_rate, production_target] =
+        this->gasSalesRateAndTarget(group, gconsale.sales_target);
 
     if (sales_rate > gconsale.max_sales_rate) {
         switch (gconsale.max_proc) {

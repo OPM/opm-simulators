@@ -1,0 +1,169 @@
+-- This reservoir simulation deck is made available under the Open Database
+-- License: http://opendatacommons.org/licenses/odbl/1.0/. Any rights in
+-- individual contents of the database are licensed under the Database Contents
+-- License: http://opendatacommons.org/licenses/dbcl/1.0/
+-- Copyright (C) 2026 Equinor ASA
+
+-- Group G sells at most 52000 sm3/day of gas. Its producer makes 100000 sm3/day
+-- at its own limit, and its injector takes at most 30000 sm3/day.
+--
+-- Group hierarchy: FIELD - G (PROD, GINJ)
+--
+RUNSPEC
+
+TITLE
+GAS_SALES_LIMIT
+
+DIMENS
+  10 1 1 /
+
+OIL
+WATER
+GAS
+DISGAS
+
+METRIC
+
+START
+ 1 'JAN' 2020 /
+
+TABDIMS
+/
+
+EQLDIMS
+/
+
+WELLDIMS
+  2 1 1 2 /
+
+UNIFOUT
+
+GRID
+
+DX
+  10*400 /
+DY
+  10*400 /
+DZ
+  10*20 /
+TOPS
+  10*2000 /
+
+PORO
+  10*0.25 /
+PERMX
+  10*1000 /
+PERMY
+  10*1000 /
+PERMZ
+  10*100 /
+
+PROPS
+
+DENSITY
+  800 1000 0.9 /
+
+PVTW
+  200 1.0 4.5E-5 0.5 0 /
+
+ROCK
+  200 4.0E-5 /
+
+PVDG
+   50 0.025 0.014
+  100 0.012 0.016
+  200 0.006 0.020
+  400 0.003 0.028 /
+
+PVTO
+   20  50 1.10 1.5
+      400 1.05 1.9 /
+  100 200 1.35 0.8
+      400 1.30 1.0 /
+  180 350 1.60 0.5
+      500 1.55 0.6 /
+/
+
+SWOF
+  0.2 0.0 1.0 0
+  0.8 0.5 0.0 0
+  1.0 1.0 0.0 0 /
+
+SGOF
+  0.00 0.0 1.0 0
+  0.05 0.0 0.9 0
+  0.70 0.8 0.0 0
+  0.80 1.0 0.0 0 /
+
+SOLUTION
+
+EQUIL
+-- Datum  P    WOC   Pcow  GOC   Pcgo  RSVD
+   2010   250  2500  0     1900  0     1 /
+
+RSVD
+  1900 100
+  2500 100 /
+
+SCHEDULE
+
+GRUPTREE
+  'G' 'FIELD' /
+/
+
+WELSPECS
+  'PROD' 'G' 1 1 2010 'OIL' /
+  'GINJ' 'G' 5 1 2010 'GAS' /
+/
+
+COMPDAT
+  'PROD' 1 1 1 1 'OPEN' 1* 1* 0.2 /
+  'GINJ' 5 1 1 1 'OPEN' 1* 1* 0.2 /
+/
+
+WCONPROD
+-- Well   Status  Target  ORAT  WRAT  GRAT   LRAT  RESV  BHP
+  'PROD'  'OPEN'  'GRUP'  1000  1*    1.2E5  1*    1*    60 /
+/
+
+WCONINJE
+-- Well   Type   Status  Target  Rate   Resv  BHP
+  'GINJ'  'GAS'  'OPEN'  'GRUP'  3.0E4  1*    350 /
+/
+
+GCONINJE
+-- Group  Type   Target  Rate  Resv  Rein
+  'G'     'GAS'  'REIN'  1*    1*    1.0 /
+/
+
+GCONSALE
+-- Group  Gsale  Gsalemax  Gsalemin  Action
+  'G'     5.0E4  5.2E4     1.0E4     'RATE' /
+/
+
+-- The gas limit gives the sales target
+GCONPROD
+-- Group  Target  ORAT  WRAT  GRAT   LRAT  Action
+  'G'     'GRAT'  1200  1*    8.0E4  1*    'RATE' /
+/
+
+TSTEP
+  3*1 /
+
+-- Only the sales limit holds the gas production back
+GCONPROD
+  'G'     'GRAT'  1200  1*    1.0E7  1*    'RATE' /
+/
+
+TSTEP
+  3*1 /
+
+-- All gas is sold
+WELOPEN
+  'GINJ' 'SHUT' /
+/
+
+TSTEP
+  3*1 /
+
+END
