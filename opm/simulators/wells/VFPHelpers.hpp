@@ -148,6 +148,35 @@ public:
                                                      const std::vector<double>& values);
 
     /**
+     * As findInterpData(), but above the last value of the list that value is kept, with a
+     * derivative of zero. Used for the water, gas and lift gas ratios, which can be far above
+     * the table when a well produces almost nothing. Below the first value the line is
+     * extended as in findInterpData(), since these ratios cannot be smaller than zero.
+     *  @param value_in Value to find in values
+     *  @param values Sorted list of values to search for value in.
+     *  @return Data required to find the interpolated value
+     */
+    static detail::InterpData<Scalar> findInterpDataCapped(const Scalar value_in,
+                                                           const std::vector<double>& values);
+
+    /**
+     * Whether the explicit water and gas fractions replace those of the present rates
+     *  @param table Table that is used
+     *  @param aqua Water rate, negative for producers
+     *  @param liquid Oil rate, negative for producers
+     *  @param vapour Gas rate, negative for producers
+     *  @param use_vfpexplicit Whether explicit fractions are asked for
+     *  @return True if asked for, or if the rate is below the first one of the table and the
+     *          present fractions are not defined: at almost zero rate, or if the phases flow
+     *          in opposite directions
+     */
+    static bool useExplicitFractions(const VFPProdTable& table,
+                                     const Scalar aqua,
+                                     const Scalar liquid,
+                                     const Scalar vapour,
+                                     const bool use_vfpexplicit);
+
+    /**
      * Helper function which interpolates data using the indices etc. given in the inputs.
      */
     static detail::VFPEvaluation<Scalar> interpolate(const VFPProdTable& table,
