@@ -37,6 +37,8 @@
 #include <opm/input/eclipse/Schedule/Well/Well.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
+#include <opm/models/blackoil/blackoildiffusionmodule.hh>
+#include <opm/models/blackoil/blackoildispersionmodule.hh>
 #include <opm/models/utils/parametersystem.hpp>
 #include <opm/models/utils/propertysystem.hh>
 
@@ -377,13 +379,17 @@ protected:
         }
     }
 
-    template<TracerTypeIdx Index, class VelocityVec>
+    /**
+     * @brief Surface volume rate of the tracer carrier out of cell I (Darcy flow, diffusion and
+     *        dispersion), and whether cell I is upstream.
+     */
+    template<TracerTypeIdx Index, class VelocityVec, class NBInfo>
     std::pair<TracerEvaluation, bool>
     computeFlux_(const int tracerPhaseIdx,
                  const IntensiveQuantities& inIq,
                  const IntensiveQuantities& exIq,
                  const VelocityVec& velocity,
-                 const Scalar faceArea) const
+                 const NBInfo& nbInfo) const
     {
         if constexpr (Index == Solution) {
             if (!hasSolutionPart_(tracerPhaseIdx)) {
@@ -394,11 +400,10 @@ protected:
         const int phaseIdx = carrierPhaseIdx_<Index>(tracerPhaseIdx);
         const unsigned activeCompIdx =
             FluidSystem::canonicalToActiveCompIdx(FluidSystem::solventComponentIndex(phaseIdx));
-        const Scalar q = velocity[Indices::conti0EqIdx + activeCompIdx] * faceArea;
+        const Scalar q = velocity[Indices::conti0EqIdx + activeCompIdx] * nbInfo.faceArea;
 
-        // The flux is positive out of cell I, so I is upstream if q > 0
-        const bool inIsUp = q > 0;
-        const auto& fs = (inIsUp ? inIq : exIq).fluidState();
+        // The fluxes are positive out of cell I
+        const auto& fs = (q > 0 ? inIq : exIq).fluidState();
 
         Scalar v;
         if constexpr (Index == Free) {
@@ -411,10 +416,50 @@ protected:
                 : decay<Scalar>(fs.Rs());
             v = decay<Scalar>(fs.invB(phaseIdx)) * q * dissolved;
         }
+        v += computeCarrierFickianFlux_(tracerPhaseIdx, phaseIdx, inIq, exIq, nbInfo);
 
-        return inIsUp
+        return v > 0
             ? std::pair{v * variable<TracerEvaluation>(1.0, 0), true}
             : std::pair{TracerEvaluation{v}, false};
+    }
+
+    /**
+     * @brief Surface volume rate of the tracer carrier out of cell I by diffusion and dispersion.
+     *        Must be the flux of the flow equations: otherwise the volume balance of the carrier does
+     *        not close, and tracer is exchanged between the free and the solution part.
+     */
+    template<class NBInfo>
+    Scalar computeCarrierFickianFlux_(const int tracerPhaseIdx,
+                                      const int carrierPhaseIdx,
+                                      const IntensiveQuantities& inIq,
+                                      const IntensiveQuantities& exIq,
+                                      const NBInfo& nbInfo) const
+    {
+        RateVector flux(0.0);
+        if constexpr (enableDiffusion) {
+            if (FluidSystem::enableDiffusion()) {
+                using DiffusionModule = BlackOilDiffusionModule<TypeTag, true>;
+                typename DiffusionModule::ExtensiveQuantities::EvaluationArray coefficients;
+                DiffusionModule::ExtensiveQuantities::update(coefficients, inIq, exIq);
+                const Scalar diffusivity = nbInfo.diffusivity;
+                DiffusionModule::addPhaseDiffusiveFlux(flux, inIq, exIq, carrierPhaseIdx,
+                                                       diffusivity, coefficients);
+            }
+        }
+        if constexpr (enableDispersion) {
+            if (FluidSystem::enableDispersion()) {
+                using DispersionModule = BlackOilDispersionModule<TypeTag, true>;
+                typename DispersionModule::ExtensiveQuantities::ScalarArray normVelocityAvg;
+                DispersionModule::ExtensiveQuantities::update(normVelocityAvg, inIq, exIq);
+                const Scalar dispersivity = nbInfo.dispersivity;
+                DispersionModule::addPhaseDispersiveFlux(flux, inIq, exIq, carrierPhaseIdx,
+                                                         dispersivity, normVelocityAvg);
+            }
+        }
+
+        const unsigned activeCompIdx =
+            FluidSystem::canonicalToActiveCompIdx(FluidSystem::solventComponentIndex(tracerPhaseIdx));
+        return decay<Scalar>(flux[Indices::conti0EqIdx + activeCompIdx]);
     }
 
     /**
@@ -610,8 +655,8 @@ protected:
         auto& offDiag = *tr.blockAddresses_.face[I][loc];
         assert(&offDiag == &tr.mat->istlMatrix()[J][I]);
 
-        const auto& [fFlux, isUpF] = computeFlux_<Free>(tr.phaseIdx_, inIq, exIq, velocity, nbInfo.faceArea);
-        const auto& [sFlux, isUpS] = computeFlux_<Solution>(tr.phaseIdx_, inIq, exIq, velocity, nbInfo.faceArea);
+        const auto& [fFlux, isUpF] = computeFlux_<Free>(tr.phaseIdx_, inIq, exIq, velocity, nbInfo);
+        const auto& [sFlux, isUpS] = computeFlux_<Solution>(tr.phaseIdx_, inIq, exIq, velocity, nbInfo);
 
         // Fickian coefficients of the free and the solution tracer: diffusion (the geometric diffusivity
         // scaled by the molecular diffusion coefficient of the free and the solution tracer of the

@@ -491,6 +491,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_aquifergridutils.cpp
   tests/test_aqantrc_flow_keyword.cpp
   tests/test_blackoil_amg.cpp
+  tests/test_blackoil_diffusion.cpp
   tests/test_blackoilprimaryvariables.cpp
   tests/test_boundary_heat.cpp
   tests/test_compequil.cpp
@@ -587,6 +588,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_tpsa_matrix.cpp
   tests/test_tpsa_preconditioner.cpp
   tests/test_tpsa_primaryvariables.cpp
+  tests/test_tracer_diffusion.cpp
   tests/test_trueimpes_weight_scaling.cpp
   tests/test_upwindtransportmatrix.cpp
   tests/test_vfpproperties.cpp
@@ -917,6 +919,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/models/blackoil/blackoilconvectivemixingmodule.hh
   opm/models/blackoil/blackoilconvectivemixingmoduleparam.hpp
   opm/models/blackoil/blackoildarcyfluxmodule.hh
+  opm/models/blackoil/blackoildiffusionflux.hh
   opm/models/blackoil/blackoildiffusionmodule.hh
   opm/models/blackoil/blackoildispersionmodule.hh
   opm/models/blackoil/blackoildualporositygravitydrainage.hh
