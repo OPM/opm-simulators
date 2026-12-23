@@ -514,6 +514,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_dilu.cpp
   tests/test_group_control_retention.cpp
   tests/test_group_higher_constraints.cpp
+  tests/test_group_two_rate_limits.cpp
   tests/test_injection_rate_scaling.cpp
   tests/test_drsdt_initial_rs.cpp
   tests/test_dualporosity_gravitydrainage.cpp
@@ -832,6 +833,7 @@ list (APPEND TEST_DATA_FILES
   tests/GCONSUMP_COMPLEX.DATA
   tests/GROUP_HIGHER_CONSTRAINTS.DATA
   tests/GROUP_HIGHER_CONSTRAINTS_NETWORK.DATA
+  tests/GROUP_TWO_RATE_LIMITS.DATA
   tests/INJECTION_RATE_SCALING.DATA
   tests/INJECTION_TOPUP_PHASE_VALIDATION.DATA
   tests/GLIFT1.DATA
