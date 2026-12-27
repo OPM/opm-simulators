@@ -534,16 +534,25 @@ spawnSlaveProcesses_()
         //   stdout and stderr to <slave name>.<rank>.log, where <slave name> is the
         //   value of the --slave-log-file argument given first in slave_argv above.
         //   See Main::maybeRedirectReservoirCouplingSlaveOutput_().
+        //
+        // Do not bind the slave processes to cores. Without this, Open MPI applies its
+        // default binding (to a core for up to two ranks, otherwise to a NUMA domain or
+        // socket), which confines all of a rank's threads to that object. "bind_to" is an
+        // Open MPI info key; MPI implementations that do not know it ignore it.
+        MPI_Info spawn_info;
+        MPI_Info_create(&spawn_info);
+        MPI_Info_set(spawn_info, "bind_to", "none");
         int spawn_result = MPI_Comm_spawn(
             spawn_command,
             wrapper_argv.empty() ? slave_argv.data() : wrapper_argv.data(),
             /*maxprocs=*/num_procs,
-            /*info=*/MPI_INFO_NULL,
+            /*info=*/spawn_info,
             /*root=*/0,  // Rank 0 spawns the slave processes
             /*comm=*/this->comm_,
             /*intercomm=*/&master_slave_comm,
             /*array_of_errcodes=*/errcodes.data()
         );
+        MPI_Info_free(&spawn_info);
         if (spawn_result != MPI_SUCCESS || (master_slave_comm == MPI_COMM_NULL)) {
             for (unsigned int i = 0; i < num_procs; i++) {
                 if (errcodes[i] != MPI_SUCCESS) {
