@@ -51,6 +51,12 @@ void registerEclTimeSteppingParameters()
          "argument, the rank in the MPI runtime's environment (OMPI_COMM_WORLD_RANK "
          "for Open MPI).  Has no effect in non-rescoup runs.");
     Parameters::Hide<Parameters::RescoupSpawnWrapper>();
+    Parameters::Register<Parameters::OpenmpiBindTo>
+        ("Set the Open MPI processor binding for spawned slave runs. "
+         "If not set (the default), Open MPI's default binding for spawned jobs applies "
+         "(Open MPI 4.x: core for up to 2 ranks per slave, otherwise numa or package; "
+         "none if the node is oversubscribed). "
+         "Available options: none, hwthread, core, L1cache, L2cache, L3cache, package, numa.");
     Parameters::Register<Parameters::SolverGrowthFactor<Scalar>>
         ("The factor time steps are elongated after a successful substep");
     Parameters::Register<Parameters::SolverMaxGrowth<Scalar>>

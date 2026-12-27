@@ -36,7 +36,11 @@
 #include <dune/common/parallel/mpitraits.hh>
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <filesystem>
+#include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include <fmt/format.h>
@@ -224,6 +228,35 @@ getMasterGroupNamesForSlave_(std::size_t slave_idx) const
     // NOTE: data.size() can be 0 for history mode (no GRUPMAST, hence no master groups)
     assert(data.size() % 2 == 0);
     return ReservoirCoupling::serializeStrings(data);
+}
+
+template <class Scalar>
+std::string
+ReservoirCouplingSpawnSlaves<Scalar>::
+getOpenMpiBindTo_() const
+{
+    std::string bind_to = Parameters::Get<Parameters::OpenmpiBindTo>();
+    if (bind_to.empty()) {
+        return bind_to;
+    }
+    std::ranges::transform(bind_to, bind_to.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static constexpr std::array<std::string_view, 8> valid_options {
+        "none", "hwthread", "core", "l1cache", "l2cache", "l3cache", "package", "numa"
+    };
+    if (std::ranges::find(valid_options, bind_to) == valid_options.end()) {
+        RCOUP_LOG_THROW(std::invalid_argument, fmt::format(
+            "Invalid value '{}' for --openmpi-bind-to. Available options: none, hwthread, "
+            "core, L1cache, L2cache, L3cache, package, numa.",
+            Parameters::Get<Parameters::OpenmpiBindTo>()));
+    }
+#if defined(OMPI_MAJOR_VERSION) && OMPI_MAJOR_VERSION < 5
+    // Open MPI 4.x does not know the (Open MPI 5) name "package"; it calls it "socket".
+    if (bind_to == "package") {
+        bind_to = "socket";
+    }
+#endif
+    return bind_to;
 }
 
 template <class Scalar>
@@ -470,6 +503,7 @@ ReservoirCouplingSpawnSlaves<Scalar>::
 spawnSlaveProcesses_()
 {
     char *flow_program_name = this->master_.getArgv(0);
+    const std::string bind_to = this->getOpenMpiBindTo_();
     for (const auto& [slave_name, slave] : this->rescoup_.slaves()) {
         MPI_Comm master_slave_comm = MPI_COMM_NULL;
         const auto& data_file_name = slave.dataFilename();
@@ -534,16 +568,29 @@ spawnSlaveProcesses_()
         //   stdout and stderr to <slave name>.<rank>.log, where <slave name> is the
         //   value of the --slave-log-file argument given first in slave_argv above.
         //   See Main::maybeRedirectReservoirCouplingSlaveOutput_().
+        //
+        // "bind_to" is an Open MPI info key; MPI implementations that do not know it
+        // ignore it. Without it, Open MPI applies its own default binding.
+        MPI_Info spawn_info = MPI_INFO_NULL;
+        if (!bind_to.empty()) {
+            MPI_Info_create(&spawn_info);
+            MPI_Info_set(spawn_info, "bind_to", bind_to.c_str());
+            this->logger_.info(fmt::format(
+                "Spawning slave {} with Open MPI bind_to={}", slave_name, bind_to));
+        }
         int spawn_result = MPI_Comm_spawn(
             spawn_command,
             wrapper_argv.empty() ? slave_argv.data() : wrapper_argv.data(),
             /*maxprocs=*/num_procs,
-            /*info=*/MPI_INFO_NULL,
+            /*info=*/spawn_info,
             /*root=*/0,  // Rank 0 spawns the slave processes
             /*comm=*/this->comm_,
             /*intercomm=*/&master_slave_comm,
             /*array_of_errcodes=*/errcodes.data()
         );
+        if (spawn_info != MPI_INFO_NULL) {
+            MPI_Info_free(&spawn_info);
+        }
         if (spawn_result != MPI_SUCCESS || (master_slave_comm == MPI_COMM_NULL)) {
             for (unsigned int i = 0; i < num_procs; i++) {
                 if (errcodes[i] != MPI_SUCCESS) {
