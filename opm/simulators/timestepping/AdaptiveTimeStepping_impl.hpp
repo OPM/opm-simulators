@@ -48,6 +48,7 @@
 #include <opm/models/utils/parametersystem.hpp>
 
 #include <opm/simulators/timestepping/EclTimeSteppingParams.hpp>
+#include <opm/simulators/utils/ParallelExceptionSync.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -1490,7 +1491,6 @@ runSubStep_()
     auto handleFailure = [this, &substep_report]
             (const std::string& failure_reason, const std::exception& e, bool log_exception = true)
     {
-        substep_report = solver_().failureReport();
         // Keep the exception text: it carries the actual reason (e.g. which
         // equation had a too-large residual), which otherwise only surfaces
         // at debug verbosity while the PRT shows just the generic category.
@@ -1500,6 +1500,13 @@ runSubStep_()
         {
             this->cause_of_failure_ += " (" + what + ")";
         }
+        // Retry only if all ranks failed: the others may still be in the
+        // collective calls of this attempt.
+        Opm::detail::abortIfNotAllRanksFailed(
+            solver_().model().simulator().vanguard().grid().comm(),
+            this->cause_of_failure_,
+            "when a time step failed");
+        substep_report = solver_().failureReport();
         if (log_exception && solverVerbose_()) {
             OpmLog::debug(std::string("Caught Exception: ") + e.what());
         }
