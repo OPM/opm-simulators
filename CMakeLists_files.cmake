@@ -598,6 +598,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_WaterSatfuncConsistencyChecks.cpp
   tests/test_wellmodel.cpp
   tests/test_wellprodindexcalculator.cpp
+  tests/test_wellsolvedamping.cpp
   tests/test_wellstate.cpp
 )
 
@@ -1508,6 +1509,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/wells/WellInterfaceIndices.hpp
   opm/simulators/wells/WellPerformanceEventTracker.hpp
   opm/simulators/wells/WellProdIndexCalculator.hpp
+  opm/simulators/wells/WellSolveDamping.hpp
   opm/simulators/wells/WellSolveRecovery.hpp
   opm/simulators/wells/WellState.hpp
   opm/simulators/wells/WellTest.hpp
