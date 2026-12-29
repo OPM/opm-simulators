@@ -45,7 +45,8 @@ FractionCalculator(const Schedule& schedule,
                    const GuideRateModel::Target target,
                    const bool is_producer,
                    const Phase injection_phase,
-                   const std::string& assumed_fld_group)
+                   const std::string& assumed_fld_group,
+                   const std::optional<GuideRateModel::Target> share_target)
     : schedule_(schedule)
     , groupStateHelper_(groupStateHelper)
     , summary_state_(summary_state)
@@ -55,6 +56,7 @@ FractionCalculator(const Schedule& schedule,
     , is_producer_(is_producer)
     , injection_phase_(injection_phase)
     , assumed_fld_group_(assumed_fld_group)
+    , share_target_(share_target.value_or(target))
 {
 }
 
@@ -186,6 +188,13 @@ guideRate(const std::string& name,
           const bool always_use_potentials)
 {
     if (schedule_.hasWell(name, report_step_)) {
+        if (share_target_ != target_ && !always_use_potentials && guide_rate_->hasPotentials(name)) {
+            // Convert the share of the well to the target of the group.
+            const Scalar ratio = this->groupStateHelper().wellRateRatio(name, target_, share_target_);
+            if (ratio > 0.0) {
+                return ratio * guide_rate_->get(name, share_target_, this->groupStateHelper().getWellRateVector(name));
+            }
+        }
         // always_use_potentials:
         // Fall back to the well potentials. Without this, a well that has a
         // GUIDERAT/WGRUPCON guide rate would keep returning that (zero)
