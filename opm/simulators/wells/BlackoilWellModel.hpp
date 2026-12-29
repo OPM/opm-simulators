@@ -711,6 +711,12 @@ template<class Scalar> class WellContributions;
 
             void wellTesting(const int timeStepIdx, const double simulationTime, DeferredLogger& deferred_logger);
 
+            //! \brief Test one closed well, and open it if it can flow.
+            void testWell_(const std::string& well_name,
+                           const int timeStepIdx,
+                           const double simulationTime,
+                           DeferredLogger& deferred_logger);
+
             void calcResvCoeff(const int fipnum,
                                const int pvtreg,
                                const std::vector<Scalar>& production_rates,
