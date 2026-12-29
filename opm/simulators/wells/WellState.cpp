@@ -501,7 +501,9 @@ init(const std::vector<Scalar>& cellPressures,
             }
 
             // A current schedule STOP/OPEN must take precedence over the previous runtime status.
-            if (!new_well.events.hasEvent(ScheduleEvents::WELL_STATUS_CHANGE)) {
+            // A request to open the well does not change its status in the schedule if one of
+            // its limits has stopped it.
+            if (!new_well.events.hasEvent(ScheduleEvents::WELL_STATUS_CHANGE | ScheduleEvents::REQUEST_OPEN_WELL)) {
                 new_well.status = prev_well.status;
             }
 
