@@ -104,10 +104,16 @@ Solution solveWell(const std::string& name, const bool damping)
     well.updateIPRImplicit(*simulator, groupStateHelper, wellState);
 
     const double scale = -120.0 * Opm::unit::cubic(Opm::unit::meter) / Opm::unit::day / ws.surface_rates[oil];
-    for (auto& rate : ws.surface_rates) {
-        rate *= scale;
+    for (auto* rates : {&ws.surface_rates, &ws.segments.rates}) {
+        for (auto& rate : *rates) {
+            rate *= scale;
+        }
     }
-    ws.bhp = 156.0 * Opm::unit::barsa;
+    const double pressure_change = 156.0 * Opm::unit::barsa - ws.bhp;
+    ws.bhp += pressure_change;
+    for (auto& pressure : ws.segments.pressure) {
+        pressure += pressure_change;
+    }
 
     // Count only this solve, not those of beginTimeStep().
     DampingAccess::damping(well).resetUsed();
@@ -136,6 +142,7 @@ void checkSameSolution(const std::string& name)
     const auto damped = solveWell(name, /*damping=*/true);
     BOOST_CHECK(damped.converged);
     BOOST_CHECK(damped.damped);
+    // The pressure equations of a multisegment well are solved to 0.01 bar.
     BOOST_CHECK_CLOSE(damped.oil_rate, newton.oil_rate, 0.05);
     BOOST_CHECK_CLOSE(damped.bhp, newton.bhp, 0.05);
 }
@@ -145,4 +152,9 @@ void checkSameSolution(const std::string& name)
 BOOST_AUTO_TEST_CASE(StandardWell)
 {
     checkSameSolution("STD");
+}
+
+BOOST_AUTO_TEST_CASE(MultisegmentWell)
+{
+    checkSameSolution("MSW");
 }

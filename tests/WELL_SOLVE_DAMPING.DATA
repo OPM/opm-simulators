@@ -17,10 +17,11 @@
 -- along with OPM.  If not, see <http://www.gnu.org/licenses/>.
 
 -- This deck is used by test_wellsolvedamping_solution.cpp.
--- An oil producer in a cell at 250 bar. It produces about 2 m3/d per bar.
+-- Two oil producers with the same lift curve, a standard and a multisegment
+-- well, each in its own cell at 250 bar. Both produce about 2 m3/d per bar.
 -- The lift curve at THP 10 bar falls up to 200 m3/d and rises after that. It
--- meets the inflow at about 30 m3/d, where the well is not stable, and at
--- about 215 m3/d and 142 bar, where it is stable.
+-- meets the inflow at about 30 m3/d, where the wells are not stable, and at
+-- about 215 m3/d and 142 bar, where they are stable.
 RUNSPEC
 
 DIMENS
@@ -36,6 +37,9 @@ TABDIMS
 
 WELLDIMS
  2 1 1 2 /
+
+WSEGDIMS
+ 1 4 1 /
 
 VFPPDIMS
  5 2 2 2 1 1 /
@@ -119,15 +123,28 @@ VFPPROD
 
 WELSPECS
  'STD' 'G' 1 1 2005 'OIL' /
+ 'MSW' 'G' 2 1 2004 'OIL' /
 /
 
 -- connection factor 2.0 and oil viscosity 1.0: 2 m3/d per bar
 COMPDAT
  'STD' 1 1 1 1 'OPEN' 1* 2.0 0.2 /
+ 'MSW' 2 1 1 1 'OPEN' 1* 2.0 0.2 /
+/
+
+WELSEGS
+ 'MSW' 2004 2004 1.0E-5 'ABS' 'HF-' 'HO' /
+ 2 2 1 1 2005 2005 0.15 0.0001 /
+/
+
+COMPSEGS
+ 'MSW' /
+ 2 1 1 1 2000 2010 /
 /
 
 WCONPROD
  'STD' 'OPEN' 'THP' 6* 10 1 /
+ 'MSW' 'OPEN' 'THP' 6* 10 1 /
 /
 
 TSTEP
