@@ -44,9 +44,12 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace Opm {
 
@@ -557,6 +560,134 @@ initializeWell(WellInterfaceGeneric<Scalar,IndexTraits>& well)
 }
 
 template<typename Scalar, typename IndexTraits>
+bool BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+hasNodeThpLimit(const Well& well, const int report_step) const
+{
+    const auto& network = well_model_.schedule()[report_step].network();
+    return network.active()
+        && well.isProducer()
+        && well.predictionMode()
+        && well.vfp_table_number() > 0
+        && detail::isConnectedNetworkNode(network, well.groupName());
+}
+
+template<typename Scalar, typename IndexTraits>
+std::vector<Scalar> BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+inflowOfWell_(const Well& well,
+              const std::vector<Scalar>& surface_rates,
+              const Scalar alq,
+              const int report_step) const
+{
+    // As GroupStateHelper::wellRateContributionToGroup() and NetworkPressureComputation::addGasLiftGas().
+    const Scalar efficiency = well.getEfficiencyFactor(/*network=*/true)
+        * well_model_.wellState().getGlobalEfficiencyScalingFactor(well.name());
+    const auto& pu = well_model_.groupStateHelper().phaseUsage();
+    std::vector<Scalar> inflow(3, 0.0);
+    for (unsigned phase = 0; phase < pu.numActivePhases(); ++phase) {
+        inflow[pu.activeToCanonicalPhaseIdx(phase)] = -efficiency * surface_rates[phase];
+    }
+    if (well_model_.schedule()[report_step].network().node(well.groupName()).add_gas_lift_gas()) {
+        inflow[IndexTraits::gasPhaseIdx] += efficiency * alq;
+    }
+    return inflow;
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+updateLeafInflows(const int report_step)
+{
+    this->leaf_inflows_.clear();
+    this->well_inflows_.clear();
+    this->leaf_inflows_report_step_ = report_step;
+
+    const auto& schedule = well_model_.schedule();
+    const auto& network = schedule[report_step].network();
+    if (!network.active()) {
+        return;
+    }
+
+    // A well that was closed in the end of a time step, or that the deck shuts now, keeps its rates in the
+    // well state until the wells are created for the next time step.
+    auto well_state = well_model_.wellState();
+    for (const auto& local_well : well_model_.eclWells()) {
+        const auto& well = schedule.getWell(local_well.name(), report_step);
+        const auto index = well_state.index(well.name());
+        if (!index.has_value()) {
+            continue;
+        }
+        if (well.getStatus() == WellStatus::SHUT
+            || well_model_.wellTestState().well_is_closed(well.name()))
+        {
+            well_state.shutWell(*index);
+        }
+        const auto& ws = well_state.well(*index);
+        if (ws.status != WellStatus::SHUT && this->hasNodeThpLimit(well, report_step)) {
+            const Scalar alq = ws.status == WellStatus::OPEN ? ws.alq_state.get() : Scalar{0};
+            this->well_inflows_[well.name()] = this->inflowOfWell_(well, ws.surface_rates, alq, report_step);
+        }
+    }
+
+    GroupState<Scalar> group_state(well_model_.numPhases());
+    auto& group_state_helper = well_model_.groupStateHelper();
+    const auto well_state_guard = group_state_helper.pushWellState(well_state);
+    const auto group_state_guard = group_state_helper.pushGroupState(group_state);
+    group_state_helper.updateNetworkLeafNodeRates();
+    group_state.communicate_rates(well_model_.comm());
+
+    using PressureComputation = NetworkPressureComputation<BlackoilWellModelGeneric<Scalar, IndexTraits>,
+                                                           VFPProdProperties<Scalar>>;
+    this->leaf_inflows_ = PressureComputation(well_model_, network, *well_model_.getVFPProperties().getProd(),
+                                              schedule.getUnits(), report_step, well_model_.comm()).leafInflows();
+}
+
+template<typename Scalar, typename IndexTraits>
+Scalar BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+thpLimitAtRate(const WellInterfaceGeneric<Scalar,IndexTraits>& well,
+               const std::vector<Scalar>& surface_rates,
+               const Scalar alq,
+               const int report_step) const
+{
+    const auto& well_ecl = well.wellEcl();
+    if (!this->hasNodeThpLimit(well_ecl, report_step)) {
+        return well.getTHPConstraint(well_model_.summaryState());
+    }
+    if (this->leaf_inflows_report_step_ != report_step) {
+        throw std::logic_error("The flow into the network nodes is not known for this report step");
+    }
+
+    const auto& node = well_ecl.groupName();
+    auto leaf_inflows = this->leaf_inflows_;
+    // The rates of the wells of a node with branches below it are not part of the flow in the network.
+    if (const auto leaf = leaf_inflows.find(node); leaf != leaf_inflows.end()) {
+        const auto inflow = this->inflowOfWell_(well_ecl, surface_rates, alq, report_step);
+        const auto present = this->well_inflows_.find(well.name());
+        for (std::size_t phase = 0; phase < inflow.size(); ++phase) {
+            leaf->second[phase] += inflow[phase];
+            if (present != this->well_inflows_.end()) {
+                leaf->second[phase] -= present->second[phase];
+            }
+        }
+    }
+
+    const auto result = this->computePressures(well_model_.schedule()[report_step].network(),
+                                               *well_model_.getVFPProperties().getProd(),
+                                               well_model_.schedule().getUnits(),
+                                               report_step,
+                                               well_model_.comm(),
+                                               &leaf_inflows);
+    const auto pressure = result.node_pressures.find(node);
+    if (pressure != result.node_pressures.end() && result.invalid_nodes.count(node) == 0) {
+        return pressure->second;
+    }
+
+    // No pressure for these rates, use the last one as updatePressures() does.
+    const auto& pressures = this->nodePressures(productionNetworkDomain());
+    const auto last_pressure = pressures.find(node);
+    return last_pressure != pressures.end() ? last_pressure->second
+                                            : well.getTHPConstraint(well_model_.summaryState());
+}
+
+template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
 setNodePressureOverrides(std::map<std::string, Scalar> overrides)
 {
@@ -605,7 +736,8 @@ computePressures(const Network::ExtNetwork& network,
                  const VFPProdProperties<Scalar>& vfp_prod_props,
                  const UnitSystem& unit_system,
                  const int reportStepIdx,
-                 const Parallel::Communication& comm) const
+                 const Parallel::Communication& comm,
+                 const std::map<std::string, std::vector<Scalar>>* leaf_inflows) const
 {
     OPM_TIMEFUNCTION();
     if (!network.active()) {
@@ -624,7 +756,8 @@ computePressures(const Network::ExtNetwork& network,
         network_pressure_computation(
             well_model_, network, vfp_prod_props, unit_system, reportStepIdx, comm,
             &this->node_pressure_overrides_,
-            std::move(node_gas_consumption));
+            std::move(node_gas_consumption),
+            leaf_inflows);
 
     auto [node_pressures, branch_data] = network_pressure_computation.run();
     return {std::move(node_pressures), std::move(branch_data), network_pressure_computation.invalidNodes()};
