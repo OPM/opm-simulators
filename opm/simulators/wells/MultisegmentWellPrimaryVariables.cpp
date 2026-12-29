@@ -169,7 +169,7 @@ update(const WellState<Scalar, IndexTraits>& well_state,
 }
 
 template<class FluidSystem, class Indices>
-void MultisegmentWellPrimaryVariables<FluidSystem,Indices>::
+bool MultisegmentWellPrimaryVariables<FluidSystem,Indices>::
 updateNewton(const BVectorWell& dwells,
              const Scalar relaxation_factor,
              const Scalar dFLimit,
@@ -182,6 +182,7 @@ updateNewton(const BVectorWell& dwells,
     const Scalar top_fraction_damping =
         relaxationFactorControlledFraction(dwells, relaxation_factor, dFLimit, controlled_phases);
 
+    bool pressure_step_cut = false;
     for (std::size_t seg = 0; seg < value_.size(); ++seg) {
         const Scalar fraction_damping = (seg == 0) ? top_fraction_damping : Scalar{1.0};
         if (has_wfrac_variable) {
@@ -200,7 +201,9 @@ updateNewton(const BVectorWell& dwells,
         // update the segment pressure
         {
             const int sign = dwells[seg][SPres] > 0.? 1 : -1;
-            const Scalar dx_limited = sign * std::min(std::abs(dwells[seg][SPres]) * relaxation_factor, max_pressure_change);
+            const Scalar dx = std::abs(dwells[seg][SPres]) * relaxation_factor;
+            pressure_step_cut = pressure_step_cut || dx > max_pressure_change;
+            const Scalar dx_limited = sign * std::min(dx, max_pressure_change);
             // some cases might have defaulted bhp constraint of 1 bar, we use a slightly smaller value as the bhp lower limit for Newton update
             // so that bhp constaint can be an active control when needed.
             const Scalar lower_limit = (seg == 0) ? bhp_lower_limit : seg_pres_lower_limit;
@@ -235,6 +238,8 @@ updateNewton(const BVectorWell& dwells,
         value_[0][WQTotal] = 0.;
     }
     setEvaluationsFromValues();
+
+    return pressure_step_cut;
 }
 
 template<class FluidSystem, class Indices>
