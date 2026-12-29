@@ -39,6 +39,9 @@
 #include <opm/simulators/wells/EconomicLimitsMessage.hpp>
 #include <opm/simulators/wells/GroupState.hpp>
 #include <opm/simulators/wells/TargetCalculator.hpp>
+#include <opm/simulators/wells/VFPHelpers.hpp>
+#include <opm/simulators/wells/VFPProdProperties.hpp>
+#include <opm/simulators/wells/VFPProperties.hpp>
 #include <opm/simulators/wells/WellBhpThpCalculator.hpp>
 #include <opm/simulators/wells/WellHelpers.hpp>
 #include <opm/simulators/wells/WellSolveRecovery.hpp>
@@ -49,6 +52,7 @@
 #include <cassert>
 #include <cstddef>
 #include <numbers>
+#include <optional>
 #include <utility>
 
 #include <cmath>
@@ -506,7 +510,8 @@ namespace Opm
                 WellStateType& well_state,
                 WellTestState& well_test_state,
                 GLiftEclWells& ecl_well_map,
-                std::map<std::string, double>& open_times)
+                std::map<std::string, double>& open_times,
+                const ThpLimitAtRate& thp_limit_at_rate)
     {
         OPM_TIMEFUNCTION();
         auto& deferred_logger = groupStateHelper.deferredLogger();
@@ -582,7 +587,13 @@ namespace Opm
         // untill the number of closed completions do not increase anymore.
         while (testWell) {
             const std::size_t original_number_closed_completions = welltest_state_temp.num_closed_completions();
-            bool converged = solveWellForTesting(simulator, groupStateHelper_copy, well_state_copy);
+            if (thp_limit_at_rate) {
+                if (!solveWellForTestingInNetwork(simulator, groupStateHelper_copy, well_state_copy, thp_limit_at_rate)) {
+                    notReopened("the well has no rate at the pressure that its network node has with this rate");
+                    return;
+                }
+            }
+            bool converged = thp_limit_at_rate || solveWellForTesting(simulator, groupStateHelper_copy, well_state_copy);
             if (!converged) {
                 notReopened("the well equations could not be solved");
                 return;
@@ -641,6 +652,10 @@ namespace Opm
             for (const auto& completion : this->well_ecl_.getCompletions()) {
                 if (!welltest_state_temp.completion_is_closed(this->name(), completion.first))
                     well_test_state.open_completion(this->name(), completion.first);
+            }
+            if (thp_limit_at_rate) {
+                // The flow in the network is that with all limits of the well, not only with its pressure limits.
+                iterateWellEquations(simulator, simulator.timeStepSize(), groupStateHelper_copy, well_state_copy);
             }
             well_state = well_state_copy;
             open_times.try_emplace(this->name(), well_test_state.lastTestTime(this->name()));
@@ -1110,6 +1125,107 @@ namespace Opm
         );
         this->wellStatus_ = well_status_orig;
         return converged;
+    }
+
+    template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    solveWellForTestingInNetwork(const Simulator& simulator,
+                                 const GroupStateHelperType& groupStateHelper,
+                                 WellStateType& well_state,
+                                 const ThpLimitAtRate& thp_limit_at_rate)
+    {
+        OPM_TIMEFUNCTION();
+
+        auto& ws = well_state.well(this->index_of_well_);
+        const auto ws_start = ws;
+        const auto operability_start = this->operability_status_;
+        const Scalar alq = ws.alq_state.get();
+
+        // The THP limit that belongs to the rate of the well at the given one, nothing if the well has no rate at it.
+        auto limit_of_rate_at = [&](const Scalar limit) -> std::optional<Scalar>
+        {
+            ws = ws_start;
+            this->setDynamicThpLimit(limit);
+            this->openWell();
+            this->operability_status_ = operability_start;
+            updatePrimaryVariables(groupStateHelper);
+            bool converged = solveWellForTesting(simulator, groupStateHelper, well_state);
+            if (converged && this->wellIsStopped()) {
+                // Try once more to open the well, as updateWellOperability() does for wells without a network.
+                converged = solveWellForTesting(simulator, groupStateHelper, well_state);
+            }
+            if (!converged || this->wellIsStopped()) {
+                return std::nullopt;
+            }
+
+            // An open well also keeps its rate targets, so solve the well with them. A target of zero says
+            // nothing about what the well can do.
+            const auto ws_tested = ws;
+            auto rates = ws.surface_rates;
+            if (!iterateWellEquations(simulator, simulator.timeStepSize(), groupStateHelper, well_state)
+                || this->wellIsStopped())
+            {
+                return std::nullopt;
+            }
+            if (!this->wellUnderZeroRateTarget(groupStateHelper)) {
+                rates = ws.surface_rates;
+            }
+            ws = ws_tested;
+            return thp_limit_at_rate(rates, alq);
+        };
+
+        // The lowest limit of all rates of the lift table. If the well has no rate at this limit, it has none at all.
+        Scalar limit = thp_limit_at_rate(std::vector<Scalar>(ws.surface_rates.size(), Scalar{0}), alq);
+        {
+            auto rates = ws.surface_rates;
+            this->adaptRatesForVFP(rates);
+            const auto& table = this->vfp_properties_->getProd()->getTable(this->well_ecl_.vfp_table_number());
+            const Scalar flo = std::abs(detail::getFlo(table,
+                                                       rates[FluidSystem::waterPhaseIdx],
+                                                       rates[FluidSystem::oilPhaseIdx],
+                                                       rates[FluidSystem::gasPhaseIdx]));
+            if (flo > 0) {
+                for (const Scalar table_flo : table.getFloAxis()) {
+                    rates = ws.surface_rates;
+                    std::ranges::transform(rates, rates.begin(),
+                                           [scale = table_flo / flo](const Scalar rate) { return scale * rate; });
+                    limit = std::min(limit, thp_limit_at_rate(rates, alq));
+                }
+            }
+        }
+
+        // A higher limit gives a lower rate. So the limit is raised to that of the rate that was found, until
+        // both agree. If this goes too far, the limit lies between two that are known.
+        constexpr Scalar tolerance = 1e-4;
+        constexpr int max_iterations = 50;
+        std::optional<Scalar> too_low, too_high;
+        for (int iteration = 0; iteration < max_iterations; ++iteration) {
+            const auto limit_of_rate = limit_of_rate_at(limit);
+            if (limit_of_rate.has_value() && std::abs(*limit_of_rate - limit) <= tolerance * limit) {
+                return true;
+            }
+            const bool raise = limit_of_rate.has_value() && *limit_of_rate > limit;
+            (raise ? too_low : too_high) = limit;
+            if (!too_low.has_value()) {
+                if (!limit_of_rate.has_value()) {
+                    return false;
+                }
+                limit = *limit_of_rate;
+                continue;
+            }
+            if (too_high.has_value() && *too_high - *too_low <= tolerance * *too_high) {
+                return false;
+            }
+            if (limit_of_rate.has_value() && *limit_of_rate > *too_low
+                && (!too_high.has_value() || *limit_of_rate < *too_high))
+            {
+                limit = *limit_of_rate;
+            } else {
+                limit = (*too_low + *too_high) / 2;
+            }
+        }
+        return false;
     }
 
     template<typename TypeTag>

@@ -633,6 +633,9 @@ namespace Opm {
                                             const double simulationTime,
                                             DeferredLogger& deferred_logger)
     {
+        if (this->schedule()[timeStepIdx].network().active()) {
+            this->network_.updateLeafInflows(timeStepIdx);
+        }
         for (const std::string& well_name : this->getWellsForTesting(timeStepIdx, simulationTime)) {
             this->testWell_(well_name, timeStepIdx, simulationTime, deferred_logger);
         }
@@ -683,13 +686,19 @@ namespace Opm {
             using GLiftEclWells = typename GasLiftGroupInfo<Scalar, IndexTraits>::GLiftEclWells;
             GLiftEclWells ecl_well_map;
             gaslift_.initGliftEclWellMap(well_container_, ecl_well_map);
+            typename WellInterface<TypeTag>::ThpLimitAtRate thp_limit_at_rate;
+            if (this->network_.hasNodeThpLimit(wellEcl, timeStepIdx)) {
+                thp_limit_at_rate = [this, &well, timeStepIdx](const std::vector<Scalar>& rates, const Scalar alq)
+                { return this->network_.thpLimitAtRate(*well, rates, alq, timeStepIdx); };
+            }
             well->wellTesting(simulator_,
                               simulationTime,
                               this->groupStateHelper(),
                               this->wellState(),
                               this->wellTestState(),
                               ecl_well_map,
-                              this->well_open_times_);
+                              this->well_open_times_,
+                              thp_limit_at_rate);
         } catch (const std::exception& e) {
             const std::string msg =
               fmt::format(fmt::runtime("Exception during testing of well: {}. The well will not open.\n"

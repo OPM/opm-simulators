@@ -22,10 +22,11 @@
 */
 /*!
  * \file
- * \brief Test of the THP limit of producers for a given rate, if this limit is the pressure of a network node.
+ * \brief Test of closed producers whose THP limit is the pressure of a network node (WTEST).
  *
- * In NETWORK_WELL_TEST.DATA the pressure of a node is 65 bar without flow, 30 bar at 400 sm3/day,
- * 25 bar at 800 sm3/day and 30 bar at 1200 sm3/day.
+ * In NETWORK_WELL_TEST.DATA the pressure of the reservoir is 250 bar and the wells lose 200 bar in the
+ * tubing. So a well can flow if the pressure of its node is below 50 bar. The pressure of a node is
+ * 65 bar without flow, 30 bar at 400 sm3/day, 25 bar at 800 sm3/day and 30 bar at 1200 sm3/day.
  */
 
 #define BOOST_TEST_MODULE NetworkWellTest
@@ -92,6 +93,27 @@ struct NetworkWellTestFixture
         wellModel().beginTimeStep();
     }
 
+    //! \brief Close all wells for a physical reason, and begin a time step in which only these wells are tested.
+    void testWells(const std::vector<std::string>& names)
+    {
+        for (const auto* name : {"WEAK", "STRONG", "ALONE", "LIMITED"}) {
+            wellModel().wellTestState().close_well(name, Opm::WellTestConfig::Reason::PHYSICAL, simulator->time());
+        }
+        simulator->setTime(simulator->time() + day);
+        for (const auto* name : {"WEAK", "STRONG", "ALONE", "LIMITED"}) {
+            if (std::ranges::find(names, name) == names.end()) {
+                // The next test of a well comes a day after it was closed.
+                wellModel().wellTestState().open_well(name);
+                wellModel().wellTestState().close_well(name, Opm::WellTestConfig::Reason::PHYSICAL, simulator->time());
+            }
+        }
+        wellModel().commitWGState();
+        beginTimeStep();
+    }
+
+    bool isOpen(const std::string& name)
+    { return wellModel().wellState().isOpen(name) && !wellModel().wellTestState().well_is_closed(name); }
+
     //! \brief THP limit in bar of an open well if it produces the given oil rate, in sm3/day
     double limitAtRate(const std::string& name, const double oil_rate, const double lift_gas_rate = 0.0)
     {
@@ -143,6 +165,29 @@ BOOST_AUTO_TEST_CASE(LiftGasChangesTheLimit)
     wellModel().network().updateLeafInflows(/*report_step=*/1);
     BOOST_CHECK_CLOSE(limitAtRate("STRONG", 400.0, 20000.0), 30.0, 1e-6);
     BOOST_CHECK_CLOSE(limitAtRate("ALONE", 400.0, 20000.0), 25.0, 1e-6);
+}
+
+// 39.2 * (50 - pressure) = rate and pressure = 25 + (rate - 800) / 80 give 921 sm3/day at 26.5 bar.
+BOOST_AUTO_TEST_CASE(WellIsOpenedAtThePressureOfItsRate)
+{
+    testWells({"STRONG"});
+    BOOST_CHECK(isOpen("STRONG"));
+}
+
+// At 3.92 * (50 - pressure) sm3/day the pressure of the node is always above 50 bar.
+BOOST_AUTO_TEST_CASE(WellWithoutARateIsRefused)
+{
+    testWells({"WEAK", "ALONE"});
+    BOOST_CHECK(!isOpen("WEAK"));
+    BOOST_CHECK(!isOpen("ALONE"));
+}
+
+// Without its limit of 400 sm3/day the well would flow about 4300 sm3/day. The node pressure is 69 bar at that
+// rate, at 400 sm3/day it is 30 bar and the well has 34 bar.
+BOOST_AUTO_TEST_CASE(PressureIsThatOfTheRateWithAllLimitsOfTheWell)
+{
+    testWells({"LIMITED"});
+    BOOST_CHECK(isOpen("LIMITED"));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
