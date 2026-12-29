@@ -717,6 +717,15 @@ template<class Scalar> class WellContributions;
                            const double simulationTime,
                            DeferredLogger& deferred_logger);
 
+            //! \brief Test the closed wells \p well_names of this rank if there is a production network.
+            //!
+            //! The pressure of a network node depends on all wells that flow. So the wells are tested one after
+            //! the other, on all ranks in the same order, each together with those that have been opened before.
+            void testNetworkWells_(const std::vector<std::string>& well_names,
+                                   const int timeStepIdx,
+                                   const double simulationTime,
+                                   DeferredLogger& deferred_logger);
+
             void calcResvCoeff(const int fipnum,
                                const int pvtreg,
                                const std::vector<Scalar>& production_rates,

@@ -190,4 +190,13 @@ BOOST_AUTO_TEST_CASE(PressureIsThatOfTheRateWithAllLimitsOfTheWell)
     BOOST_CHECK(isOpen("LIMITED"));
 }
 
+// WEAK comes first and is refused. It can flow after STRONG has been opened, ALONE has another pipe.
+BOOST_AUTO_TEST_CASE(RefusedWellIsTestedAgainAfterAnotherIsOpened)
+{
+    testWells({"WEAK", "STRONG", "ALONE"});
+    BOOST_CHECK(isOpen("STRONG"));
+    BOOST_CHECK(isOpen("WEAK"));
+    BOOST_CHECK(!isOpen("ALONE"));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

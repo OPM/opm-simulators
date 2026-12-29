@@ -63,6 +63,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <deque>
 #include <iomanip>
 #include <optional>
 #include <utility>
@@ -633,11 +634,64 @@ namespace Opm {
                                             const double simulationTime,
                                             DeferredLogger& deferred_logger)
     {
+        const auto well_names = this->getWellsForTesting(timeStepIdx, simulationTime);
         if (this->schedule()[timeStepIdx].network().active()) {
-            this->network_.updateLeafInflows(timeStepIdx);
+            this->testNetworkWells_(well_names, timeStepIdx, simulationTime, deferred_logger);
+            return;
         }
-        for (const std::string& well_name : this->getWellsForTesting(timeStepIdx, simulationTime)) {
+        for (const std::string& well_name : well_names) {
             this->testWell_(well_name, timeStepIdx, simulationTime, deferred_logger);
+        }
+    }
+
+    template<typename TypeTag>
+    void
+    BlackoilWellModel<TypeTag>::
+    testNetworkWells_(const std::vector<std::string>& well_names,
+                      const int timeStepIdx,
+                      const double simulationTime,
+                      DeferredLogger& deferred_logger)
+    {
+        // The wells to test are known only on the ranks that have them.
+        const auto& comm = simulator_.vanguard().grid().comm();
+        const auto all_names = this->schedule().wellNames(timeStepIdx);
+        std::vector<int> is_tested(all_names.size());
+        std::ranges::transform(all_names, is_tested.begin(),
+                               [&well_names](const auto& name)
+                               { return static_cast<int>(std::ranges::find(well_names, name) != well_names.end()); });
+        comm.max(is_tested.data(), is_tested.size());
+        std::deque<std::string> closed_wells;
+        for (std::size_t w = 0; w < all_names.size(); ++w) {
+            if (is_tested[w]) {
+                closed_wells.push_back(all_names[w]);
+            }
+        }
+        if (closed_wells.empty()) {
+            return;
+        }
+
+        this->network_.updateLeafInflows(timeStepIdx);
+
+        // A well that is opened changes the node pressures. Those that were refused before are then tested again,
+        // until no more well can be opened.
+        std::size_t refused_since_opening = 0;
+        while (refused_since_opening < closed_wells.size()) {
+            const auto well_name = closed_wells.front();
+            closed_wells.pop_front();
+            bool opened = false;
+            OPM_BEGIN_PARALLEL_TRY_CATCH();
+            if (std::ranges::find(well_names, well_name) != well_names.end()) {
+                this->testWell_(well_name, timeStepIdx, simulationTime, deferred_logger);
+                opened = !this->wellTestState().well_is_closed(well_name);
+            }
+            OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::testNetworkWells_() failed: ", comm);
+            if (comm.max(static_cast<int>(opened))) {
+                refused_since_opening = 0;
+                this->network_.updateLeafInflows(timeStepIdx);
+            } else {
+                closed_wells.push_back(well_name);
+                ++refused_since_opening;
+            }
         }
     }
 
