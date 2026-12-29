@@ -464,6 +464,37 @@ BOOST_AUTO_TEST_CASE(production_pressure_computation)
     BOOST_CHECK_CLOSE(pressures.at("G1"), expected_pressure, 1e-7);
 }
 
+BOOST_AUTO_TEST_CASE(production_pressure_for_other_leaf_inflows)
+{
+    // The pressures can be calculated for another flow into the leaf nodes than the one in the
+    // group state, for example with the rate that a closed well would have.
+    auto s = NetworkSetup{NetworkScenario::Production};
+    using Comm = Dune::Communication<int>;
+    using PressureComputation = NetworkPressureComputation<MockWellModel, VFPProdProperties<double>, Comm>;
+    auto comm = Comm{};
+    auto unit_system = UnitSystem{};
+
+    auto inflows = PressureComputation(s.well_model, s.network, s.vfp_prod_props, unit_system, 0, comm).leafInflows();
+    BOOST_REQUIRE_EQUAL(inflows.size(), 1U);
+    BOOST_REQUIRE_EQUAL(inflows.at("G1").size(), 3U);
+    BOOST_CHECK_CLOSE(inflows.at("G1")[0], sm3PerDay(500.0), 1e-7);
+    BOOST_CHECK_CLOSE(inflows.at("G1")[1], sm3PerDay(500.0), 1e-7);
+    BOOST_CHECK_CLOSE(inflows.at("G1")[2], sm3PerDay(5000.0), 1e-7);
+
+    const auto pressure = [&]
+    {
+        PressureComputation comp(s.well_model, s.network, s.vfp_prod_props, unit_system, 0, comm,
+                                 nullptr, {}, &inflows);
+        return convert::to(comp.run().first.at("G1"), bars);
+    };
+    // The same flow gives the pressure of production_pressure_computation, twice the flow needs more.
+    BOOST_CHECK_CLOSE(pressure(), 31.0, 1e-7);
+    for (auto& rate : inflows.at("G1")) {
+        rate *= 2.0;
+    }
+    BOOST_CHECK_CLOSE(pressure(), 41.0, 1e-7);
+}
+
 BOOST_AUTO_TEST_CASE(production_pressure_computation_gas_water)
 {
     // Without an oil phase the leaf rates have two entries, water and gas.
