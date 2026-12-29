@@ -41,6 +41,7 @@
 #include <opm/simulators/wells/WellState.hpp>
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -480,6 +481,107 @@ auto initSimulatorAtReportStep(const char* filename, const char* test_name, cons
     well_model.beginTimeStep();
     return simulator;
 }
+
+// The wells of GLIFT6.DATA at the start of a report step, between two gas lift optimizations
+// (LIFTOPT item 3). All wells have two increments of lift gas. The wells may be on several ranks.
+class LiftGasToFlow
+{
+public:
+    using TypeTag = Opm::Properties::TTag::TestGliftTypeTag;
+    using GasLift = Opm::BlackoilWellModelGasLift<TypeTag>;
+
+    explicit LiftGasToFlow(const int report_step)
+        : simulator_{initSimulatorAtReportStep<TypeTag>("GLIFT6.DATA", "test_glift6", report_step)}
+        , well_model_{simulator_->problem().wellModel()}
+        , logger_guard_{well_model_.groupStateHelper().pushLogger()}
+        , increment_{simulator_->vanguard().schedule().glo(report_step).gaslift_increment()}
+    {
+        well_model_.calculateExplicitQuantities();
+        well_model_.prepareTimeStep(well_model_.groupStateHelper().deferredLogger());
+        well_model_.updateWellControls(well_model_.groupStateHelper().deferredLogger());
+        for (const auto* name : {"B-1H", "B-2H", "B-3H", "C-1H", "C-2H"}) {
+            setAlq(name, 2.0);
+        }
+    }
+
+    const auto& comm() const { return simulator_->vanguard().grid().comm(); }
+
+    void setAlq(const std::string& name, const double increments)
+    {
+        if (isLocal(name)) {
+            auto& ws = well_model_.wellState().well(name);
+            ws.alq_state.set(increments * increment_);
+            std::ranges::fill(ws.well_potentials, 0.0);
+        }
+    }
+
+    // Stop the well as it could not operate with this lift gas rate.
+    void stop(const std::string& name, const double inoperable_increments)
+    {
+        if (isLocal(name)) {
+            auto& well = wellByName(well_model_.localNonshutWells(), name);
+            well.recordInoperableAlq(inoperable_increments * increment_);
+            well.stopWell();
+        }
+    }
+
+    void open(const std::string& name)
+    {
+        if (isLocal(name)) {
+            wellByName(well_model_.localNonshutWells(), name).openWell();
+        }
+    }
+
+    bool optimize()
+    {
+        return gaslift_.maybeDoGasLiftOptimize(*simulator_, well_model_.localNonshutWells(),
+                                               /*node_pressures=*/{}, /*updatePotentials=*/false,
+                                               well_model_.wellState(), well_model_.groupState(),
+                                               well_model_.groupStateHelper().deferredLogger());
+    }
+
+    void returnLiftGas()
+    {
+        GasLift::returnLiftGasOfStoppedWells(well_model_.localNonshutWells(), well_model_.wellState());
+    }
+
+    double increments(const std::string& name) const
+    {
+        const double alq = isLocal(name) ? well_model_.wellState().well(name).alq_state.get() : 0.0;
+        return comm().max(alq) / increment_;
+    }
+
+    // The sum of the potentials of the well, as sm3/day
+    double potential(const std::string& name) const
+    {
+        double sum = 0.0;
+        if (isLocal(name)) {
+            for (const double rate : well_model_.wellState().well(name).well_potentials) {
+                sum += rate * 86400.0;
+            }
+        }
+        return comm().max(sum);
+    }
+
+    bool isLocal(const std::string& name) const
+    {
+        return std::ranges::any_of(well_model_.localNonshutWells(),
+                                   [&name](const auto& well) { return well->name() == name; });
+    }
+
+    // The time of the last optimization has not changed.
+    bool optimizationTimeUnchanged() const { return gaslift_ == GasLift{/*terminal_output=*/false}; }
+
+private:
+    using Simulator = Opm::GetPropType<TypeTag, Opm::Properties::Simulator>;
+    using WellModel = Opm::BlackoilWellModel<TypeTag>;
+
+    std::unique_ptr<Simulator> simulator_;
+    WellModel& well_model_;
+    decltype(std::declval<WellModel&>().groupStateHelper().pushLogger()) logger_guard_;
+    double increment_;
+    GasLift gaslift_{/*terminal_output=*/false};
+};
 
 } // anonymous namespace
 
@@ -1179,5 +1281,125 @@ BOOST_AUTO_TEST_CASE(StoppedWellWithoutBhpAtThpLimit)
                                                                           summary_state, test_alq).has_value(),
                             "bhp at the THP limit with ALQ " << test_alq);
         BOOST_CHECK(well.wellIsStopped());
+    }
+}
+
+// Between two gas lift optimizations, a stopped well for which WLIFTOPT item 5 is negative gets the
+// first lift gas rate above the one at which it could not operate. The other wells keep theirs, and
+// the time of the next optimization does not change. GLIFT6.DATA, report step 1.
+BOOST_AUTO_TEST_CASE(LiftGasToFlowBetweenOptimizations)
+{
+    LiftGasToFlow wells {1};
+    BOOST_CHECK(!wells.optimize()); // no stopped well
+
+    wells.stop("B-1H", 2.0);
+    wells.stop("B-2H", 4.0); // could not operate with more lift gas than it has now
+    wells.stop("B-3H", 2.0); // WLIFTOPT item 5 is zero
+    BOOST_CHECK(wells.optimize());
+    BOOST_CHECK_CLOSE(wells.increments("B-1H"), 3.0, 1e-8);
+    BOOST_CHECK_CLOSE(wells.increments("B-2H"), 5.0, 1e-8);
+    BOOST_CHECK_CLOSE(wells.increments("B-3H"), 2.0, 1e-8);
+    BOOST_CHECK_CLOSE(wells.increments("C-1H"), 2.0, 1e-8);
+    BOOST_CHECK_CLOSE(wells.increments("C-2H"), 2.0, 1e-8);
+    BOOST_CHECK_GT(wells.potential("B-1H"), 0.0);
+    BOOST_CHECK(wells.optimizationTimeUnchanged());
+
+    // no more lift gas while the well has not been found unable to operate with it
+    BOOST_CHECK(!wells.optimize());
+    BOOST_CHECK_CLOSE(wells.increments("B-1H"), 3.0, 1e-8);
+}
+
+// A well that is stopped again with the lift gas it got has the lift gas and the potentials from
+// before, and the next rate is tried from there. A well that flows keeps them. GLIFT6.DATA, report
+// step 1.
+BOOST_AUTO_TEST_CASE(LiftGasToFlowIsReturned)
+{
+    LiftGasToFlow wells {1};
+    wells.stop("B-1H", 2.0);
+    wells.stop("C-1H", 2.0);
+    BOOST_REQUIRE(wells.optimize());
+    BOOST_REQUIRE_GT(wells.potential("B-1H"), 0.0);
+    wells.open("C-1H");
+    wells.stop("B-1H", 3.0);
+    wells.returnLiftGas();
+    BOOST_CHECK_CLOSE(wells.increments("B-1H"), 2.0, 1e-8);
+    BOOST_CHECK_EQUAL(wells.potential("B-1H"), 0.0);
+    BOOST_CHECK_CLOSE(wells.increments("B-2H"), 2.0, 1e-8);
+    BOOST_CHECK_CLOSE(wells.increments("C-1H"), 3.0, 1e-8);
+    BOOST_CHECK_GT(wells.potential("C-1H"), 0.0);
+
+    BOOST_CHECK(wells.optimize());
+    BOOST_CHECK_CLOSE(wells.increments("B-1H"), 4.0, 1e-8);
+
+    // the maximum lift gas rate of the well is 12 increments
+    wells.stop("B-1H", 13.0);
+    wells.returnLiftGas();
+    BOOST_CHECK(!wells.optimize());
+    BOOST_CHECK_CLOSE(wells.increments("B-1H"), 2.0, 1e-8);
+    BOOST_CHECK_EQUAL(wells.potential("B-1H"), 0.0);
+}
+
+// If the lift gas of the group is not enough for all stopped wells, the well with the largest
+// weighting factor (WLIFTOPT item 4) is first. A well that needs more than is left gets none, and the
+// next one is tried. GLIFT6.DATA, report step 2: 11.2 increments for PLAT-A.
+BOOST_AUTO_TEST_CASE(LiftGasToFlowGroupLimit)
+{
+    LiftGasToFlow wells {2};
+    wells.setAlq("C-2H", 1.0);
+    // 9 increments are used, 2.2 are left
+    wells.stop("B-1H", 2.0); // needs 1, weighting factor 1.0
+    wells.stop("B-2H", 4.0); // needs 3, weighting factor 1.5
+    wells.stop("C-1H", 2.0); // needs 1, weighting factor 1.2
+    BOOST_CHECK(wells.optimize());
+    BOOST_CHECK_CLOSE(wells.increments("B-1H"), 3.0, 1e-8);
+    BOOST_CHECK_CLOSE(wells.increments("B-2H"), 2.0, 1e-8);
+    BOOST_CHECK_CLOSE(wells.increments("C-1H"), 3.0, 1e-8);
+    BOOST_CHECK_EQUAL(wells.potential("B-2H"), 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(LiftGasToFlowWeightingFactors)
+{
+    LiftGasToFlow wells {2};
+    // 10 increments are used, 1.2 are left
+    wells.stop("B-1H", 2.0);
+    wells.stop("C-1H", 2.0);
+    if (wells.comm().size() > 1) {
+        // the test needs the two wells on different ranks
+        BOOST_REQUIRE(!(wells.isLocal("B-1H") && wells.isLocal("C-1H")));
+    }
+    BOOST_CHECK(wells.optimize());
+    BOOST_CHECK_CLOSE(wells.increments("B-1H"), 2.0, 1e-8);
+    BOOST_CHECK_CLOSE(wells.increments("C-1H"), 3.0, 1e-8);
+}
+
+// The gas that the well produces with the lift gas counts for GLIFTOPT item 3.
+// GLIFT6.DATA, report step 3: 2.0E5 sm3/day for B1, 1.0E7 for C1.
+BOOST_AUTO_TEST_CASE(LiftGasToFlowTotalGasLimit)
+{
+    LiftGasToFlow wells {3};
+    wells.stop("B-1H", 2.0);
+    wells.stop("C-1H", 2.0);
+    BOOST_CHECK(wells.optimize());
+    BOOST_CHECK_CLOSE(wells.increments("B-1H"), 2.0, 1e-8);
+    BOOST_CHECK_CLOSE(wells.increments("C-1H"), 3.0, 1e-8);
+    BOOST_CHECK_EQUAL(wells.potential("B-1H"), 0.0);
+}
+
+// The efficiency factor of a group counts for the groups above it, not for the group itself.
+// GLIFT6.DATA, efficiency factor of B1 0.5. Report step 4: 7 increments are used of 7.7 for PLAT-A,
+// the well adds 0.5. Report step 5: 6 increments are used of 6.7 for B1, the well adds 1.
+BOOST_AUTO_TEST_CASE(LiftGasToFlowEfficiencyFactors)
+{
+    {
+        LiftGasToFlow wells {4};
+        wells.stop("B-1H", 2.0);
+        BOOST_CHECK(wells.optimize());
+        BOOST_CHECK_CLOSE(wells.increments("B-1H"), 3.0, 1e-8);
+    }
+    {
+        LiftGasToFlow wells {5};
+        wells.stop("B-1H", 2.0);
+        BOOST_CHECK(!wells.optimize());
+        BOOST_CHECK_CLOSE(wells.increments("B-1H"), 2.0, 1e-8);
     }
 }
