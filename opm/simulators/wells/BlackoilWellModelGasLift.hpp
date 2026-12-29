@@ -130,7 +130,20 @@ public:
                                 GroupState<Scalar>& groupState,
                                 DeferredLogger& deferred_logger);
 
+    //! Wells that are stopped again get back the lift gas and the potentials from before they got
+    //! more lift gas between two optimizations.
+    static void returnLiftGasOfStoppedWells(const std::vector<WellInterfacePtr>& well_container,
+                                            WellStateType& well_state);
+
 private:
+    // Give stopped wells for which WLIFTOPT item 5 is negative enough lift gas to flow. Returns
+    // the number of wells on this rank that got lift gas.
+    int giveLiftGasToStoppedWells(const Simulator& simulator,
+                                  const std::vector<WellInterfacePtr>& well_container,
+                                  WellStateType& wellState,
+                                  GroupState<Scalar>& groupState,
+                                  DeferredLogger& deferred_logger);
+
     void gasLiftOptimizationStage1(const Simulator& simulator,
                                    const std::vector<WellInterfacePtr>& well_container,
                                    WellStateType& wellState,

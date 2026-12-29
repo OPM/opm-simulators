@@ -264,6 +264,20 @@ initialize()
 }
 
 template<typename Scalar, typename IndexTraits>
+bool GasLiftGroupInfo<Scalar, IndexTraits>::
+liftGasLimitExceeded(const std::string& well_name)
+{
+    return std::ranges::any_of(getWellGroups(well_name), [this](const auto& group) {
+        const auto& group_name = group.first;
+        const auto max_alq = maxAlq(group_name);
+        const auto max_total_gas = maxTotalGasRate(group_name);
+        const Scalar alq = alqRate(group_name);
+        return (max_alq && alq > *max_alq) ||
+               (max_total_gas && alq + gasRate(group_name) > *max_total_gas);
+    });
+}
+
+template<typename Scalar, typename IndexTraits>
 std::optional<Scalar>
 GasLiftGroupInfo<Scalar, IndexTraits>::
 liquidTarget(const std::string& group_name) const

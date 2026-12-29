@@ -111,6 +111,11 @@ public:
                                                  bool increase,
                                                  bool debug_output = true) const;
 
+    //! Give the well the smallest number of additional ALQ increments with which it can flow.
+    //! Returns false, and changes nothing, if it cannot flow with the maximum ALQ, or if its ALQ
+    //! is fixed.
+    bool increaseALQtoFlow();
+
     std::unique_ptr<GasLiftWellState<Scalar>> runOptimize(const int iteration_idx);
 
     std::pair<Scalar, bool> wellTestALQ();

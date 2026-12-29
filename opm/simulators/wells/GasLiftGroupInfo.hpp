@@ -97,6 +97,8 @@ public:
     bool hasGroup(const std::string& group_name) const;
     bool hasWell(const std::string& well_name);
     void initialize();
+    //! Whether a group of the well has more lift gas, or more lift gas and produced gas, than GLIFTOPT allows.
+    bool liftGasLimitExceeded(const std::string& well_name);
     std::optional<Scalar> liquidTarget(const std::string& group_name) const;
     std::optional<Scalar> maxAlq(const std::string& group_name);
     std::optional<Scalar> maxTotalGasRate(const std::string& group_name);
