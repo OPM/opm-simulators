@@ -548,6 +548,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_linearleastsquares.cpp
   tests/test_LogOutputHelper.cpp
   tests/test_milu.cpp
+  tests/test_msw_opening.cpp
   tests/test_multmatrixtransposed.cpp
   tests/test_networkpressure.cpp
   tests/test_nonnc.cpp
@@ -772,6 +773,7 @@ list (APPEND TEST_DATA_FILES
   tests/include/comp_explicit_runspec.inc
   tests/include/comp_explicit_schedule.inc
   tests/include/comp_explicit_water.inc
+  tests/MSW_OPENING.DATA
   tests/SOURCE_ENERGY.DATA
   tests/VFPPROD1
   tests/VFPPROD2
