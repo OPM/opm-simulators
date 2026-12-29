@@ -212,7 +212,7 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::StrictInnerIterWells>
         ("Number of inner well iterations with strict tolerance");
     Parameters::Register<Parameters::DampInnerWellIterationsUnderThp>
-        ("Damp the inner iterations of standard wells under THP control, "
+        ("Damp the inner iterations of wells under THP control, "
          "such that they find the stable solution more often");
     Parameters::Register<Parameters::StrictOuterIterWells>
         ("Number of newton iterations for which wells are checked with strict tolerance");

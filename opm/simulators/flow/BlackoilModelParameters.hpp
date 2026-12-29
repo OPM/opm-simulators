@@ -269,7 +269,7 @@ public:
     /// Strict inner iteration number for wells
     int strict_inner_iter_wells_;
 
-    /// Whether to damp the inner iterations of standard wells under THP control, see WellSolveDamping
+    /// Whether to damp the inner iterations of wells under THP control, see WellSolveDamping
     bool damp_inner_well_iterations_under_thp_;
 
     /// Newton iteration where wells are stricly convergent
