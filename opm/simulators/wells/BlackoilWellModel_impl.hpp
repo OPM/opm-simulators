@@ -674,6 +674,7 @@ namespace Opm {
 
         // A well that is opened changes the node pressures. Those that were refused before are then tested again,
         // until no more well can be opened.
+        bool any_opened = false;
         std::size_t refused_since_opening = 0;
         while (refused_since_opening < closed_wells.size()) {
             const auto well_name = closed_wells.front();
@@ -686,12 +687,18 @@ namespace Opm {
             }
             OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::testNetworkWells_() failed: ", comm);
             if (comm.max(static_cast<int>(opened))) {
+                any_opened = true;
                 refused_since_opening = 0;
                 this->network_.updateLeafInflows(timeStepIdx);
             } else {
                 closed_wells.push_back(well_name);
                 ++refused_since_opening;
             }
+        }
+
+        // The time step starts with the node pressures at which the wells have been opened.
+        if (any_opened) {
+            this->network_.setPressuresFromLeafInflows(timeStepIdx);
         }
     }
 

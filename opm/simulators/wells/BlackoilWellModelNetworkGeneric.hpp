@@ -173,6 +173,10 @@ public:
                           const Scalar alq,
                           const int report_step) const;
 
+    //! \brief Set the node pressures of the production network to those of the flow in the last call of
+    //!        updateLeafInflows().
+    void setPressuresFromLeafInflows(const int report_step);
+
     /// Checks if network is active (at least one network well on prediction).
     void updateActiveState(const int report_step);
 

@@ -114,6 +114,17 @@ struct NetworkWellTestFixture
     bool isOpen(const std::string& name)
     { return wellModel().wellState().isOpen(name) && !wellModel().wellTestState().well_is_closed(name); }
 
+    //! \brief Oil production in sm3/day
+    double oilRate(const std::string& name)
+    {
+        const auto oil_pos = FluidSystem::canonicalToActivePhaseIdx(FluidSystem::oilPhaseIdx);
+        return -wellModel().wellState().well(name).surface_rates[oil_pos] * day;
+    }
+
+    //! \brief Pressure of a node in bar
+    double nodePressure(const std::string& name)
+    { return wellModel().network().nodePressures().at(name) / barsa; }
+
     //! \brief THP limit in bar of an open well if it produces the given oil rate, in sm3/day
     double limitAtRate(const std::string& name, const double oil_rate, const double lift_gas_rate = 0.0)
     {
@@ -172,6 +183,9 @@ BOOST_AUTO_TEST_CASE(WellIsOpenedAtThePressureOfItsRate)
 {
     testWells({"STRONG"});
     BOOST_CHECK(isOpen("STRONG"));
+    BOOST_CHECK_CLOSE(oilRate("STRONG"), 921.0, 0.5);
+    BOOST_CHECK_CLOSE(nodePressure("G1"), 26.5, 0.5);
+    BOOST_CHECK_CLOSE(nodePressure("G2"), 65.0, 1e-6);
 }
 
 // At 3.92 * (50 - pressure) sm3/day the pressure of the node is always above 50 bar.
@@ -188,6 +202,8 @@ BOOST_AUTO_TEST_CASE(PressureIsThatOfTheRateWithAllLimitsOfTheWell)
 {
     testWells({"LIMITED"});
     BOOST_CHECK(isOpen("LIMITED"));
+    BOOST_CHECK_CLOSE(oilRate("LIMITED"), 400.0, 0.1);
+    BOOST_CHECK_CLOSE(nodePressure("G3"), 30.0, 0.1);
 }
 
 // WEAK comes first and is refused. It can flow after STRONG has been opened, ALONE has another pipe.
@@ -197,6 +213,8 @@ BOOST_AUTO_TEST_CASE(RefusedWellIsTestedAgainAfterAnotherIsOpened)
     BOOST_CHECK(isOpen("STRONG"));
     BOOST_CHECK(isOpen("WEAK"));
     BOOST_CHECK(!isOpen("ALONE"));
+    BOOST_CHECK_GT(oilRate("WEAK"), 80.0);
+    BOOST_CHECK_CLOSE(nodePressure("G1"), 27.6, 0.5);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

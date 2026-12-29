@@ -689,6 +689,29 @@ thpLimitAtRate(const WellInterfaceGeneric<Scalar,IndexTraits>& well,
 
 template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+setPressuresFromLeafInflows(const int report_step)
+{
+    const auto& network = well_model_.schedule()[report_step].network();
+    if (!network.active()) {
+        return;
+    }
+    auto result = this->computePressures(network,
+                                         *well_model_.getVFPProperties().getProd(),
+                                         well_model_.schedule().getUnits(),
+                                         report_step,
+                                         well_model_.comm(),
+                                         &this->leaf_inflows_);
+    for (const auto& [node, pressure] : result.node_pressures) {
+        if (result.invalid_nodes.count(node) == 0) {
+            this->nodePressures(productionNetworkDomain())[node] = pressure;
+        }
+    }
+    this->invalidNodes(productionNetworkDomain()) = std::move(result.invalid_nodes);
+    this->syncLegacyProductionState_();
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
 setNodePressureOverrides(std::map<std::string, Scalar> overrides)
 {
     this->node_pressure_overrides_ = std::move(overrides);
