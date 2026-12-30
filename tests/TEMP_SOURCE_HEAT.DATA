@@ -1,0 +1,133 @@
+-- This deck is used by test_temp_source_heat.cpp.
+-- Black oil with TEMP, nine cells without neighbours and with different
+-- pressures and temperatures. Cells 1 to 3 have a Fetkovich aquifer: one that
+-- gives water and has a temperature, one that gives water and has none, and one
+-- that takes water. Cell 4 has a Carter-Tracy aquifer that gives water. Cells 5
+-- and 6 have constant flux aquifers that give and take water. Cells 7 to 9 have
+-- SOURCE records: water in with a temperature, oil out, and gas in with a
+-- temperature together with water in with a heat rate.
+RUNSPEC
+
+DIMENS
+ 17 1 1 /
+
+OIL
+GAS
+WATER
+TEMP
+METRIC
+
+TABDIMS
+/
+
+AQUDIMS
+ 2* 1* 1* 6 1 /
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 17*10 /
+DY
+ 17*10 /
+DZ
+ 17*5 /
+TOPS
+ 17*1000 /
+ACTNUM
+ 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 /
+PORO
+ 17*0.3 /
+PERMX
+ 17*1000 /
+PERMY
+ 17*1000 /
+PERMZ
+ 17*100 /
+THCROCK
+ 17*250 /
+THCOIL
+ 17*12 /
+THCGAS
+ 17*4 /
+THCWATER
+ 17*50 /
+
+PROPS
+
+PVTW
+ 100 1.0 4.0E-5 1.0 0.0 /
+PVDO
+  50 1.05 1.0
+ 300 1.00 1.1 /
+PVDG
+  50 0.020 0.013
+ 300 0.004 0.020 /
+SWOF
+ 0.1 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+SGOF
+ 0.0 0.0 1.0 0.0
+ 0.9 1.0 0.0 0.0 /
+
+SPECHEAT
+ 0    2.0 4.18 1.0
+ 100  2.2 4.22 1.1 /
+
+SPECROCK
+ 0    2300
+ 100  2300 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 100 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 100 1* 105 1* 110 1* 115 1* 120 1* 125 1* 130 1* 135 1* 140 /
+SWAT
+ 17*0.6 /
+SGAS
+ 17*0.2 /
+TEMPI
+ 60 1* 55 1* 50 1* 45 1* 40 1* 35 1* 30 1* 25 1* 20 /
+
+AQUFETP
+ 1 1000 150 1E6 1E-4 5 1 1* 80 /
+ 2 1000 150 1E6 1E-4 5 1 /
+ 3 1000  60 1E6 1E-4 5 1 1* 80 /
+/
+AQUCT
+ 4 1000 150 100 0.25 1E-4 100 30 360 1 1 1* 80 /
+/
+AQUFLUX
+ 5  0.4 1* 80 /
+ 6 -0.4 1* 80 /
+/
+AQUANCON
+ 1  1  1 1 1 1 1 'J-' /
+ 2  3  3 1 1 1 1 'J-' /
+ 3  5  5 1 1 1 1 'J-' /
+ 4  7  7 1 1 1 1 'J-' /
+ 5  9  9 1 1 1 1 'J-' /
+ 6 11 11 1 1 1 1 'J-' /
+/
+
+SCHEDULE
+
+SOURCE
+ 13 1 1 'WATER'  50000 1* 80 /
+ 15 1 1 'OIL'   -40000 /
+ 17 1 1 'GAS'     1000 1* 80 /
+ 17 1 1 'WATER'  30000 2E6 /
+/
+
+TSTEP
+ 1 /
+
+END

@@ -378,6 +378,10 @@ endfunction()
 #                  order of slave_filenames
 #   - master_procs: number of processes of the master (optional, default 1)
 #   - mpiexec: MPI launcher (optional, default MPIEXEC_EXECUTABLE)
+#   - reference_subdir: sub-directory of the reference directory that holds
+#                       this test's reference files (optional). Needed when
+#                       several masters in one case directory spawn the same
+#                       slave decks, whose results then differ per master.
 #
 # Details:
 #   - This test class runs a reservoir coupling simulation, where the
@@ -385,7 +389,9 @@ endfunction()
 #     output to reference files. The reference files of all decks live in
 #     one directory, ${dir}/opm-simulation-reference/<simulator>, since a
 #     slave's results from a coupled run differ from those of its deck run
-#     on its own.
+#     on its own. When reference_subdir is given, they live in the
+#     sub-directory ${dir}/opm-simulation-reference/<simulator>/<reference_subdir>
+#     instead.
 function(add_test_compare_rescoup_simulation)
   set(oneValueArgs
     CASENAME
@@ -399,6 +405,7 @@ function(add_test_compare_rescoup_simulation)
     MASTER_DIR
     MASTER_PROCS
     MPIEXEC
+    REFERENCE_SUBDIR
   )
   # SHARED_DIRS: directories, relative to OPM_TESTS_ROOT, with data files that the case shares
   # with other cases.  They are copied next to the copy of the case directory.
@@ -437,6 +444,13 @@ function(add_test_compare_rescoup_simulation)
     set(PARAM_SIMULATOR ${PARAM_DEV_SIMULATOR})
   endif()
 
+  set(reference_subdir_arg)
+  set(reference_subdir_prop)
+  if(PARAM_REFERENCE_SUBDIR)
+    set(reference_subdir_arg -g ${PARAM_REFERENCE_SUBDIR})
+    set(reference_subdir_prop REFERENCE_SUBDIR ${PARAM_REFERENCE_SUBDIR})
+  endif()
+
   if(MPIEXEC_MAX_NUMPROCS GREATER_EQUAL mpi_procs)
     # Local computer system can run the master and all slave ranks at once.
     set(TEST_NAME compareRescoupFiles_${PARAM_SIMULATOR}+${PARAM_FILENAME})
@@ -461,6 +475,7 @@ function(add_test_compare_rescoup_simulation)
         -x ${PARAM_MPIEXEC}
         -n ${PARAM_MASTER_PROCS}
         -u ${reference_simulator}
+        ${reference_subdir_arg}
         ${shared_dir_args}
       TEST_ARGS
         ${PARAM_TEST_ARGS}
@@ -474,7 +489,8 @@ function(add_test_compare_rescoup_simulation)
                          SIMULATOR ${PARAM_SIMULATOR}
                          REFERENCE_SIMULATOR ${reference_simulator}
                          TESTNAME ${PARAM_CASENAME}
-                         PROCESSORS ${mpi_procs})
+                         PROCESSORS ${mpi_procs}
+                         ${reference_subdir_prop})
   endif()
 endfunction()
 
@@ -765,6 +781,37 @@ add_test_runSimulator(
     --enable-vtk-output=true
 )
 
+# Analytic true-IMPES weights in two-phase models (oil-water and gas-water).
+add_test_runSimulator(
+  CASENAME
+    spe1case2_2p_cpr_trueimpesanalytic
+  FILENAME
+    SPE1CASE2_2P
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  DIR
+    spe1
+  TEST_ARGS
+    --linear-solver=cpr_trueimpesanalytic
+)
+
+add_test_runSimulator(
+  CASENAME
+    spe1case2_gaswater_cpr_trueimpesanalytic
+  FILENAME
+    SPE1CASE2_GASWATER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater
+  DIR
+    spe1
+  TEST_ARGS
+    --linear-solver=cpr_trueimpesanalytic
+)
+
 add_test_runSimulator(
   CASENAME
     spe1case1_carfin_gr
@@ -947,6 +994,49 @@ if(MPI_FOUND)
     runSimulator/comp_explicit_swat_flash_failure_parallel
     PROPERTIES
       PASS_REGULAR_EXPRESSION "FlowProblemComp::normalizeExplicitSwat_\\(\\) failed"
+      TIMEOUT 60
+  )
+endif()
+
+# Type-1 equilibration leaves the four cells in the COMPVD row gap two-phase,
+# and the check of the initial flash must report them, also when two ranks
+# split the column. The shares are left out, since they follow the flash
+# numerics more closely than the depths do.
+set(comp_equil_two_phase_warning_regex
+    "cells between 2576\\.50 m and 2591\\.50 m split into gas and liquid")
+add_test_runSimulator(
+  CASENAME
+    comp_equil_two_phase_warning
+  FILENAME
+    EQUIL_1D_COMPVD_WATER_GASCAP_ROW_GAP
+  SIMULATOR
+    flow_comp
+  DIR
+    compositional/equilibration
+)
+set_tests_properties(
+  runSimulator/comp_equil_two_phase_warning
+  PROPERTIES
+    PASS_REGULAR_EXPRESSION "${comp_equil_two_phase_warning_regex}"
+)
+
+if(MPI_FOUND)
+  add_test_runSimulator(
+    CASENAME
+      comp_equil_two_phase_warning_parallel
+    FILENAME
+      EQUIL_1D_COMPVD_WATER_GASCAP_ROW_GAP
+    SIMULATOR
+      flow_comp
+    DIR
+      compositional/equilibration
+    PROCS
+      2
+  )
+  set_tests_properties(
+    runSimulator/comp_equil_two_phase_warning_parallel
+    PROPERTIES
+      PASS_REGULAR_EXPRESSION "${comp_equil_two_phase_warning_regex}"
       TIMEOUT 60
   )
 endif()

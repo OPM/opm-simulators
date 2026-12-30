@@ -38,6 +38,8 @@
 #include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquiferCell.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/EclipseState/Runspec.hpp>
+#include <opm/input/eclipse/EclipseState/SimulationConfig/RockConfig.hpp>
+#include <opm/input/eclipse/EclipseState/SimulationConfig/SimulationConfig.hpp>
 #include <opm/input/eclipse/EclipseState/SummaryConfig/SummaryConfig.hpp>
 
 #include <opm/input/eclipse/Python/Python.hpp>
@@ -137,6 +139,7 @@ FlowGenericVanguard::FlowGenericVanguard(SimulationModelParams&& params)
 
     ownersFirst_ = Parameters::Get<Parameters::OwnerCellsFirst>();
     edgeConformal_ = Parameters::Get<Parameters::EdgeConformal>();
+    minpvMergeCells_ = Parameters::Get<Parameters::MinpvMergeCells>();
 
 #if HAVE_MPI
     numOverlap_ = Parameters::Get<Parameters::NumOverlap>();
@@ -208,7 +211,8 @@ void FlowGenericVanguard::defineSimulationModel(SimulationModelParams&& params)
     summaryState_ = std::move(params.summaryState_);
 }
 
-void FlowGenericVanguard::readDeck(const std::string& filename, const std::string& ignoredKeywords)
+void FlowGenericVanguard::readDeck(const std::string& filename, const std::string& ignoredKeywords,
+                                   const std::string& parsingStrictness)
 {
     Dune::Timer setupTimer;
     setupTimer.start();
@@ -221,7 +225,7 @@ void FlowGenericVanguard::readDeck(const std::string& filename, const std::strin
                   modelParams_.actionState_,
                   modelParams_.wtestState_,
                   modelParams_.eclSummaryConfig_,
-                  nullptr, "normal", "normal", "100", ignoredKeywords, false, false, false, {},
+                  nullptr, parsingStrictness, "normal", "100", ignoredKeywords, false, false, false, {},
                   /*slaveMode=*/false);
     modelParams_.setupTime_ = setupTimer.stop();
 }
@@ -307,6 +311,48 @@ void FlowGenericVanguard::updateOutputDir_(std::string outputDir,
     ioConfig.setEclCompatibleRST(enableEclCompatFile);
 }
 
+void FlowGenericVanguard::checkDualContinuumSupport(const EclipseState& eclState)
+{
+    if (!eclState.runspec().porosityModel().dualContinuum()) {
+        return;
+    }
+
+    const auto& config = eclState.getSimulationConfig();
+    const char* keyword = config.isThermal() ? "THERMAL"
+        : config.isDiffusive() ? "DIFFUSE"
+        : config.rock_config().dispersion() ? "DISPERC"
+        : nullptr;
+    if (keyword) {
+        OPM_THROW(std::runtime_error,
+                  std::string{keyword} + " cannot be combined with DUALPORO or DUALPERM: the "
+                  "matrix-fracture coupling is a transmissibility only, it has no heat conduction, "
+                  "diffusion or dispersion.");
+    }
+
+    if (eclState.runspec().porosityModel().gravityDrainage() != PorosityModel::GravityDrainage::None) {
+        if (!eclState.runspec().phases().active(Phase::OIL)) {
+            OPM_THROW(std::runtime_error,
+                      "GRAVDR needs an oil phase: the gravity drainage heads of the dual-porosity "
+                      "model are water-oil and gas-oil.");
+        }
+        if (eclState.getInitConfig().restartRequested()) {
+            OPM_THROW(std::runtime_error,
+                      "GRAVDR cannot be used in a restarted run (RESTART): the gravity drainage of "
+                      "the dual-porosity model needs the initial saturations of the original run, "
+                      "which the restart file does not hold.");
+        }
+    }
+}
+
+void FlowGenericVanguard::refuseDualContinuum(const EclipseState& eclState, const std::string& gridName)
+{
+    if (eclState.runspec().porosityModel().dualContinuum()) {
+        OPM_THROW(std::runtime_error,
+                  "DUALPORO and DUALPERM cannot be run on the " + gridName + ": only the CpGrid "
+                  "builds the dual grid.");
+    }
+}
+
 void FlowGenericVanguard::init()
 {
     // Make proper case name.
@@ -345,6 +391,7 @@ void FlowGenericVanguard::init()
         this->defineSimulationModel(std::move(this->modelParams_));
     }
 
+    checkDualContinuumSupport(*this->eclState_);
 
     if (!this->summaryState_) {
         this->summaryState_ = std::make_unique<SummaryState>
@@ -480,6 +527,9 @@ void FlowGenericVanguard::registerParameters_()
         ("Order cells owned by rank before ghost/overlap cells.");
     Parameters::Register<Parameters::EdgeConformal>
         ("Edge conformal cornerpoint processing.");
+    Parameters::Register<Parameters::MinpvMergeCells>
+        ("Merge the cells that MINPV removes into the cell below, instead of collapsing them and connecting the cells "
+         "above and below (only for PolyhedralGrid).");
 
 #if HAVE_MPI
     Parameters::Register<Parameters::AddCorners>

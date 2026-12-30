@@ -19,6 +19,8 @@
 #ifndef OPM_SYSTEMPRECONDITIONER_HEADER_INCLUDED
 #define OPM_SYSTEMPRECONDITIONER_HEADER_INCLUDED
 
+#include <opm/simulators/linalg/system/SystemCprwPressureStage.hpp>
+#include <opm/simulators/linalg/system/SystemTypes.hpp>
 #include <opm/simulators/linalg/FlexibleSolver.hpp>
 #include <opm/simulators/linalg/PreconditionerWithUpdate.hpp>
 #include <opm/simulators/linalg/PropertyTree.hpp>
@@ -40,16 +42,6 @@
 #include <type_traits>
 
 namespace Opm {
-
-// Reservoir operator/comm types used as template arguments.
-template<typename Scalar>
-using SeqResOperator = Dune::MatrixAdapter<RRMatrix<Scalar>, ResVector<Scalar>, ResVector<Scalar>>;
-
-#if HAVE_MPI
-using ParResComm = Dune::OwnerOverlapCopyCommunication<int, int>;
-template<typename Scalar>
-using ParResOperator = Dune::OverlappingSchwarzOperator<RRMatrix<Scalar>, ResVector<Scalar>, ResVector<Scalar>, ParResComm>;
-#endif
 
 // Preconditioner for the coupled reservoir-well system.
 //
@@ -441,11 +433,7 @@ private:
         initWellSolver();
     }
 
-    void initWorkVectors()
-    {
-        resizeReservoirWorkVectors();
-        resizeWellWorkVectors();
-    }
+    void initWorkVectors();
 
     void resizeReservoirWorkVectors()
     {

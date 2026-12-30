@@ -38,7 +38,6 @@
 #include <opm/material/constraintsolvers/SaturationPressure.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
-#include <opm/input/eclipse/EclipseState/Compositional/CompositionalConfig.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/EclipseState/InitConfig/Equil.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/CompvdTable.hpp>
@@ -49,6 +48,8 @@
 #include <opm/input/eclipse/EclipseState/Tables/ZmfvdTable.hpp>
 #include <opm/input/eclipse/Units/Units.hpp>
 
+#include <opm/simulators/flow/equil/EquilCompReport.hpp>
+#include <opm/simulators/flow/equil/EquilibrationHelpers_impl.hpp>
 #include <opm/simulators/flow/equil/PressureFunction.hpp>
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/ParallelCommunication.hpp>
@@ -69,6 +70,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -102,12 +104,12 @@ public:
     EosDensityODE(CompositionFunction composition,
                   const TabulatedFunction& tempVdTable,
                   const unsigned phaseIdx,
-                  const CompositionalConfig::EOSType eosType,
+                  const unsigned eosRegion,
                   const Scalar normGrav)
         : composition_(std::move(composition))
         , tempVdTable_(tempVdTable)
         , phaseIdx_(phaseIdx)
-        , eosType_(eosType)
+        , eosRegion_(eosRegion)
         , g_(normGrav)
     {}
 
@@ -125,7 +127,7 @@ public:
             fs.setMoleFraction(phaseIdx_, compIdx, z[compIdx]);
         }
 
-        typename FluidSystem::template ParameterCache<Scalar> paramCache(eosType_);
+        typename FluidSystem::template ParameterCache<Scalar> paramCache(eosRegion_);
         paramCache.updatePhase(fs, phaseIdx_);
 
         return FluidSystem::density(fs, paramCache, phaseIdx_) * g_;
@@ -135,7 +137,7 @@ private:
     CompositionFunction composition_;
     const TabulatedFunction& tempVdTable_;
     unsigned phaseIdx_;
-    CompositionalConfig::EOSType eosType_;
+    unsigned eosRegion_;
     Scalar g_;
 };
 
@@ -149,11 +151,11 @@ public:
     using TabulatedFunction = Tabulated1DFunction<Scalar>;
 
     WaterDensityODE(const TabulatedFunction& tempVdTable,
-                    const CompositionalConfig::EOSType eosType,
+                    const unsigned eosRegion,
                     const unsigned pvtRegion,
                     const Scalar normGrav)
         : tempVdTable_(tempVdTable)
-        , eosType_(eosType)
+        , eosRegion_(eosRegion)
         , pvtRegion_(pvtRegion)
         , g_(normGrav)
     {}
@@ -165,15 +167,15 @@ public:
         fs.setTemperature(evalDepthTable(tempVdTable_, depth));
         fs.setPressure(FluidSystem::waterPhaseIdx, press);
 
-        typename FluidSystem::template ParameterCache<Scalar> paramCache(eosType_);
-        paramCache.setRegionIndex(pvtRegion_);
+        typename FluidSystem::template ParameterCache<Scalar> paramCache(eosRegion_);
+        paramCache.setPvtRegionIndex(pvtRegion_);
 
         return FluidSystem::density(fs, paramCache, FluidSystem::waterPhaseIdx) * g_;
     }
 
 private:
     const TabulatedFunction& tempVdTable_;
-    CompositionalConfig::EOSType eosType_;
+    unsigned eosRegion_;
     unsigned pvtRegion_;
     Scalar g_;
 };
@@ -195,7 +197,8 @@ private:
  *    table uses one EOS root throughout the region. When the gas-oil contact
  *    lies inside such a region, the composition must vary over the region for
  *    the downstream flash to label phases correctly. A COMPVD table naming
- *    both phases instead defines separate gas and liquid zones; the zone
+ *    both phases instead integrates a gas zone above the effective contact with
+ *    the gas root and a liquid zone below it with the liquid root; the zone
  *    containing the datum is anchored at the datum pressure and the other at
  *    the contact;
  *  - type 3: the table provides the liquid composition below the gas-oil
@@ -205,11 +208,23 @@ private:
  *    the COMPVD vapour rows when present, or the equilibrium vapour composition
  *    of the contact liquid otherwise.
  *
- * The COMPVD phase column selects the EOS root. If its rows name both phases,
- * the vapour rows define the gas zone above the gas-oil contact and the liquid
- * rows define the liquid zone below it. For type 1 a contact outside the gap
- * between the last vapour row and the first liquid row moves to the nearest
- * edge of that gap.
+ * With EQUIL item 10 = 1, a COMPVD table naming one phase uses that phase's
+ * EOS root. If it names both phases, all rows give the total composition,
+ * interpolated also across the gap between the last vapour and first liquid
+ * rows. The gas-oil contact selects the root within that gap; if it lies
+ * outside, the effective phase boundary moves to the nearest edge with a
+ * warning. The downstream flash may split cells in the gap. With type 3,
+ * the vapour and liquid rows give separate zone compositions, and a contact
+ * outside their gap is rejected.
+ *
+ * With EQUIL item 10 = 1, each zone's pressure follows the EOS density of one
+ * hydrocarbon phase. At that pressure and temperature, a cell's mixture can
+ * split into gas and liquid. The pressure gradient then matches neither
+ * phase's density, so the gas and liquid in such a cell are not in hydrostatic
+ * equilibrium and may move up or down once the simulation starts.
+ * twoPhaseCheckRegions() marks the type-1 cells, except those below the
+ * water-oil contact when the water phase is active, and reportTwoPhaseCells()
+ * warns about those that the initial flash splits.
  *
  * Only cell-centre initialization is supported (EQUIL item 9 = 0).
  * Gas-oil contact capillary pressure must be zero: the downstream flash uses
@@ -221,6 +236,17 @@ private:
  * PVT regions with water-zone cells; they must reach the contact at the same
  * pressure. Regions confined above the contact take their water pressure from
  * the hydrocarbon pressure there.
+ *
+ * Each equilibration region is integrated with one equation of state, so its
+ * cells must belong to a single reservoir EOS region.
+ *
+ * Above the water-oil contact a cell keeps its connate water, unless SWATINIT
+ * gives the water instead. As in the black-oil equilibration, the water-oil
+ * capillary pressure curve of such a cell is then scaled so that it holds that
+ * water at the pressure difference between the hydrocarbon and the water.
+ * Where the curve cannot be scaled to hold it, the cell takes the water at
+ * which the resulting curve reaches that difference, unless PPCWMAX raises its
+ * connate water to the SWATINIT water instead.
  */
 template <class FluidSystem>
 class InitialStateComputer
@@ -231,7 +257,8 @@ public:
 
     /// \param[in] inputState      Input state, provides EQUIL, ZMFVD or COMPVD,
     ///                            RTEMP(VD).
-    /// \param[in] eosType         Equation of state used by the fluid system.
+    /// \param[in] eosnum          Zero-based reservoir EOS region of each cell,
+    ///                            or empty for a single EOS region.
     /// \param[in] cellCenterDepth Depth of each cell centre.
     /// \param[in] eqlnum          Zero-based equilibration region of each cell.
     /// \param[in] pvtnum          Zero-based PVT region of each cell, or empty
@@ -243,8 +270,14 @@ public:
     ///                            empty when the water phase is inactive.
     /// \param[in] maxWater        Scaled maximum water saturation of each cell,
     ///                            empty when the water phase is inactive.
+    /// \param[in] swatinit        SWATINIT water saturation of each cell, empty
+    ///                            when the input does not give it.
+    /// \param[in] materialLawManager Scales the water-oil capillary pressure
+    ///                            curve of each cell to hold its SWATINIT
+    ///                            water, required with \p swatinit.
+    template <class MaterialLawManager = void>
     InitialStateComputer(const EclipseState& inputState,
-                         const CompositionalConfig::EOSType eosType,
+                         const std::vector<int>& eosnum,
                          const std::vector<Scalar>& cellCenterDepth,
                          const std::vector<int>& eqlnum,
                          const std::vector<int>& pvtnum,
@@ -252,10 +285,14 @@ public:
                          const Scalar gravity,
                          const int numSamplePoints,
                          const std::vector<Scalar>& connateWater = {},
-                         const std::vector<Scalar>& maxWater = {})
-        : eosType_(eosType)
+                         const std::vector<Scalar>& maxWater = {},
+                         const std::vector<Scalar>& swatinit = {},
+                         MaterialLawManager* materialLawManager = nullptr)
+        : gravity_(gravity)
+        , numSamplePoints_(numSamplePoints)
         , connateWater_(connateWater)
         , maxWater_(maxWater)
+        , swatinit_(swatinit)
     {
         const auto& records = inputState.getInitConfig().getEquil();
         const auto& tables = inputState.getTableManager();
@@ -296,10 +333,26 @@ public:
                                       cell, region + 1, numPvtRegions));
             }
         }
+        if (!eosnum.empty() && (eosnum.size() != cellCenterDepth.size())) {
+            OPM_THROW(std::runtime_error,
+                      fmt::format("EOSNUM contains {} entries for {} cell depths.",
+                                  eosnum.size(), cellCenterDepth.size()));
+        }
+        const auto numEosRegions = inputState.runspec().tabdims().getNumEosRes();
+        for (std::size_t cell = 0; cell < eosnum.size(); ++cell) {
+            const auto region = eosnum[cell];
+            if (region < 0 || std::cmp_greater_equal(region, numEosRegions)) {
+                OPM_THROW(std::runtime_error,
+                          fmt::format("Cell {} has EOSNUM {} outside the {} "
+                                      "EOS regions.",
+                                      cell, region + 1, numEosRegions));
+            }
+        }
         // The endpoint vectors are optional, but a non-empty one is indexed for
         // every cell.
         for (const auto& [name, limits] : {std::pair{"connate water", std::cref(connateWater)},
-                                           std::pair{"maximum water", std::cref(maxWater)}}) {
+                                           std::pair{"maximum water", std::cref(maxWater)},
+                                           std::pair{"SWATINIT water", std::cref(swatinit)}}) {
             if (!limits.get().empty() &&
                 (limits.get().size() != cellCenterDepth.size())) {
                 OPM_THROW(std::runtime_error,
@@ -307,24 +360,38 @@ public:
                                       name, limits.get().size(), cellCenterDepth.size()));
             }
         }
+        if (!swatinit.empty() && (materialLawManager == nullptr)) {
+            OPM_THROW(std::runtime_error,
+                      "SWATINIT needs the material law that scales the capillary pressure.");
+        }
         OPM_END_PARALLEL_TRY_CATCH("Invalid equilibration input: ", comm);
 
         const auto pvtRegions =
             pvtRegionsOfEachRegion(eqlnum, pvtnum, records.size(), numPvtRegions, comm);
-        std::vector<Region> regions;
-        regions.reserve(records.size());
+        const auto eosRegions = eosRegionOfEachEqlRegion(eqlnum, eosnum, records.size(), comm);
+        regions_.reserve(records.size());
         for (std::size_t r = 0; r < records.size(); ++r) {
-            regions.push_back(setupRegion(records.getRecord(r), tables, pvtRegions[r],
-                                          cellCenterDepth, eqlnum, pvtnum, comm, gravity,
-                                          numSamplePoints, r));
+            regions_.push_back(setupRegion(records.getRecord(r), tables, pvtRegions[r],
+                                           eosRegions[r], cellCenterDepth, eqlnum, pvtnum, comm,
+                                           gravity, numSamplePoints, r));
         }
 
+        const bool waterActive = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx);
         fluidStates_.resize(cellCenterDepth.size());
         referencePressures_.resize(cellCenterDepth.size());
+        twoPhaseCheckRegions_.assign(cellCenterDepth.size(), -1);
         for (std::size_t cell = 0; cell < cellCenterDepth.size(); ++cell) {
+            const auto& reg = regions_[eqlnum[cell]];
             const auto pvtRegion = pvtnum.empty() ? 0u : static_cast<unsigned>(pvtnum[cell]);
-            referencePressures_[cell] = assignCell(fluidStates_[cell], regions[eqlnum[cell]],
-                                                   pvtRegion, cellCenterDepth[cell], cell);
+            referencePressures_[cell] = assignCell(fluidStates_[cell], reg, pvtRegion,
+                                                   cellCenterDepth[cell], cell,
+                                                   materialLawManager);
+            // The type 3 gas is saturated at the contact, so the lower pressure
+            // above it splits that gas slightly. Below the water-oil contact
+            // the pore space holds water.
+            if ((reg.initType == 1) && !(waterActive && (cellCenterDepth[cell] > reg.zwoc))) {
+                twoPhaseCheckRegions_[cell] = eqlnum[cell];
+            }
         }
     }
 
@@ -339,6 +406,76 @@ public:
     /// fluidStates() retains the independently integrated phase pressures.
     const std::vector<Scalar>& referencePressures() const
     { return referencePressures_; }
+
+    /// Zero-based equilibration region of each type-1 cell whose initial flash
+    /// is checked for a split into gas and liquid, or -1 for the other cells.
+    /// With the water phase active, cells below the water-oil contact are not
+    /// checked. See reportTwoPhaseCells().
+    std::vector<int>& twoPhaseCheckRegions()
+    { return twoPhaseCheckRegions_; }
+
+    const std::vector<int>& twoPhaseCheckRegions() const
+    { return twoPhaseCheckRegions_; }
+
+    /// An equilibration region as the composition versus depth report shows
+    /// it: the depth range of its cells, and the water end-points and PVT
+    /// region of the cell that represents it.
+    struct ReportRegion
+    {
+        Scalar top{};
+        Scalar bottom{};
+        /// Connate and maximum water saturation of the representative cell.
+        Scalar swl{};
+        Scalar swu{1};
+        /// Zero-based PVT region whose water column is reported.
+        unsigned pvtRegion{};
+    };
+
+    /// One depth of the composition versus depth report.
+    using ReportRow = CompositionVersusDepthRow<Scalar, FluidSystem::numComponents>;
+
+    /// The rows of the report of the RPTSOL mnemonic SOLVD, which
+    /// formatCompositionVersusDepth() prints. For each equilibration region
+    /// with cells, they give at evenly spaced depths from the top to the
+    /// bottom of the region the pressure and density of the oil, water and
+    /// gas columns, the nominal saturations ahead of the flash, the bubble
+    /// point of the liquid and the saturation pressure COMPVD states, and the
+    /// oil, gas and total compositions. The water saturations are the
+    /// end-points of the cell that represents the region; cells with other
+    /// end-points start from their own.
+    ///
+    /// Each column is integrated anew over the reported depths from the depth
+    /// and pressure the equilibration anchored it at, which leaves the initial
+    /// state as it is. The densities are those at the pressure a cell at that
+    /// depth starts from: the water pressure below the water-oil contact, and
+    /// otherwise the pressure of the gas or oil column the depth lies in. With
+    /// EQUIL item 10 = 1 a region holds one total composition, shown in all
+    /// three composition tables, and no bubble point is reported. With type 3
+    /// the oil composition is the liquid at each depth below the contact and
+    /// the contact liquid above it, and the gas composition is the gas of the
+    /// gas zone above the contact and the incipient vapour of the liquid below
+    /// it. Past the contact the oil and gas columns carry these compositions.
+    /// The bubble point is that of the oil composition at the temperature of
+    /// each depth. Rows without hydrocarbon give a total composition only when
+    /// the datum lies in an oil zone under a gas cap.
+    ///
+    /// \param[in] regions Depth range, water end-points and PVT region of each
+    ///                    equilibration region.
+    ///
+    /// \return The rows of each equilibration region, none for a region
+    ///         without cells.
+    std::vector<std::vector<ReportRow>>
+    compositionVersusDepth(const std::vector<ReportRegion>& regions) const
+    {
+        std::vector<std::vector<ReportRow>> rows(regions_.size());
+        for (std::size_t r = 0; r < regions_.size(); ++r) {
+            // A region without cells has no columns.
+            if (regions_[r].oilPressure.has_value()) {
+                rows[r] = reportRows(regions_[r], regions.at(r));
+            }
+        }
+        return rows;
+    }
 
 private:
     using CompVec = std::array<Scalar, FluidSystem::numComponents>;
@@ -362,8 +499,13 @@ private:
     /// The equilibrated vertical distributions within one region.
     struct Region {
         int initType{1};                            // EQUIL item 10
+        /// EQUIL items 1 and 5 as the deck gives them.
+        Scalar datum{};
+        Scalar statedGoc{};
         /// Zero-based PVT regions of the region's cells on all processes.
         std::vector<unsigned> pvtRegions;
+        /// Reservoir EOS region holding the region's cells.
+        unsigned eosRegion{0};
         /// Gas-oil contact. A two-zone COMPVD table may move it, see zoneBoundary().
         Scalar zgoc{};
         /// Name of the selected composition keyword, used in diagnostics.
@@ -373,18 +515,21 @@ private:
         /// Nominal phase assigned to cells in a single-zone region.
         unsigned nominalPhaseIdx{FluidSystem::oilPhaseIdx};
         /// COMPVD naming both phases describes a gas zone over a liquid one,
-        /// each with its own composition and its own hydrostatic column.
+        /// each with its own EOS root and its own hydrostatic column.
         bool twoZone{false};
         /// Depth of the last vapour row of such a table. With EQUIL item 10 = 1
-        /// the rows decide the phase, so a cell at this depth stays in the gas
-        /// zone even when the contact lies on it.
+        /// the row labels bound the gas zone, so a cell at this depth stays in
+        /// it even when the contact lies on it.
         Scalar lastVaporDepth{};
-        /// Gas-zone composition for a COMPVD table that names both phases.
+        /// Gas-zone composition of a type 3 region whose COMPVD names both phases.
         std::vector<TabulatedFunction> vaporVdTable;
         /// Equilibrium vapour at the contact for type 3 without gas-zone rows.
         CompVec vaporComposition{};
-        /// Overall composition for a single-zone type 1 region, liquid composition
-        /// for type 3, or liquid-zone composition when vaporVdTable stores the gas zone.
+        /// The saturation pressure each COMPVD row states, versus depth.
+        std::optional<TabulatedFunction> statedSaturationPressure;
+        /// Shallowest and deepest cell centre, padded as for the integration.
+        std::array<Scalar, 2> span{};
+        /// Overall composition for type 1, or liquid composition for type 3.
         std::vector<TabulatedFunction> compositionVdTable;
         TabulatedFunction tempVdTable;
         std::optional<PressFunc> oilPressure;
@@ -410,7 +555,7 @@ private:
         return span;
     }
 
-    /// Normalized vapour-zone composition of a two-zone COMPVD region at a given depth.
+    /// Normalized gas-zone composition of a type 3 two-zone COMPVD region at a given depth.
     static CompVec vaporComposition(const Region& reg, const Scalar depth)
     {
         CompVec z{};
@@ -441,6 +586,37 @@ private:
         }
         std::ranges::transform(z, z.begin(), [sum](const Scalar zc) { return zc / sum; });
         return z;
+    }
+
+    /// The composition of a region's gas column versus depth: the total
+    /// composition for type 1, and for type 3 the gas-zone rows of a two-zone
+    /// COMPVD table or else the equilibrium vapour of the contact liquid.
+    static typename ODE::CompositionFunction gasColumnComposition(const Region& reg)
+    {
+        if (reg.initType == 1) {
+            return [&reg](const Scalar depth) { return composition(reg, depth); };
+        }
+        if (reg.twoZone) {
+            return [&reg](const Scalar depth) { return vaporComposition(reg, depth); };
+        }
+        return [vapor = reg.vaporComposition](const Scalar) { return vapor; };
+    }
+
+    /// The saturation pressure stated by each COMPVD row, versus depth.
+    static TabulatedFunction saturationPressureTable(const CompvdTable& compvd)
+    {
+        const auto& depthCol = compvd.getDepthColumn();
+        const auto& psatCol = compvd.getSaturationPressureColumn();
+        std::vector<Scalar> depths(depthCol.begin(), depthCol.end());
+        std::vector<Scalar> psat(psatCol.begin(), psatCol.end());
+        // As for the composition, a single row needs a second sample point.
+        if (depths.size() == 1) {
+            depths.push_back(depths.front() + constantTableSpan);
+            psat.push_back(psat.front());
+        }
+        TabulatedFunction table;
+        table.setXYContainers(depths, psat);
+        return table;
     }
 
     /// Build per-component composition interpolants from the selected \p rows.
@@ -500,12 +676,12 @@ private:
         return rows;
     }
 
-    /// Depth at which the gas zone of a COMPVD table naming both phases meets
-    /// its liquid zone: the gas-oil contact when it lies between the last
-    /// vapour row and the first liquid row. With EQUIL item 10 = 1 the rows
-    /// give the composition versus depth, so a contact outside that gap moves
-    /// to its nearest edge and every row keeps the phase it names. Type 3 uses
-    /// the contact as its reference depth, so there the rows must agree with it.
+    /// Effective boundary between the gas and liquid zones of a COMPVD table
+    /// naming both phases. It follows the specified gas-oil contact when that
+    /// contact lies between the last vapour and first liquid rows. With type 1,
+    /// an out-of-gap contact is clamped to the nearest edge with a warning, so
+    /// every row keeps the phase it names. Type 3 uses the contact as its
+    /// reference depth and rejects a contact outside the gap.
     static Scalar zoneBoundary(const CompvdTable& compvd,
                                const std::vector<std::size_t>& vaporRows,
                                const std::vector<std::size_t>& liquidRows,
@@ -581,7 +757,8 @@ private:
         const auto first = flags.front();
         if (std::ranges::any_of(flags, [first](const auto f) { return f != first; })) {
             OpmLog::info(fmt::format("Equilibration region {}: COMPVD names both phases, "
-                                     "so the composition of each depth decides the phase.",
+                                     "so the contact and row labels determine the gas and "
+                                     "liquid zones.",
                                      regionIdx + 1));
             return std::nullopt;
         }
@@ -636,9 +813,45 @@ private:
         return pvtRegions;
     }
 
+    /// The zero-based EOS region of each equilibration region, from the cells
+    /// on all processes. A region without cells takes the first EOS region.
+    static std::vector<unsigned>
+    eosRegionOfEachEqlRegion(const std::vector<int>& eqlnum,
+                             const std::vector<int>& eosnum,
+                             const std::size_t numRegions,
+                             const Parallel::Communication& comm)
+    {
+        std::vector<int> lowest(numRegions, std::numeric_limits<int>::max());
+        std::vector<int> highest(numRegions, std::numeric_limits<int>::min());
+        for (std::size_t cell = 0; cell < eosnum.size(); ++cell) {
+            const auto region = eqlnum[cell];
+            lowest[region] = std::min(lowest[region], eosnum[cell]);
+            highest[region] = std::max(highest[region], eosnum[cell]);
+        }
+        comm.min(lowest.data(), static_cast<int>(numRegions));
+        comm.max(highest.data(), static_cast<int>(numRegions));
+
+        std::vector<unsigned> eosRegions(numRegions, 0);
+        for (std::size_t r = 0; r < numRegions; ++r) {
+            if (lowest[r] > highest[r]) {
+                continue;
+            }
+            if (lowest[r] != highest[r]) {
+                OPM_THROW(std::runtime_error,
+                          fmt::format("Equilibration region {} holds cells of EOS regions "
+                                      "{} and {}; each equilibration region must lie "
+                                      "within one EOS region.",
+                                      r + 1, lowest[r] + 1, highest[r] + 1));
+            }
+            eosRegions[r] = static_cast<unsigned>(lowest[r]);
+        }
+        return eosRegions;
+    }
+
     Region setupRegion(const EquilRecord& record,
                        const TableManager& tables,
                        const std::vector<unsigned>& pvtRegions,
+                       const unsigned eosRegion,
                        const std::vector<Scalar>& cellCenterDepth,
                        const std::vector<int>& eqlnum,
                        const std::vector<int>& pvtnum,
@@ -650,6 +863,7 @@ private:
         Region reg;
 
         reg.pvtRegions = pvtRegions;
+        reg.eosRegion = eosRegion;
         reg.initType = record.compositionalInitType();
         if (reg.initType != 1 && reg.initType != 3) {
             OPM_THROW(std::runtime_error,
@@ -677,6 +891,8 @@ private:
         }
 
         reg.zgoc = record.gasOilContactDepth();
+        reg.datum = record.datumDepth();
+        reg.statedGoc = reg.zgoc;
 
         // With one composition keyword, a missing regional record inherits the
         // nearest preceding record. If both keywords are present, each region
@@ -732,6 +948,7 @@ private:
             const auto& compvd =
                 tables.getCompvdTables().template getTable<CompvdTable>(*compvdAt);
             reg.statedPhaseIdx = statedPhase(compvd, regionIdx);
+            reg.statedSaturationPressure = saturationPressureTable(compvd);
 
             if (reg.statedPhaseIdx.has_value()) {
                 // One phase named: all rows form one composition profile, and
@@ -748,15 +965,24 @@ private:
                                  allRows(compvd.getDepthColumn().size()));
             }
             else {
-                // Both phases named: the vapour rows describe the gas zone and
-                // the liquid rows the one below the contact.
+                // Both phases named: the gas root applies above the effective
+                // contact and the liquid root below it. For type 1 all rows give
+                // the total composition, interpolated across the gap between the
+                // two phases as well. Type 3 takes the gas from the vapour rows
+                // and the liquid from the liquid rows.
                 const auto vaporRows = rowsOfPhase(compvd, CompvdTable::Phase::Vapor);
                 const auto liquidRows = rowsOfPhase(compvd, CompvdTable::Phase::Liquid);
                 reg.zgoc = zoneBoundary(compvd, vaporRows, liquidRows, reg, regionIdx);
                 reg.twoZone = true;
                 reg.lastVaporDepth = compvd.getDepthColumn()[vaporRows.back()];
-                setupComposition(reg.vaporVdTable, compvd, vaporRows);
-                setupComposition(reg.compositionVdTable, compvd, liquidRows);
+                if (reg.initType == 1) {
+                    setupComposition(reg.compositionVdTable, compvd,
+                                     allRows(compvd.getDepthColumn().size()));
+                }
+                else {
+                    setupComposition(reg.vaporVdTable, compvd, vaporRows);
+                    setupComposition(reg.compositionVdTable, compvd, liquidRows);
+                }
             }
         }
 
@@ -800,6 +1026,7 @@ private:
         if (span[1] - span[0] < minimumSpanExtent) {
             span = {span[0] - minimumSpanExtent, span[1] + minimumSpanExtent};
         }
+        reg.span = span;
 
         const bool waterActive = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx);
         std::vector<unsigned> waterPvtRegions;
@@ -952,7 +1179,7 @@ private:
                                 const Scalar pressure) const
     {
         for (const auto pvtRegion : pvtRegions) {
-            const WaterODE ode(reg.tempVdTable, eosType_, pvtRegion, gravity);
+            const WaterODE ode(reg.tempVdTable, reg.eosRegion, pvtRegion, gravity);
             reg.waterPressure.try_emplace(pvtRegion, ode,
                                           typename WaterPressFunc::InitCond{depth, pressure},
                                           numSamplePoints, waterContactSpan(reg, span));
@@ -998,14 +1225,49 @@ private:
         return limits.empty() ? fallback : limits[cell];
     }
 
+    /// The water of \p cell at \p pcow, the hydrocarbon pressure less the water
+    /// pressure. EclMaterialLawManager::applySwatinit() scales the water-oil
+    /// capillary pressure curve of the cell to hold its SWATINIT water there.
+    /// Where the curve cannot be scaled to hold it (at or below the free water
+    /// level, where the curve has no capillary pressure at that water, or where
+    /// PPCWMAX caps the scaling without raising the connate water), the water
+    /// is read off the resulting curve, as in the black-oil equilibration.
+    /// Where PPCWMAX raises the connate water to the SWATINIT water instead,
+    /// the cell keeps that water, and its maximum capillary pressure is lowered
+    /// to \p pcow where that is below the input maximum. The cell keeps
+    /// \p endPoint without SWATINIT.
+    template <class MaterialLawManager>
+    Scalar swatinitWater([[maybe_unused]] MaterialLawManager* materialLawManager,
+                         [[maybe_unused]] const std::size_t cell,
+                         [[maybe_unused]] const Scalar pcow,
+                         const Scalar endPoint) const
+    {
+        // Reading the water off the curve indexes the water phase, so it is
+        // only compiled where that phase is.
+        if constexpr (std::is_void_v<MaterialLawManager> || !FluidSystem::waterEnabled) {
+            return endPoint;
+        }
+        else {
+            if (swatinit_.empty()) {
+                return endPoint;
+            }
+            const auto result = materialLawManager->applySwatinit(static_cast<unsigned>(cell),
+                                                                  pcow, swatinit_[cell]);
+            return result.newSwatInit
+                ? satFromPc<FluidSystem>(*materialLawManager, FluidSystem::waterPhaseIdx,
+                                         static_cast<int>(cell), pcow)
+                : result.sw;
+        }
+    }
+
     /// EQUIL item 10 type 1: the table gives the total composition and the
     /// pressure is integrated from the datum with the EOS density; the
     /// subsequent flash determines the phase split.
     ///
     /// A COMPVD table naming both phases describes two zones instead, each with
-    /// its own composition, EOS root and hydrostatic column. The column holding
-    /// the datum is anchored there and the other picks its pressure up at the
-    /// contact, so the datum pressure is honoured whichever zone it lies in.
+    /// its own EOS root and hydrostatic column. The column holding the datum is
+    /// anchored there and the other picks its pressure up at the contact, so the
+    /// datum pressure is honoured whichever zone it lies in.
     ///
     /// For a single zone the EOS root is the phase COMPVD names, or, when the
     /// table does not name one, the root implied by the datum's side of the
@@ -1037,10 +1299,13 @@ private:
             gasAtDatum ? FluidSystem::gasPhaseIdx : FluidSystem::oilPhaseIdx);
 
         // A gas-oil contact inside a single-zone region requires the composition
-        // to vary across it, so the flash can label the phases correctly.
-        if ((reg.zgoc > span[0]) && (reg.zgoc < span[1]) &&
+        // to vary across it, so the flash can label the phases correctly. Only
+        // the hydrocarbon above the water-oil contact needs labelling.
+        const Scalar hydrocarbonBottom = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)
+            ? std::min(span[1], reg.zwoc) : span[1];
+        if ((reg.zgoc > span[0]) && (reg.zgoc < hydrocarbonBottom) &&
             !compositionVariesBetween(reg, span[0], reg.zgoc) &&
-            !compositionVariesBetween(reg, reg.zgoc, span[1])) {
+            !compositionVariesBetween(reg, reg.zgoc, hydrocarbonBottom)) {
             OpmLog::warning(fmt::format("Equilibration region {}: the gas-oil contact "
                                         "at {} m lies inside a type-1 region, but the "
                                         "composition does not vary across the contact. "
@@ -1049,7 +1314,7 @@ private:
         }
 
         const ODE ode([&reg](const Scalar depth) { return composition(reg, depth); },
-                      reg.tempVdTable, phaseIdx, eosType_, gravity);
+                      reg.tempVdTable, phaseIdx, reg.eosRegion, gravity);
         reg.oilPressure.emplace(ode,
                                 typename PressFunc::InitCond{datum, datumPressure},
                                 numSamplePoints, waterContactSpan(reg, span));
@@ -1061,9 +1326,9 @@ private:
                                  regionIdx + 1, reg.compositionKeyword));
     }
 
-    /// A COMPVD region naming both phases: a gas zone above the gas-oil contact
-    /// and a liquid one below, each integrated with its own composition and EOS
-    /// root.
+    /// For type 1, a COMPVD region naming both phases uses the same total
+    /// composition profile in its gas and liquid zones. The zones meet at the
+    /// effective gas-oil contact and integrate with their respective EOS roots.
     void setupTwoZoneRegion(Region& reg,
                             const std::array<Scalar, 2>& span,
                             const Scalar gravity,
@@ -1072,10 +1337,9 @@ private:
                             const Scalar datum,
                             const Scalar datumPressure) const
     {
-        const ODE liquidOde([&reg](const Scalar depth) { return composition(reg, depth); },
-                            reg.tempVdTable, FluidSystem::oilPhaseIdx, eosType_, gravity);
-        const ODE gasOde([&reg](const Scalar depth) { return vaporComposition(reg, depth); },
-                         reg.tempVdTable, FluidSystem::gasPhaseIdx, eosType_, gravity);
+        const auto z = [&reg](const Scalar depth) { return composition(reg, depth); };
+        const ODE liquidOde(z, reg.tempVdTable, FluidSystem::oilPhaseIdx, reg.eosRegion, gravity);
+        const ODE gasOde(z, reg.tempVdTable, FluidSystem::gasPhaseIdx, reg.eosRegion, gravity);
 
         // The datum-side pressure function must reach the actual contact even
         // when it lies outside the cell span, because the other pressure function
@@ -1085,10 +1349,11 @@ private:
                                               std::max(pressureSpan[1], reg.zgoc)};
         if ((reg.zgoc < span[0]) || (reg.zgoc > span[1])) {
             OpmLog::warning(fmt::format("Equilibration region {}: the gas zone ends at {} m, "
-                                        "outside the cells of the region, so the COMPVD "
-                                        "rows of one phase describe no cell.",
+                                        "outside the cells of the region, so all of them "
+                                        "lie in the {} zone.",
                                         regionIdx + 1,
-                                        reg.zgoc));
+                                        reg.zgoc,
+                                        (reg.zgoc < span[0]) ? "liquid" : "gas"));
         }
 
         if (datum < reg.zgoc) {
@@ -1144,7 +1409,7 @@ private:
         const Scalar temp = Details::evalDepthTable(reg.tempVdTable, reg.zgoc);
         Scalar psat{};
         CompVec vapor{};
-        if (!SaturationPressure<Scalar, FluidSystem>::bubblePressure(liquid, temp, eosType_,
+        if (!SaturationPressure<Scalar, FluidSystem>::bubblePressure(liquid, temp, reg.eosRegion,
                                                                      psat, vapor)) {
             OPM_THROW(std::runtime_error,
                       fmt::format("The saturation pressure calculation at the gas-oil "
@@ -1180,23 +1445,13 @@ private:
         }
 
         const ODE oilOde([&reg](const Scalar depth) { return composition(reg, depth); },
-                         reg.tempVdTable, FluidSystem::oilPhaseIdx, eosType_, gravity);
+                         reg.tempVdTable, FluidSystem::oilPhaseIdx, reg.eosRegion, gravity);
         reg.oilPressure.emplace(oilOde,
                                 typename PressFunc::InitCond{reg.zgoc, referencePressure},
                                 numSamplePoints, waterContactSpan(reg, span));
 
-        // Integrate a two-zone gas column with the same depth-dependent
-        // composition assigned to its cells. Otherwise use the equilibrium
-        // vapour composition at the contact throughout the gas column.
-        typename ODE::CompositionFunction gasComposition;
-        if (reg.twoZone) {
-            gasComposition = [&reg](const Scalar depth) { return vaporComposition(reg, depth); };
-        }
-        else {
-            gasComposition = [vapor](const Scalar) { return vapor; };
-        }
-        const ODE gasOde(gasComposition,
-                         reg.tempVdTable, FluidSystem::gasPhaseIdx, eosType_, gravity);
+        const ODE gasOde(gasColumnComposition(reg),
+                         reg.tempVdTable, FluidSystem::gasPhaseIdx, reg.eosRegion, gravity);
         reg.gasPressure.emplace(gasOde,
                                 typename PressFunc::InitCond{reg.zgoc, referencePressure},
                                 numSamplePoints, waterContactSpan(reg, span));
@@ -1204,8 +1459,8 @@ private:
 
     /// Whether \p depth lies in the gas zone of a region that has one. A depth
     /// on the gas-oil contact belongs to the liquid zone, except the last vapour
-    /// row of a two-zone COMPVD table with EQUIL item 10 = 1, whose rows decide
-    /// the phase. That row, not the contact, bounds the exception: a contact
+    /// row of a two-zone COMPVD table with EQUIL item 10 = 1, which its label
+    /// keeps gas. That row, not the contact, bounds the exception: a contact
     /// moved down onto the first liquid row leaves that row liquid.
     static bool isInGasZone(const Region& reg, const Scalar depth)
     {
@@ -1215,13 +1470,16 @@ private:
         return ((reg.initType == 3) || reg.twoZone) && (depth < reg.zgoc);
     }
 
+    template <class MaterialLawManager>
     Scalar assignCell(FluidState& fs, const Region& reg, const unsigned pvtRegion,
-                      const Scalar depth, const std::size_t cell) const
+                      const Scalar depth, const std::size_t cell,
+                      MaterialLawManager* materialLawManager) const
     {
         const bool inGasZone = isInGasZone(reg, depth);
 
         const CompVec z = [&reg, depth, inGasZone]() {
-            if (!inGasZone) {
+            // Type 1 takes the total composition on either side of the contact.
+            if (!inGasZone || (reg.initType == 1)) {
                 return composition(reg, depth);
             }
             // Type 3 holds the contact vapour above the contact; a two-zone
@@ -1256,7 +1514,8 @@ private:
         }
 
         // Below the water-oil contact the pore space holds water alone; above
-        // it the hydrocarbon leaves room for the connate water only.
+        // it the hydrocarbon leaves room for the connate water, or for the
+        // SWATINIT water where it is given.
         Scalar sWat = 0.0;
         if (FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)) {
             // The saturation function's own endpoints, per cell: below the
@@ -1264,10 +1523,13 @@ private:
             // water remains.
             sWat = (depth > reg.zwoc) ? waterLimit(maxWater_, cell, Scalar{1})
                                       : waterLimit(connateWater_, cell, Scalar{0});
-            fs.setSaturation(FluidSystem::waterPhaseIdx, sWat);
             if (waterPressure != nullptr) {
-                fs.setPressure(FluidSystem::waterPhaseIdx, waterPressure->value(depth));
+                const Scalar waterPhasePressure = waterPressure->value(depth);
+                fs.setPressure(FluidSystem::waterPhaseIdx, waterPhasePressure);
+                sWat = swatinitWater(materialLawManager, cell,
+                                     hydrocarbonPressure - waterPhasePressure, sWat);
             }
+            fs.setSaturation(FluidSystem::waterPhaseIdx, sWat);
         }
 
         // Set a nominal single-phase saturation for the hydrocarbon using the
@@ -1282,15 +1544,259 @@ private:
         return press;
     }
 
-    CompositionalConfig::EOSType eosType_;
+    /// Depths per region in the composition versus depth report.
+    static constexpr int numReportDepths{50};
+
+    /// The bubble point and incipient vapour of \p liquid at the temperature
+    /// of \p depth, or no value when the calculation does not converge.
+    std::optional<std::pair<Scalar, CompVec>> bubblePoint(const Region& reg,
+                                                          const CompVec& liquid,
+                                                          const Scalar depth) const
+    {
+        Scalar psat{};
+        CompVec vapour{};
+        const Scalar temp = Details::evalDepthTable(reg.tempVdTable, depth);
+        if (!SaturationPressure<Scalar, FluidSystem>::bubblePressure(liquid, temp, reg.eosRegion,
+                                                                     psat, vapour)) {
+            return std::nullopt;
+        }
+        return std::pair{psat, vapour};
+    }
+
+    std::vector<ReportRow> reportRows(const Region& reg, const ReportRegion& where) const
+    {
+        // Past a type 3 contact each column carries the composition the report
+        // gives its phase there: the contact liquid above the contact, and the
+        // incipient vapour of the liquid below it.
+        const bool type3 = (reg.initType == 3);
+        const CompVec contactLiquid = type3 ? composition(reg, reg.zgoc) : CompVec{};
+        const auto gasZoneComposition = gasColumnComposition(reg);
+        const typename ODE::CompositionFunction oilComposition =
+            [&reg, type3, contactLiquid](const Scalar depth) {
+                return (type3 && isInGasZone(reg, depth)) ? contactLiquid
+                                                          : composition(reg, depth);
+            };
+        const typename ODE::CompositionFunction gasComposition =
+            [this, &reg, type3, gasZoneComposition](const Scalar depth) -> CompVec {
+                if (!type3 || isInGasZone(reg, depth)) {
+                    return gasZoneComposition(depth);
+                }
+                const auto bubble = bubblePoint(reg, composition(reg, depth), depth);
+                return bubble.has_value() ? bubble->second : gasZoneComposition(depth);
+            };
+        // The columns' hydrostatic gradients, and with unit gravity their densities.
+        const ODE oilOde(oilComposition, reg.tempVdTable, reg.nominalPhaseIdx, reg.eosRegion,
+                         gravity_);
+        const ODE oilDensity(oilComposition, reg.tempVdTable, reg.nominalPhaseIdx, reg.eosRegion,
+                             Scalar{1});
+        const ODE gasOde(gasComposition, reg.tempVdTable, FluidSystem::gasPhaseIdx,
+                         reg.eosRegion, gravity_);
+        const ODE gasDensity(gasComposition, reg.tempVdTable, FluidSystem::gasPhaseIdx,
+                             reg.eosRegion, Scalar{1});
+
+        // Each column starts where the equilibration anchored the one it
+        // extends, so the zone the cells take from it is integrated alike and
+        // no step crosses a contact the cells' column does not.
+        const std::array<Scalar, 2> span{where.top, where.bottom};
+        const PressFunc oilColumn(oilOde, reg.oilPressure->initialCondition(),
+                                  numSamplePoints_, span);
+        std::optional<PressFunc> gasColumn;
+        if (reg.gasPressure.has_value()) {
+            gasColumn.emplace(gasOde, reg.gasPressure->initialCondition(),
+                              numSamplePoints_, span);
+        }
+
+        // The water of the representative PVT region, or of the region's first
+        // one when that has no column. A fluid system without a water phase
+        // has no water state to evaluate.
+        constexpr bool hasWaterPhase = FluidSystem::numPhases > FluidSystem::waterPhaseIdx;
+        std::optional<WaterPressFunc> waterColumn;
+        std::optional<WaterODE> waterDensity;
+        if constexpr (hasWaterPhase) {
+            auto water = reg.waterPressure.find(where.pvtRegion);
+            if (water == reg.waterPressure.end()) {
+                water = reg.waterPressure.begin();
+            }
+            if (water != reg.waterPressure.end()) {
+                const WaterODE waterOde(reg.tempVdTable, reg.eosRegion, water->first, gravity_);
+                waterColumn.emplace(waterOde, water->second.initialCondition(),
+                                    numSamplePoints_, span);
+                waterDensity.emplace(reg.tempVdTable, reg.eosRegion, water->first, Scalar{1});
+            }
+        }
+
+        // Rows without hydrocarbon give the total composition only when the
+        // datum lies in an oil zone under a gas cap, and none otherwise.
+        const bool totalWithoutHydrocarbon = (reg.statedGoc > where.top)
+            && (reg.statedGoc <= reg.datum) && (reg.datum < reg.zwoc);
+
+        const bool waterActive = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx);
+        std::vector<ReportRow> rows(numReportDepths);
+        for (int i = 0; i < numReportDepths; ++i) {
+            auto& row = rows[i];
+            const Scalar depth = where.top + (where.bottom - where.top) * i / (numReportDepths - 1);
+            row.depth = depth;
+
+            const bool inGasZone = isInGasZone(reg, depth);
+            row.poil = oilColumn.value(depth);
+            row.pgas = gasColumn.has_value() ? gasColumn->value(depth) : row.poil;
+            if constexpr (hasWaterPhase) {
+                if (waterColumn.has_value()) {
+                    row.pwat = waterColumn->value(depth);
+                }
+            }
+
+            // All densities are taken at the one pressure that assignCell()
+            // gives a cell at this depth, as the run starts from that state.
+            const bool inWaterZone = (depth > reg.zwoc) && waterColumn.has_value();
+            const Scalar cellPressure = inWaterZone ? row.pwat
+                                      : (inGasZone && gasColumn.has_value()) ? row.pgas
+                                      : row.poil;
+            row.deno = oilDensity(depth, cellPressure);
+            row.deng = gasColumn.has_value() ? gasDensity(depth, cellPressure) : row.deno;
+            if constexpr (hasWaterPhase) {
+                if (waterColumn.has_value()) {
+                    row.denw = (*waterDensity)(depth, cellPressure);
+                }
+            }
+
+            // The nominal saturations that assignCell() gives a cell at this depth.
+            if (waterActive) {
+                row.swat = (depth > reg.zwoc) ? where.swu : where.swl;
+            }
+            const auto hydrocarbonPhase = inGasZone ? FluidSystem::gasPhaseIdx
+                                                    : reg.nominalPhaseIdx;
+            (hydrocarbonPhase == FluidSystem::gasPhaseIdx ? row.sgas : row.soil)
+                = Scalar{1} - row.swat;
+
+            if (reg.statedSaturationPressure.has_value()) {
+                row.statedPsat = Details::evalDepthTable(*reg.statedSaturationPressure, depth);
+            }
+
+            if (!type3) {
+                row.oil = row.gas = row.total = composition(reg, depth);
+            }
+            else if (inGasZone) {
+                row.oil = contactLiquid;
+                row.gas = row.total = gasZoneComposition(depth);
+                // The contact liquid's bubble point at the temperature of this
+                // depth; zero, as below, when it does not converge.
+                if (const auto bubble = bubblePoint(reg, contactLiquid, depth);
+                    bubble.has_value()) {
+                    row.psat = bubble->first;
+                }
+            }
+            else {
+                row.oil = row.total = composition(reg, depth);
+                // Reported as zero when the bubble point does not converge.
+                if (const auto bubble = bubblePoint(reg, row.oil, depth); bubble.has_value()) {
+                    row.psat = bubble->first;
+                    row.gas = bubble->second;
+                }
+            }
+            if ((row.soil + row.sgas == 0) && !totalWithoutHydrocarbon) {
+                row.total = CompVec{};
+            }
+        }
+        return rows;
+    }
+
+    Scalar gravity_;
+    int numSamplePoints_;
     /// Per-cell scaled water saturation endpoints. The saturation functions are
     /// selected by SATNUM and scaled per cell, so neither can be read off the
     /// equilibration region.
     std::vector<Scalar> connateWater_;
     std::vector<Scalar> maxWater_;
+    std::vector<Region> regions_;
+    std::vector<Scalar> swatinit_;
     std::vector<FluidState> fluidStates_;
     std::vector<Scalar> referencePressures_;
+    std::vector<int> twoPhaseCheckRegions_;
 };
+
+/// Warn about the type-1 EQUIL cells that the initial flash splits into gas
+/// and liquid. For each region, a warning gives the depth range of those cells
+/// and the range of their smaller phase's share of the hydrocarbon moles,
+/// ignoring shares under 0.1%.
+///
+/// \param[in] checkRegions    Zero-based equilibration region of each checked
+///                            cell, or -1, see
+///                            InitialStateComputer::twoPhaseCheckRegions().
+/// \param[in] cellCenterDepth Depth of each cell centre.
+/// \param[in] liquidFraction  Liquid mole fraction of a checked cell's
+///                            hydrocarbon after the initial flash, 0 or 1 when
+///                            it stays one phase, given the cell index.
+/// \param[in] numRegions      Number of equilibration regions.
+/// \param[in] comm            Communicator for parallel runs.
+template <class Scalar, class LiquidFraction>
+void reportTwoPhaseCells(const std::vector<int>& checkRegions,
+                         const std::vector<Scalar>& cellCenterDepth,
+                         const LiquidFraction& liquidFraction,
+                         const std::size_t numRegions,
+                         const Parallel::Communication& comm)
+{
+    // The smallest mole fraction of the smaller phase that is reported. Gas
+    // just above a saturated gas-oil contact lies slightly below its dew point
+    // and condenses a trace of liquid well under it.
+    constexpr Scalar minReportedFraction{1.0e-3};
+
+    // Ranges of the depth and of the smaller phase's mole fraction of the split
+    // cells of each region, over all processes. A range is unaffected by the
+    // cells that several processes hold.
+    std::vector<Scalar> shallowest(numRegions, std::numeric_limits<Scalar>::max());
+    std::vector<Scalar> deepest(numRegions, std::numeric_limits<Scalar>::lowest());
+    std::vector<Scalar> leastFraction(numRegions, std::numeric_limits<Scalar>::max());
+    std::vector<Scalar> mostFraction(numRegions, std::numeric_limits<Scalar>::lowest());
+    for (std::size_t cell = 0; cell < checkRegions.size(); ++cell) {
+        if (checkRegions[cell] < 0) {
+            continue;
+        }
+        const Scalar liquid = liquidFraction(cell);
+        const Scalar fraction = std::min(liquid, Scalar{1} - liquid);
+        // Negated so that a NaN fraction is skipped too.
+        if (!(fraction >= minReportedFraction)) {
+            continue;
+        }
+        const auto r = static_cast<std::size_t>(checkRegions[cell]);
+        const Scalar depth = cellCenterDepth[cell];
+        shallowest[r] = std::min(shallowest[r], depth);
+        deepest[r] = std::max(deepest[r], depth);
+        leastFraction[r] = std::min(leastFraction[r], fraction);
+        mostFraction[r] = std::max(mostFraction[r], fraction);
+    }
+    const auto count = static_cast<int>(numRegions);
+    comm.min(shallowest.data(), count);
+    comm.max(deepest.data(), count);
+    comm.min(leastFraction.data(), count);
+    comm.max(mostFraction.data(), count);
+
+    // A single depth needs no range.
+    const auto depthRange = [](const Scalar top, const Scalar bottom) {
+        const auto shallow = fmt::format("{:.2f} m", top);
+        const auto deep = fmt::format("{:.2f} m", bottom);
+        return (shallow == deep) ? "at " + shallow : "between " + shallow + " and " + deep;
+    };
+    for (std::size_t r = 0; r < numRegions; ++r) {
+        if (shallowest[r] > deepest[r]) {
+            continue;
+        }
+        // A single share needs no range. A share lies between the cut-off and
+        // one half, so it cannot round to 0% or 100%.
+        const auto least = fmt::format("{:.3g}%", 100 * leastFraction[r]);
+        const auto most = fmt::format("{:.3g}%", 100 * mostFraction[r]);
+        OpmLog::warning(fmt::format("Equilibration region {}: cells {} split into gas and "
+                                    "liquid at their initial pressure, with the smaller phase "
+                                    "holding {} of the hydrocarbon moles. With EQUIL "
+                                    "item 10 = 1, that pressure comes from the density of a "
+                                    "single phase, so the gas and liquid in these cells are "
+                                    "not in hydrostatic equilibrium and may move up or down "
+                                    "once the simulation starts.",
+                                    r + 1,
+                                    depthRange(shallowest[r], deepest[r]),
+                                    (least == most) ? least : least + " to " + most));
+    }
+}
 
 } // namespace Opm::EQUIL::Comp
 

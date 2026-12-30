@@ -219,7 +219,9 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
               matrix_(nullptr)
         {
             parameters_.resize(1);
-            parameters_[0].init(simulator_.vanguard().eclState().getSimulationConfig().useCPR());
+            const auto& eclState = simulator_.vanguard().eclState();
+            parameters_[0].init(eclState.getSimulationConfig().useCPR(),
+                                eclState.runspec().cprTrueImpesAnalytic());
             initialize();
         }
 
@@ -654,8 +656,10 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
                             getMatrix(), pressIndex, transpose, enableThreadParallel);
                     };
                 } else if ( weightsType == "trueimpes" ) {
+                    const auto options = Amg::TrueImpesWeightsOptions::fromPropertyTree(
+                        prm.get_child("preconditioner"s));
                     weightsCalculator =
-                        [this, pressIndex, enableThreadParallel]
+                        [this, pressIndex, enableThreadParallel, options]
                         {
                             Vector weights(rhs_->size());
                             ElementContext elemCtx(simulator_);
@@ -664,7 +668,8 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
                                                      elemCtx,
                                                      simulator_.model(),
                                                      *element_chunks_,
-                                                     enableThreadParallel
+                                                     enableThreadParallel,
+                                                     options
                             );
                             return weights;
                         };

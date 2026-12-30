@@ -230,6 +230,9 @@ namespace Opm
             this->name()
         };
 
+        // GCC 14 ignores #pragma GCC novector if the loop condition calls a function.
+        const int numComp = this->numConservationQuantities();
+
         // producing perforations
         if (drawdown > 0)  {
             // Do nothing if crossflow is not allowed
@@ -238,7 +241,11 @@ namespace Opm
             }
 
             // compute component volumetric rates at standard conditions
-            for (int componentIdx = 0; componentIdx < this->numConservationQuantities(); ++componentIdx) {
+            // GCC's alias-check versions of this loop round differently (FMA): results would depend on heap addresses
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
+#pragma GCC novector
+#endif
+            for (int componentIdx = 0; componentIdx < numComp; ++componentIdx) {
                 const Value cq_p = - Tw[componentIdx] * (mob[componentIdx] * drawdown);
                 cq_s[componentIdx] = b_perfcells_dense[componentIdx] * cq_p;
             }
@@ -262,7 +269,7 @@ namespace Opm
 
             // Using total mobilities
             Value total_mob_dense = mob[0];
-            for (int componentIdx = 1; componentIdx < this->numConservationQuantities(); ++componentIdx) {
+            for (int componentIdx = 1; componentIdx < numComp; ++componentIdx) {
                 total_mob_dense += mob[componentIdx];
             }
 
@@ -308,7 +315,11 @@ namespace Opm
             }
 
             // injecting connections total volumerates at standard conditions
-            for (int componentIdx = 0; componentIdx < this->numConservationQuantities(); ++componentIdx) {
+            // not loop-vectorised for reproducibility, see above
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
+#pragma GCC novector
+#endif
+            for (int componentIdx = 0; componentIdx < numComp; ++componentIdx) {
                 const Value cqt_i = - Tw[componentIdx] * (total_mob_dense * drawdown);
                 Value cqt_is = cqt_i / volumeRatio;
                 cq_s[componentIdx] = cmix_s[componentIdx] * cqt_is;
@@ -397,8 +408,10 @@ namespace Opm
             std::vector<EvalWell> cq_s(this->num_conservation_quantities_, 0.0);
             EvalWell water_flux_s{0.0};
             EvalWell cq_s_zfrac_effective{0.0};
+            EvalWell energy_rate_effective{0.0};
             calculateSinglePerf(simulator, perf, well_state, connectionRates,
-                                cq_s, water_flux_s, cq_s_zfrac_effective, deferred_logger);
+                                cq_s, water_flux_s, cq_s_zfrac_effective,
+                                energy_rate_effective, deferred_logger);
 
             // Equation assembly for this perforation.
             if constexpr (has_polymer && Base::has_polymermw) {
@@ -436,6 +449,16 @@ namespace Opm
                                     perf,
                                     this->primary_variables_.numWellEq(),
                                     this->linSys_);
+            }
+
+            if constexpr (has_energy) {
+                // The same scaling as for the energy source term of the reservoir.
+                constexpr Scalar scaling = getPropValue<TypeTag, Properties::BlackOilEnergyScalingFactor>();
+                StandardWellAssemble<FluidSystem,Indices>(*this).
+                    assembleEnergyEq(scaling * energy_rate_effective,
+                                     perf,
+                                     this->primary_variables_.numWellEq(),
+                                     this->linSys_);
             }
         }
         // Update the connection
@@ -507,6 +530,7 @@ namespace Opm
                         std::vector<EvalWell>& cq_s,
                         EvalWell& water_flux_s,
                         EvalWell& cq_s_zfrac_effective,
+                        EvalWell& energy_rate_effective,
                         DeferredLogger& deferred_logger) const
     {
         const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
@@ -548,9 +572,9 @@ namespace Opm
         }
 
         if constexpr (has_energy) {
-            connectionRates[perf][Indices::contiEnergyEqIdx] =
-                connectionRateEnergy(cq_s, intQuants, deferred_logger);
-            ws.energy_rate += getValue(connectionRates[perf][Indices::contiEnergyEqIdx]);
+            energy_rate_effective = connectionRateEnergy(cq_s, intQuants, deferred_logger);
+            connectionRates[perf][Indices::contiEnergyEqIdx] = Base::restrictEval(energy_rate_effective);
+            ws.energy_rate += getValue(energy_rate_effective);
         }
 
         if constexpr (has_polymer) {
@@ -736,7 +760,7 @@ namespace Opm
         }
 
         // if the injecting well has WINJMULT setup, we update the mobility accordingly
-        if (this->isInjector() && this->well_ecl_.getInjMultMode() != Well::InjMultMode::NONE) {
+        if (this->well_ecl_.hasActiveInjMult()) {
             const Scalar bhp = this->primary_variables_.value(Bhp);
             const Scalar perf_press = bhp +  this->connections_.pressure_diff(perf);
             const Scalar multiplier = this->getInjMult(perf, bhp, perf_press, deferred_logger);
@@ -2666,14 +2690,14 @@ namespace Opm
 
 
     template <typename TypeTag>
-    typename StandardWell<TypeTag>::Eval
+    typename StandardWell<TypeTag>::EvalWell
     StandardWell<TypeTag>::
     connectionRateEnergy(const std::vector<EvalWell>& cq_s,
                          const IntensiveQuantities& intQuants,
                          DeferredLogger& deferred_logger) const
     {
         auto fs = intQuants.fluidState();
-        Eval result = 0;
+        EvalWell result{0.0};
         for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
             if (!FluidSystem::phaseIsActive(phaseIdx)) {
                 continue;
@@ -2724,22 +2748,22 @@ namespace Opm
                 typedef typename std::decay<decltype(fs)>::type::ValueType FsValueType;
                 typename FluidSystem::template ParameterCache<FsValueType> paramCache;
                 const unsigned pvtRegionIdx = intQuants.pvtRegionIndex();
-                paramCache.setRegionIndex(pvtRegionIdx);
+                paramCache.setPvtRegionIndex(pvtRegionIdx);
                 paramCache.updatePhase(fs, phaseIdx);
 
                 const auto& rho = FluidSystem::density(fs, paramCache, phaseIdx);
                 fs.setDensity(phaseIdx, rho);
                 const auto& h = FluidSystem::enthalpy(fs, paramCache, phaseIdx);
                 fs.setEnthalpy(phaseIdx, h);
-                cq_r_thermal *= this->extendEval(fs.enthalpy(phaseIdx)) * this->extendEval(fs.density(phaseIdx));
-                result += getValue(cq_r_thermal);
+                cq_r_thermal *= getValue(fs.enthalpy(phaseIdx)) * getValue(fs.density(phaseIdx));
+                result += cq_r_thermal;
             } else if (cq_r_thermal > 0.0) {
                 cq_r_thermal *= getValue(fs.enthalpy(phaseIdx)) * getValue(fs.density(phaseIdx));
-                result += Base::restrictEval(cq_r_thermal);
+                result += cq_r_thermal;
             } else {
                 // compute the thermal flux
                 cq_r_thermal *= this->extendEval(fs.enthalpy(phaseIdx)) * this->extendEval(fs.density(phaseIdx));
-                result += Base::restrictEval(cq_r_thermal);
+                result += cq_r_thermal;
             }
         }
 

@@ -31,6 +31,25 @@ namespace Opm::gpuistl::detail
 {
 
 /**
+ * @brief Clear byteCount bytes of device memory to zero on the default stream.
+ * @param dstDevice raw pointer to GPU memory
+ * @param byteCount number of bytes to clear (not an element count)
+ *
+ * @note This clears the object representation; it does not construct objects.
+ * @note A zero byte count is a no-op, including for a null pointer.
+ * @note In debug builds, checks that @p dstDevice is a GPU pointer.
+ */
+inline void
+gpuMemsetZero(void* dstDevice, std::size_t byteCount)
+{
+    if (byteCount == 0) {
+        return;
+    }
+    OPM_GPUISTL_DETAIL_ASSERT_DEVICE_POINTER(dstDevice);
+    OPM_GPU_SAFE_CALL(cudaMemset(dstDevice, 0, byteCount));
+}
+
+/**
  * @brief gpuMemcpyHostToDevice copies count elements of type T from host to device.
  * @param dstDevice raw pointer to GPU memory (destination)
  * @param srcHost raw pointer to CPU memory (source)
@@ -162,6 +181,26 @@ gpuMemcpyDeviceToHostAsync(T* dstHost, const T* srcDevice, std::size_t count, cu
     OPM_GPUISTL_DETAIL_ASSERT_GPU_STREAM(stream);
     OPM_GPU_SAFE_CALL(
         cudaMemcpyAsync(dstHost, srcDevice, count * sizeof(T), cudaMemcpyDeviceToHost, stream));
+}
+
+/**
+ * @brief Copy count elements between device buffers on the specified stream.
+ * @note Does not synchronize; both buffers must remain alive until the copy completes.
+ * @note A zero count is a no-op, including for null pointers.
+ * @note In debug builds, validates both device pointers and the stream.
+ */
+template <typename T>
+inline void
+gpuMemcpyDeviceToDeviceAsync(T* dstDevice, const T* srcDevice, std::size_t count, cudaStream_t stream)
+{
+    if (count == 0) {
+        return;
+    }
+    OPM_GPUISTL_DETAIL_ASSERT_DEVICE_POINTER(dstDevice);
+    OPM_GPUISTL_DETAIL_ASSERT_DEVICE_POINTER(srcDevice);
+    OPM_GPUISTL_DETAIL_ASSERT_GPU_STREAM(stream);
+    OPM_GPU_SAFE_CALL(
+        cudaMemcpyAsync(dstDevice, srcDevice, count * sizeof(T), cudaMemcpyDeviceToDevice, stream));
 }
 
 } // namespace Opm::gpuistl::detail

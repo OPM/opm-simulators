@@ -27,7 +27,9 @@
 
 #include <opm/simulators/linalg/gpuistl/GpuBuffer.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuView.hpp>
+#include <opm/simulators/linalg/gpuistl/detail/gpu_memcpy.hpp>
 #include <opm/simulators/linalg/gpuistl/detail/gpu_safe_call.hpp>
+#include <opm/simulators/linalg/gpuistl/detail/gpu_memcpy.hpp>
 
 #include <type_traits>
 #include <vector>
@@ -51,6 +53,18 @@ BOOST_AUTO_TEST_CASE(TestDefaultConstruction)
     BOOST_CHECK(bufferOnGPU.data() == nullptr);
 }
 
+BOOST_AUTO_TEST_CASE(TestMemsetZeroByteRange)
+{
+    const std::vector<unsigned char> initial(11, 0xab);
+    Opm::gpuistl::GpuBuffer<unsigned char> buffer(initial);
+    Opm::gpuistl::detail::gpuMemsetZero(buffer.data() + 3, 5);
+    const auto result = buffer.asStdVector();
+    const std::vector<unsigned char> expected {0xab, 0xab, 0xab, 0, 0, 0, 0, 0,
+                                              0xab, 0xab, 0xab};
+    BOOST_CHECK_EQUAL_COLLECTIONS(result.begin(), result.end(), expected.begin(), expected.end());
+    BOOST_CHECK_NO_THROW(Opm::gpuistl::detail::gpuMemsetZero(nullptr, 0));
+}
+
 BOOST_AUTO_TEST_CASE(TestConstructionSize)
 {
     const size_t numberOfElements = 1234;
@@ -67,13 +81,6 @@ BOOST_AUTO_TEST_CASE(TestCopyFromHostConstructor)
     std::vector<double> buffer(data.size(), 0.0);
     bufferOnGPU.copyToHost(buffer.data(), buffer.size());
     BOOST_CHECK_EQUAL_COLLECTIONS(buffer.begin(), buffer.end(), data.begin(), data.end());
-}
-
-BOOST_AUTO_TEST_CASE(TestCopyFromHostConstructorWithGPUPointer)
-{
-    std::vector<double> data {{1, 2, 3, 4, 5, 6, 7}};
-    auto bufferOnGPU = Opm::gpuistl::GpuBuffer<double>(data.data(), data.size());
-    BOOST_CHECK_THROW(Opm::gpuistl::GpuBuffer<double>(bufferOnGPU.data(), data.size()), std::invalid_argument);
 }
 
 BOOST_AUTO_TEST_CASE(TestCopyFromHostFunction)
@@ -130,7 +137,7 @@ BOOST_AUTO_TEST_CASE(TestDataPointer)
     auto bufferOnGPU = Opm::gpuistl::GpuBuffer<double>(data.data(), data.size());
 
     std::vector<double> hostBuffer(data.size(), 0.0);
-    OPM_GPU_SAFE_CALL(cudaMemcpy(hostBuffer.data(), bufferOnGPU.data(), sizeof(double) * data.size(), cudaMemcpyDeviceToHost));
+    Opm::gpuistl::detail::gpuMemcpyDeviceToHost(hostBuffer.data(), bufferOnGPU.data(), data.size());
     BOOST_CHECK_EQUAL_COLLECTIONS(data.begin(), data.end(), hostBuffer.begin(), hostBuffer.end());
 }
 
@@ -338,6 +345,13 @@ BOOST_AUTO_TEST_CASE(TestCopyToHostAsyncWrongSizeThrows)
 }
 
 #ifndef NDEBUG
+BOOST_AUTO_TEST_CASE(TestCopyFromHostConstructorWithGPUPointerInDebug)
+{
+    std::vector<double> data {{1, 2, 3, 4, 5, 6, 7}};
+    auto bufferOnGPU = Opm::gpuistl::GpuBuffer<double>(data.data(), data.size());
+    BOOST_CHECK_THROW(Opm::gpuistl::GpuBuffer<double>(bufferOnGPU.data(), data.size()), std::invalid_argument);
+}
+
 BOOST_AUTO_TEST_CASE(TestCopyFromHostRejectsDevicePointerInDebug)
 {
     // Exercises detail::gpuMemcpyHostToDevice's debug pointer-kind checks

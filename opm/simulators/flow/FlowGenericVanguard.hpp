@@ -78,6 +78,7 @@ struct PartitionMethod { static constexpr auto value = "zoltanwell"; };
 struct AddCorners { static constexpr bool value = false; };
 struct NumOverlap { static constexpr int value = 1; };
 struct EdgeConformal { static constexpr bool value = false; };
+struct MinpvMergeCells { static constexpr bool value = false; };
 
 struct SchedRestart{ static constexpr bool value = false; };
 struct SerialPartitioning{ static constexpr bool value = false; };
@@ -123,6 +124,22 @@ public:
     static SimulationModelParams modelParams_;
 
     /*!
+     * \brief Refuses a dual-continuum run with a transfer that has no matrix-fracture coupling.
+     *
+     * The matrix-fracture coupling is a transmissibility only. Heat conduction, diffusion and
+     * dispersion between the matrix and the fracture are not defined, so THERMAL, DIFFUSE and
+     * DISPERC are refused when the deck has DUALPORO or DUALPERM.
+     */
+    static void checkDualContinuumSupport(const EclipseState& eclState);
+
+    /*!
+     * \brief Refuses a dual-continuum run on a grid that is not a CpGrid.
+     *
+     * Only the CpGrid vanguard builds the dual grid, with a continuum per half of the layers.
+     */
+    static void refuseDualContinuum(const EclipseState& eclState, const std::string& gridName);
+
+    /*!
      * \brief Constructor.
      * \details Needs to be in compile unit.
      */
@@ -155,8 +172,10 @@ public:
      * \brief Read a deck.
      * \param filename file to read
      * \param ignoredKeywords ':'-separated unknown keywords to ignore
+     * \param parsingStrictness "low", "normal" or "high", as --parsing-strictness
      */
-    static void readDeck(const std::string& filename, const std::string& ignoredKeywords);
+    static void readDeck(const std::string& filename, const std::string& ignoredKeywords,
+                         const std::string& parsingStrictness = "normal");
 
     /*!
      * \brief Set the simulation configuration objects.
@@ -257,6 +276,11 @@ public:
 
     bool edgeConformal() const
     { return edgeConformal_; }
+
+    /// Whether the cells that MINPV removes are merged into the cell below (the grid is PolyhedralGrid), and not collapsed with
+    /// the cells above and below connected across them.
+    bool minpvMergeCells() const
+    { return minpvMergeCells_; }
 
 #if HAVE_MPI
     bool addCorners() const
@@ -372,6 +396,7 @@ protected:
 
     bool ownersFirst_;
     bool edgeConformal_;
+    bool minpvMergeCells_;
 
 #if HAVE_MPI
     bool addCorners_;

@@ -91,7 +91,7 @@ public:
     using type = typename EclMaterialLawManager::MaterialLaw;
 };
 
-// Enable diffusion
+// No molecular diffusion by default
 template<class TypeTag>
 struct EnableDiffusion<TypeTag, TTag::FlowBaseProblemComp>
 { static constexpr bool value = false; };

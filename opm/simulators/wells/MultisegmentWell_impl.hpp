@@ -742,11 +742,15 @@ namespace Opm
         const Scalar max_pressure_change = this->param_.max_pressure_change_ms_wells_;
         const bool stop_or_zero_rate_target =
             this->stoppedOrZeroRateTarget(groupStateHelper);
+        const auto controlled_phases = stop_or_zero_rate_target
+            ? std::array<bool, 3>{false, false, false}
+            : this->rateControlledPhases(well_state.well(this->index_of_well_));
         this->primary_variables_.updateNewton(dwells,
                                               relaxation_factor,
                                               dFLimit,
                                               stop_or_zero_rate_target,
-                                              max_pressure_change);
+                                              max_pressure_change,
+                                              controlled_phases);
 
         const auto& summary_state = simulator.vanguard().summaryState();
         this->primary_variables_.copyToWellState(*this, getRefDensity(),
@@ -972,6 +976,9 @@ namespace Opm
         // Pressure drawdown (also used to determine direction of flow)
         const Value drawdown = cell_press_at_perf - perf_press;
 
+        // GCC 14 ignores #pragma GCC novector if the loop condition calls a function.
+        const int numComp = this->numConservationQuantities();
+
         // producing perforations
         if (drawdown > 0.0) {
             // Do nothing if crossflow is not allowed
@@ -980,7 +987,11 @@ namespace Opm
             }
 
             // compute component volumetric rates at standard conditions
-            for (int comp_idx = 0; comp_idx < this->numConservationQuantities(); ++comp_idx) {
+            // GCC's alias-check versions of this loop round differently (FMA): results would depend on heap addresses
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
+#pragma GCC novector
+#endif
+            for (int comp_idx = 0; comp_idx < numComp; ++comp_idx) {
                 const Value cq_p = - Tw[comp_idx] * (mob_perfcells[comp_idx] * drawdown);
                 cq_s[comp_idx] = b_perfcells[comp_idx] * cq_p;
             }
@@ -1001,7 +1012,7 @@ namespace Opm
 
             // for injecting perforations, we use total mobility
             Value total_mob = mob_perfcells[0];
-            for (int comp_idx = 1; comp_idx < this->numConservationQuantities(); ++comp_idx) {
+            for (int comp_idx = 1; comp_idx < numComp; ++comp_idx) {
                 total_mob += mob_perfcells[comp_idx];
             }
 
@@ -1045,7 +1056,11 @@ namespace Opm
                 }
             }
             // injecting connections total volumerates at standard conditions
-            for (int componentIdx = 0; componentIdx < this->numConservationQuantities(); ++componentIdx) {
+            // not loop-vectorised for reproducibility, see above
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__) && __GNUC__ >= 14
+#pragma GCC novector
+#endif
+            for (int componentIdx = 0; componentIdx < numComp; ++componentIdx) {
                 const Value cqt_i = - Tw[componentIdx] * (total_mob * drawdown);
                 Value cqt_is = cqt_i / volume_ratio;
                 cq_s[componentIdx] = cmix_s[componentIdx] * cqt_is;
@@ -1238,7 +1253,7 @@ namespace Opm
 
         WellInterface<TypeTag>::getMobility(simulator, local_perf_index, mob, obtain, deferred_logger);
 
-        if (this->isInjector() && this->well_ecl_.getInjMultMode() != Well::InjMultMode::NONE) {
+        if (this->well_ecl_.hasActiveInjMult()) {
             const auto perf_ecl_index = this->perforationData()[local_perf_index].ecl_index;
             const Connection& con = this->well_ecl_.getConnections()[perf_ecl_index];
             const int seg = this->segmentNumberToIndex(con.segment());
@@ -1269,7 +1284,7 @@ namespace Opm
     template<typename TypeTag>
     void
     MultisegmentWell<TypeTag>::
-    checkOperabilityUnderBHPLimit(const WellStateType& /*well_state*/,
+    checkOperabilityUnderBHPLimit(const WellStateType& well_state,
                                   const Simulator& simulator,
                                   DeferredLogger& deferred_logger)
     {
@@ -1310,7 +1325,7 @@ namespace Opm
                 const Scalar thp = WellBhpThpCalculator(*this).calculateThpFromBhp(well_rates_bhp_limit,
                                                                                    bhp_limit,
                                                                                    this->getRefDensity(),
-                                                                                   this->wellEcl().alq_value(summaryState),
+                                                                                   this->getALQ(well_state),
                                                                                    thp_limit,
                                                                                    deferred_logger);
                 if ( (this->isProducer() && thp < thp_limit) || (this->isInjector() && thp > thp_limit) ) {
@@ -1703,7 +1718,9 @@ namespace Opm
 
         const int max_iter_number = this->param_.max_inner_iter_ms_wells_;
 
-        {
+        // The cached equations are not those of the zero-rate system, and may be left
+        // from a failed solve. A zero-rate solve assembles its own before checking them.
+        if (!solving_with_zero_rate) {
             // getWellFiniteResiduals returns false for nan/inf residuals
             const auto& [isFinite, residuals] = this->getFiniteWellResiduals(Base::B_avg_, deferred_logger);
             if(!isFinite)
@@ -2603,7 +2620,7 @@ namespace Opm
         }
 
         typename FluidSystem::template ParameterCache<ValueType> paramCache;
-        paramCache.setRegionIndex(fluid_state.pvtRegionIndex());
+        paramCache.setPvtRegionIndex(fluid_state.pvtRegionIndex());
         for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
             if (!FluidSystem::phaseIsActive(phaseIdx)) {
                 continue;

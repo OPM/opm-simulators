@@ -34,6 +34,7 @@
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
 
+#include <opm/simulators/flow/CnvRelaxation.hpp>
 #include <opm/simulators/flow/countGlobalCells.hpp>
 
 #include <algorithm>
@@ -62,9 +63,9 @@ namespace {
         using F = typename Opm::NonlinearSystemBlackOilReservoir<TypeTag>::DebugFlags;
 
         switch (f) {
-        case F::STRICT:   return "Strict";
-        case F::RELAXED:  return "Relaxed";
-        case F::TUNINGDP: return "TuningDP";
+        case F::Strict:   return "Strict";
+        case F::Relaxed:  return "Relaxed";
+        case F::TuningDP: return "TuningDP";
         }
 
         return "< ??? >";
@@ -87,6 +88,14 @@ NonlinearSystemBlackOilReservoir(Simulator& simulator,
     this->convergence_reports_.reserve(300); // Often insufficient, but avoids frequent moves.
     // TODO: remember to fix!
     if (this->param_.nonlinear_solver_ == "nldd") {
+        if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
+            OPM_THROW(std::invalid_argument, "GPU assembly does not support NLDD.");
+        }
+        if constexpr (requires { simulator.model().gpuIntensiveQuantitiesEnabled(); }) {
+            if (simulator.model().gpuIntensiveQuantitiesEnabled()) {
+                OPM_THROW(std::invalid_argument, "GPU intensive quantities do not support NLDD.");
+            }
+        }
         if (terminal_output) {
             OpmLog::info("Using Non-Linear Domain Decomposition solver (nldd).");
         }
@@ -168,7 +177,7 @@ initialLinearization(SimulatorReportSingle& report,
     ParentType::initialLinearization(report,
                                      minIter,
                                      maxIter,
-                                     timer);                                 
+                                     timer);
 
     // -----------   Check if converged   -----------
     std::vector<Scalar> residual_norms;
@@ -430,6 +439,24 @@ solveJacobianSystem(BVector& x)
     auto& residual = this->simulator_.model().linearizer().residual();
     auto& linSolver = this->simulator_.model().newtonMethod().linearSolver();
 
+#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
+    if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
+        if (this->simulator_.model().linearizer().gpuSystemActive()) {
+            auto& linearizer = this->simulator_.model().linearizer();
+            Dune::Timer perfTimer;
+            perfTimer.start();
+            if (linSolver.prepareGpu(linearizer.gpuJacobian(),
+                                     linearizer.flattenedGpuResidual()))
+            {
+                this->linear_solve_setup_time_ = perfTimer.stop();
+                x = 0.0;
+                linSolver.solveGpu(x);
+                return;
+            }
+        }
+    }
+#endif
+
     const int numSolvers = linSolver.numAvailableSolvers();
     if (numSolvers > 1 && (linSolver.getSolveCount() % 100 == 0)) {
         if (this->terminal_output_) {
@@ -623,6 +650,7 @@ localConvergenceData(std::vector<Scalar>& R_sum,
     const auto& gridView = this->simulator().gridView();
     IsNumericalAquiferCell isNumericalAquiferCell(gridView.grid());
     OPM_BEGIN_PARALLEL_TRY_CATCH();
+    model.prepareHostIntensiveQuantities(/*timeIdx=*/0);
     for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
         elemCtx.updatePrimaryStencil(elem);
         elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
@@ -642,7 +670,6 @@ localConvergenceData(std::vector<Scalar>& R_sum,
         this->getMaxCoeff(cell_idx, intQuants, fs, residual, pvValue,
                           B_avg, R_sum, maxCoeff, maxCoeffCell);
     }
-
     OPM_END_PARALLEL_TRY_CATCH("NonlinearSystemBlackOilReservoir::localConvergenceData() failed: ", this->grid_.comm());
 
     // compute local average in terms of global number of elements
@@ -799,10 +826,23 @@ getReservoirConvergence(const double reportTime,
     const bool relax_iter_cnv = this->param_.min_strict_cnv_iter_ >= 0 &&
                                 iterCtx.shouldRelax(this->param_.min_strict_cnv_iter_);
 
+    std::vector<Scalar> CNV(numComp);
+    for (int compIdx = 0; compIdx < numComp; ++compIdx) {
+        CNV[compIdx] = B_avg[compIdx] * dt * maxCoeff[compIdx];
+    }
+
+    const bool first_update_increased_cnv =
+        CnvRelaxation::firstUpdateIncreasedCnv(
+            iterCtx, this->residual_norms_history_, CNV,
+            CnvRelaxation::StrictCnvTolerances<Scalar>{
+                this->param_.tolerance_cnv_,
+                this->param_.tolerance_cnv_energy_,
+                has_energy_ ? static_cast<int>(contiEnergyEqIdx) : -1});
+
     // Note trailing parentheses here, just before the final
     // semicolon.  This is an immediately invoked function
     // expression which calculates a single boolean value.
-    const auto relax_pv_fraction_cnv =
+    const auto pv_fraction_cnv_violation_small =
         [&report, this, eligible = pvSum - numAquiferPvSum]()
     {
         const auto& cnvPvSplit = report.cnvPvSplit().first;
@@ -833,11 +873,17 @@ getReservoirConvergence(const double reportTime,
             (!use_drv_tol || (maxSolUpd.dRvMax > 0.0 && maxSolUpd.dRvMax < this->param_.tolerance_max_drv_));
     }
 
-    // Determine if relaxed CNV tolerances should be used
-    const bool use_relaxed_cnv = relax_final_iteration_cnv
-        || relax_pv_fraction_cnv
-        || relax_iter_cnv
-        || relax_dsol_cnv;
+    // Determine if relaxed CNV tolerances should be used, and which
+    // condition granted the relaxation.
+    const auto cnv_relax_source = CnvRelaxation::relaxationSource({
+        .finalIteration = relax_final_iteration_cnv,
+        .iterationCount = relax_iter_cnv,
+        .pvFractionSmall = pv_fraction_cnv_violation_small,
+        .firstUpdateIncreasedCnv = first_update_increased_cnv,
+        .solutionChange = relax_dsol_cnv,
+    });
+    const bool use_relaxed_cnv =
+        cnv_relax_source != ConvergenceReport::CnvRelaxSource::None;
 
     // Ensure that CNV convergence criteria is met when max.
     // solution change tolerances have been fulfilled
@@ -846,26 +892,16 @@ getReservoirConvergence(const double reportTime,
     const auto tol_cnv = use_relaxed_cnv ? tolerance_cnv_relaxed : this->param_.tolerance_cnv_;
     const auto tol_mb  = use_relaxed_mb ? this->param_.tolerance_mb_relaxed_ : this->param_.tolerance_mb_;
 
-    // Record which condition granted the relaxation, so the accepted state's quality is
-    // visible in the output. Order mirrors the code's own precedence.
-    {
-        using RS = ConvergenceReport::CnvRelaxSource;
-        const auto source = relax_dsol_cnv          ? RS::SolChange
-                          : relax_pv_fraction_cnv   ? RS::PvFraction
-                          : relax_final_iteration_cnv ? RS::FinalIter
-                          : relax_iter_cnv          ? RS::IterCount
-                                                    : RS::None;
-        report.setCnvRelaxation(source, static_cast<double>(tol_cnv));
-    }
+    // Record the relaxation source, so the accepted state's quality is
+    // visible in the output.
+    report.setCnvRelaxation(cnv_relax_source, static_cast<double>(tol_cnv));
     const auto tol_cnv_energy = use_relaxed_cnv ? this->param_.tolerance_cnv_energy_relaxed_ : this->param_.tolerance_cnv_energy_;
     const auto tol_eb = use_relaxed_mb ?  this->param_.tolerance_energy_balance_relaxed_ : this->param_.tolerance_energy_balance_;
 
     // Finish computation
-    std::vector<Scalar> CNV(numComp);
     std::vector<Scalar> mass_balance_residual(numComp);
     for (int compIdx = 0; compIdx < numComp; ++compIdx)
     {
-        CNV[compIdx]                    = B_avg[compIdx] * dt * maxCoeff[compIdx];
         mass_balance_residual[compIdx]  = std::abs(B_avg[compIdx]*R_sum[compIdx]) * dt / pvSum;
         residual_norms.push_back(CNV[compIdx]);
     }
@@ -969,14 +1005,14 @@ getReservoirConvergence(const double reportTime,
         }
 
         const auto mb_flag = use_relaxed_mb
-            ? DebugFlags::RELAXED
-            : DebugFlags::STRICT;
+            ? DebugFlags::Relaxed
+            : DebugFlags::Strict;
 
         const auto cnv_flag = relax_dsol_cnv ?
-            DebugFlags::TUNINGDP
+            DebugFlags::TuningDP
             : (use_relaxed_cnv
-               ? DebugFlags::RELAXED
-               : DebugFlags::STRICT);
+               ? DebugFlags::Relaxed
+               : DebugFlags::Strict);
 
         ss << std::setw(9) << make_string<TypeTag>(mb_flag)
            << std::setw(9) << make_string<TypeTag>(cnv_flag);

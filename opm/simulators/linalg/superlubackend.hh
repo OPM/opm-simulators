@@ -40,6 +40,9 @@
 #include <opm/models/utils/parametersystem.hh>
 
 #include <opm/simulators/linalg/linalgproperties.hh>
+#include <opm/simulators/linalg/ISTLDirectSolverHelper.hpp>
+#include <opm/simulators/linalg/BCRSMatrix.hpp>
+#include <opm/simulators/linalg/BlockVector.hpp>
 
 namespace Opm::Properties::TTag {
 
@@ -116,7 +119,7 @@ public:
 
         int verbosity = Parameters::Get<Parameters::LinearSolverVerbosity>();
         Dune::InverseOperatorResult result;
-        Dune::SuperLU<Matrix> solver(A, verbosity > 0);
+        Opm::SuperLU<Matrix, Vector, Vector> solver(A, verbosity > 0);
         solver.apply(x, bTmp, result);
 
         if (result.converged) {
@@ -150,8 +153,8 @@ public:
         static const int numEq = getPropValue<TypeTag, Properties::NumEq>();
         using DoubleEqVector = Dune::FieldVector<double, numEq>;
         using DoubleEqMatrix = Dune::FieldMatrix<double, numEq, numEq>;
-        using DoubleVector = Dune::BlockVector<DoubleEqVector>;
-        using DoubleMatrix = Dune::BCRSMatrix<DoubleEqMatrix>;
+        using DoubleVector = Opm::BlockVector<DoubleEqVector>;
+        using DoubleMatrix = Opm::BCRSMatrix<DoubleEqMatrix>;
 
         // copy the inputs into the double precision data structures
         DoubleVector bDouble(b);

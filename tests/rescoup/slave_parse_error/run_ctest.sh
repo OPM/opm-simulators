@@ -67,20 +67,33 @@ echo "Working dir:  $(pwd)"
 echo ""
 
 # Run with a timeout as a safety net in case of regression (master hanging).
-timeout 10 \
+# A passing run takes a few seconds; the margin is for loaded CI hosts.
+rm -f RES-1.*.log
+timeout 30 \
     "$MPI_LAUNCHER" -np 1 "$FLOW_BINARY" \
     RC_MASTER.DATA \
-    --parsing-strictness=low \
     --output-dir=. \
-    2>&1
+    2>&1 | tee master_output.txt
 
-EXIT_CODE=$?
+EXIT_CODE=${PIPESTATUS[0]}
+
+# Exit code 1 alone would also come from an error in the master's own deck.
+# Require the master's message that a slave failed.
+if [ $EXIT_CODE -eq 1 ] && ! grep -q "Received FAILED status from slave" master_output.txt; then
+    echo "FAIL: Master exited with code 1, but not because a slave failed"
+    exit 1
+fi
 
 if [ $EXIT_CODE -eq 1 ]; then
     echo "PASS: Master detected slave failure (exit code 1)"
     exit 0
 elif [ $EXIT_CODE -eq 0 ]; then
     echo "FAIL: Master completed successfully — unexpected for slave parse error"
+    exit 1
+elif [ $EXIT_CODE -eq 124 ]; then
+    echo "FAIL: Master did not finish within the time limit"
+    echo "--- Slave log ---"
+    cat RES-1.*.log 2>/dev/null || echo "(no slave log)"
     exit 1
 else
     echo "FAIL: Unexpected exit code $EXIT_CODE (expected 1)"

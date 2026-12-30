@@ -56,7 +56,7 @@
 
 #include <cassert>
 #include <cstddef>
-#include <exception>   // current_exception, rethrow_exception
+#include <exception>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -74,25 +74,8 @@
 #include <fmt/format.h>
 
 #include <opm/common/utility/gpuDecorators.hpp>
-#include <opm/common/utility/gpuistl_if_available.hpp>
 #include <opm/common/utility/pointerArithmetic.hpp>
-#if HAVE_CUDA
-#include <opm/models/discretization/common/tpfalinearizergpukernels.hh>
-#include <opm/simulators/flow/SimpleFIBlackOilModel.hpp>
-#include <opm/simulators/flow/ThermalGasWaterFlowProblem.hpp>
-#include <opm/models/discretization/common/tpfalinearizergpuparams.hh>
-#if USE_HIP
-#include <opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixWrapper.hpp>
-#include <opm/simulators/linalg/gpuistl_hip/MiniMatrix.hpp>
-#include <opm/simulators/linalg/gpuistl_hip/MiniVector.hpp>
-#include <opm/simulators/linalg/gpuistl_hip/detail/gpusparse_matrix_operations.hpp>
-#else
-#include <opm/simulators/linalg/gpuistl/GpuSparseMatrixWrapper.hpp>
-#include <opm/simulators/linalg/gpuistl/MiniMatrix.hpp>
-#include <opm/simulators/linalg/gpuistl/MiniVector.hpp>
-#include <opm/simulators/linalg/gpuistl/detail/gpusparse_matrix_operations.hpp>
-#endif
-#endif
+#include <opm/models/discretization/common/tpfalinearizergpu.hh>
 
 namespace Opm::Parameters {
 
@@ -153,24 +136,18 @@ class TpfaLinearizer
     using VectorBlockCPU = Dune::FieldVector<Scalar, numEq>;
     using ADVectorBlockCPU = GetPropType<TypeTag, Properties::RateVector>;
 
-#if HAVE_CUDA
-    using MatrixBlockGPU = gpuistl::MiniMatrix<Scalar, numEq>;
-    using VectorBlockGPU = gpuistl::MiniVector<Scalar, numEq>;
-    using ADVectorBlockGPU = gpuistl::MiniVector<Evaluation, numEq>;
-    using MatrixBlock = std::conditional_t<runAssemblyOnGpu, MatrixBlockGPU, MatrixBlockCPU>;
-    using VectorBlock = std::conditional_t<runAssemblyOnGpu, VectorBlockGPU, VectorBlockCPU>;
-    using ADVectorBlock = std::conditional_t<runAssemblyOnGpu, ADVectorBlockGPU, ADVectorBlockCPU>;
-#else
-    using MatrixBlock = MatrixBlockCPU;
-    using VectorBlock = VectorBlockCPU;
-    using ADVectorBlock = ADVectorBlockCPU;
-#endif
+    using GpuLinearizer = TpfaLinearizerGpu<TypeTag>;
+    friend GpuLinearizer;
+    using MatrixBlock = typename GpuLinearizer::MatrixBlock;
+    using VectorBlock = typename GpuLinearizer::VectorBlock;
+    using ADVectorBlock = typename GpuLinearizer::ADVectorBlock;
 
     static constexpr bool linearizeNonLocalElements =
         getPropValue<TypeTag, Properties::LinearizeNonLocalElements>();
     static constexpr bool enableFullyImplicitThermal = (getPropValue<TypeTag, Properties::EnergyModuleType>() == EnergyModules::FullyImplicitThermal);
     static constexpr bool enableDiffusion = getPropValue<TypeTag, Properties::EnableDiffusion>();
     static constexpr bool enableDispersion = getPropValue<TypeTag, Properties::EnableDispersion>();
+    static constexpr bool enablePolymer = getPropValue<TypeTag, Properties::EnablePolymer>();
     static const bool enableBioeffects = getPropValue<TypeTag, Properties::EnableBioeffects>();
 
     // copying the linearizer is not a good idea
@@ -191,6 +168,8 @@ public:
      */
     static void registerParameters()
     {
+        Parameters::Register<Parameters::EnableGpuAssemblySolverBridge>
+            ("Pass source-only serial GPU assembly directly to gpuISTL.");
         Parameters::Register<Parameters::SeparateSparseSourceTerms>
             ("Treat well source terms all in one go, instead of on a cell by cell basis.");
     }
@@ -219,6 +198,8 @@ public:
      */
     void eraseMatrix()
     {
+        // Safe for CPU assembly too: the helper has no GPU buffers to release.
+        gpuLinearizer_.eraseMatrix();
         jacobian_.reset();
     }
 
@@ -311,6 +292,20 @@ public:
     void finalize()
     { jacobian_->finalize(); }
 
+    bool gpuSystemActive() const { return gpuLinearizer_.gpuSystemActive(); }
+
+#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
+    //! Whether the last assembly borrowed model-owned device IQs.
+    bool usesGpuPropertyAssemblyBridge() const
+    {
+        return gpuLinearizer_.usesGpuPropertyAssemblyBridge();
+    }
+#endif
+
+    decltype(auto) gpuJacobian() { return gpuLinearizer_.gpuJacobian(); }
+    decltype(auto) gpuResidual() { return gpuLinearizer_.gpuResidual(); }
+    decltype(auto) flattenedGpuResidual() { return gpuLinearizer_.flattenedGpuResidual(); }
+
     /*!
      * \brief Linearize the part of the non-linear system of equations that is associated
      *        with the spatial domain.
@@ -377,6 +372,9 @@ public:
         fmt::print(fmt::runtime("index = {:d}\n"), exportIndex_);
         fmt::print(fmt::runtime("count = {:d}\n"), exportCount_);
 
+        // Copies only when the GPU solver bridge owns the current Jacobian;
+        // this is a no-op for CPU assembly.
+        gpuLinearizer_.copyJacobianToHost(*jacobian_);
         Opm::exportSystem(jacobian_->istlMatrix(), residual_, export_sparsity, tag.c_str(), path);
     }
 
@@ -415,6 +413,17 @@ public:
         return neighborInfo_;
     }
 
+    /*!
+     * \brief Return constant reference to the boundary faces with their boundary
+     *        condition data.
+     *
+     * (This object is only non-empty if the problem has non-trivial boundary conditions.)
+     */
+    const auto& getBoundaryInfo() const
+    {
+        return boundaryInfo_;
+    }
+
 
     void updateDiscretizationParameters()
     {
@@ -436,6 +445,7 @@ public:
                 bdyInfo.bcdata.type = type;
                 bdyInfo.bcdata.massRate = massrate;
                 bdyInfo.bcdata.exFluidState = exFluidState;
+                bdyInfo.bcdata.temperature = problem_().boundaryTemperature(bdyInfo.cell, bdyInfo.dir);
             }
         }
     }
@@ -551,6 +561,7 @@ private:
                                               {},
                                               {},
                                               {},
+                                              {},
                                               {}};
                         if constexpr (enableFullyImplicitThermal) {
                             nbinfo.inAlpha = problem_().thermalHalfTransmissibility(myIdx, neighborIdx);
@@ -561,6 +572,11 @@ private:
                         }
                         if constexpr (enableDispersion) {
                             nbinfo.dispersivity = problem_().dispersivity(myIdx, neighborIdx);
+                        }
+                        if constexpr (enablePolymer) {
+                            nbinfo.dist = (stencil.subControlVolume(primaryDofIdx).globalPos()
+                                           - stencil.subControlVolume(dofIdx).globalPos())
+                                              .two_norm();
                         }
                         loc_nbinfo[dofIdx - 1] = NeighborInfoCPU{neighborIdx, nbinfo, nullptr};
                     }
@@ -583,11 +599,12 @@ private:
                         const auto& exFluidState = problem_().boundaryFluidState(myIdx, dir_id);
                         BoundaryConditionDataCPU bcdata {type,
                                                          massrate,
-                                                         exFluidState.pvtRegionIndex(),
+                                                         problem_().pvtRegionIndex(myIdx),
                                                          bfIndex,
                                                          bf.area(),
                                                          bf.integrationPos()[dimWorld - 1],
-                                                         exFluidState};
+                                                         exFluidState,
+                                                         problem_().boundaryTemperature(myIdx, dir_id)};
                         boundaryInfo_.push_back({myIdx, dir_id, bfIndex, bcdata});
                     }
                 }
@@ -614,12 +631,9 @@ private:
             }
         }
 
-#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
-        gpuJacobian_.reset(new gpuistl::GpuSparseMatrixWrapper<Scalar>(
-            gpuistl::GpuSparseMatrixWrapper<Scalar>::fromMatrix(jacobian_->istlMatrix())));
-        gpuBufferDiagMatAddress_.reset(new gpuistl::GpuBuffer<MatrixBlockGPU*>(
-            gpuistl::detail::getDiagPtrsTyped<MatrixBlockGPU>(*gpuJacobian_)));
-#endif
+        // The helper allocates GPU storage only when RunAssemblyOnGpu is true.
+        // CPU assembly can call this unconditionally without GPU support.
+        gpuLinearizer_.createMatrix(*jacobian_);
 
         // Create dummy full domain.
         fullDomain_.cells.resize(numCells);
@@ -633,9 +647,19 @@ private:
         // zero all matrix entries
         jacobian_->clear();
 
-#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
-        gpuJacobian_->setToZero();
-#endif
+        // No-op unless RunAssemblyOnGpu requests a GPU matrix.
+        gpuLinearizer_.resetSystem();
+    }
+
+    // The face velocities of all cells, stored at every linearization, are used internally by
+    // dispersion (DISPERC), by the bioeffects modules, and by the tracer model for its
+    // advective fluxes
+    bool velocityNeededInternally_() const
+    {
+        const auto& eclState = simulator_().vanguard().eclState();
+        return eclState.getSimulationConfig().rock_config().dispersion()
+            || enableBioeffects
+            || eclState.tracer().size() > 0;
     }
 
     // Initialize the flows, flores, and velocity sparse tables
@@ -649,8 +673,14 @@ private:
         const auto& blockVelocity = simulator_().problem().eclWriter().outputModule().getFlows().blockVelocity();
         const bool isTemp = simulator_().vanguard().eclState().getSimulationConfig().isTemp();
         const bool anyFlores = simulator_().problem().eclWriter().outputModule().getFlows().anyFlores() || isTemp;
-        const bool dispersionActive = simulator_().vanguard().eclState().getSimulationConfig().rock_config().dispersion();
-        if (!dispersionActive && !enableBioeffects && blockVelocity.empty()
+        const bool allVelocities = velocityNeededInternally_();
+        if constexpr (runAssemblyOnGpu) {
+            if (simulator_().vanguard().eclState().tracer().size() > 0) {
+                // linearize_cell() does not store the velocities on the GPU
+                OPM_THROW(std::runtime_error, "Tracers are not supported with the assembly on the GPU");
+            }
+        }
+        if (!allVelocities && blockVelocity.empty()
             && !((anyFlows || !blockFlows.empty()) && flowsInfo_.empty())
             && !(anyFlores && floresInfo_.empty())) {
             return;
@@ -681,7 +711,7 @@ private:
         if (anyFlores) {
             floresInfo_.reserve(numCells, 6 * numCells);
         }
-        if (dispersionActive || enableBioeffects) {
+        if (allVelocities) {
             velocityInfo_.reserve(numCells, 6 * numCells);
         }
         else if (!blockVelocity.empty()) {
@@ -701,12 +731,12 @@ private:
                     }
                     else {
                         flowsInfo_.appendRow(loc_flinfo.begin(), loc_flinfo.begin());
-                        if (!dispersionActive && !enableBioeffects && !anyFlores && blockVelocity.empty()) {
+                        if (!allVelocities && !anyFlores && blockVelocity.empty()) {
                             continue;
                         }
                     }
                 }
-                if (!blockVelocity.empty() && !(dispersionActive || enableBioeffects)) {
+                if (!blockVelocity.empty() && !allVelocities) {
                     if (std::ranges::binary_search(blockVelocity,
                                                    simulator_().vanguard().cartesianIndex(myIdx))) {
                         blockVelocityFound = true;
@@ -756,7 +786,7 @@ private:
                 if (anyFlores) {
                     floresInfo_.appendRow(loc_flinfo.begin(), loc_flinfo.end());
                 }
-                if (dispersionActive || enableBioeffects || blockVelocityFound) {
+                if (allVelocities || blockVelocityFound) {
                     velocityInfo_.appendRow(loc_vlinfo.begin(), loc_vlinfo.end());
                 }
             }
@@ -795,6 +825,9 @@ public:
             return;
         }
         const unsigned int numCells = model_().numTotalDof();
+        if (numCells > 0) {
+            model_().prepareHostIntensiveQuantities(/*timeIdx=*/0);
+        }
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -868,6 +901,8 @@ private:
     void linearize_(const SubDomainType& domain)
     {
         constexpr bool run_assembly_on_gpu = getPropValue<TypeTag, Properties::RunAssemblyOnGpu>();
+        // Returns false without accessing a GPU when RunAssemblyOnGpu is false.
+        const bool useAssemblyLinearsolveBridge = gpuLinearizer_.updateSolverBridge(*this);
 
         // This check should be removed once this is addressed by
         // for example storing the previous timesteps' values for
@@ -889,7 +924,7 @@ private:
         const unsigned int numCells = domain.cells.size();
 
         if constexpr (!run_assembly_on_gpu) {
-            linearize_parallelization_wrapper<run_assembly_on_gpu, LocalResidual>(
+            linearize_parallelization_wrapper(
                 numCells /*numCells*/,
                 domain,
                 neighborInfo_,
@@ -897,79 +932,25 @@ private:
                 residual_,
                 model_(),
                 dt,
-                dispersionActive,
                 problem_());
 
             linearize_bc<IntensiveQuantities, Model, LocalResidual>(
                 diagMatAddress_, residual_, boundaryInfo_);
         } else {
-#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
-            // Make sure we have can have the domain on the GPU.
-            if constexpr (std::is_same_v<SubDomainType, FullDomain<>>) {
-
-                using GpuParams = TpfaLinearizerGpuParams<TypeTag>;
-
-                int constexpr blockSize = 256; // Experimentally this is a good value for multiple
-                                               // GPUs. Autotune this later.
-
-                GpuParams gpuParams(domain,
-                                    neighborInfo_,
-                                    *gpuJacobian_,
-                                    *gpuBufferDiagMatAddress_,
-                                    jacobian_->istlMatrix(),
-                                    residual_,
-                                    boundaryInfo_,
-                                    model_(),
-                                    problem_(),
-                                    numCells);
-
-                linearize_parallelization_wrapper<run_assembly_on_gpu,
-                                                  typename GpuParams::LocalResidualGPU>(
-                    numCells,
-                    gpuParams.domainView(),
-                    gpuParams.neighborInfoView(),
-                    gpuParams.diagMatAddressView(),
-                    gpuParams.residualView(),
-                    gpuParams.modelView(),
-                    dt,
-                    dispersionActive,
-                    gpuParams.flowProblemView());
-
-                if (gpuParams.boundaryInfoSize() > 0) {
-                    auto boundaryInfoView = gpuParams.boundaryInfoView();
-                    linearize_bc_threadsafe<TpfaLinearizer<TypeTag>,
-                                            typename GpuParams::GPUBOIQ,
-                                            decltype(gpuParams.modelView()),
-                                            typename GpuParams::LocalResidualGPU>
-                        <<<((gpuParams.boundaryInfoSize() + blockSize - 1) / blockSize),
-                           blockSize>>>(gpuParams.diagMatAddressView(),
-                                        gpuParams.residualView(),
-                                        boundaryInfoView,
-                                        gpuParams.modelView(),
-                                        gpuParams.flowProblemView());
-                }
-
-                // The memory copies here are synchronous and in the default stream,
-                // guaranteeing that the GPU kernels have completed.
-                gpuParams.copyResidualToHost(residual_, numCells);
-                gpuParams.copyJacobianToHost(*jacobian_, *gpuJacobian_);
-            } else {
-                OPM_THROW(std::logic_error, "Only FullDomain is supported on GPU");
-            }
-#else
-            OPM_THROW(std::logic_error,
-                      "Trying to run GPU assembly without compiling with GPU support");
-#endif
+            // Reached only when GPU assembly is requested; the helper throws
+            // if the required GPU support is unavailable.
+            gpuLinearizer_.linearize(*this, domain, numCells, dt, dispersionActive);
         }
 
-        // Handle source terms separately as we want the functionality for CPU and GPU cases
-        // but for now we cannot handle this inside gpu kernels due to the use of problem_()
-        linearize_source_terms(numCells, domain);
+        // Source evaluation remains CPU-side because it uses problem_().  The
+        // source-only GPU/gpuISTL path uploads just the resulting block deltas.
+        if (!useAssemblyLinearsolveBridge) {
+            linearize_source_terms(numCells, domain);
+        }
+
     }
 
-    template <bool useGPU,
-              class LocalResidualT,
-              class ModelClass,
+    template <class ModelClass,
               class DiagPtrType,
               class DomainType,
               class NeighborSparseTable,
@@ -982,55 +963,30 @@ private:
                                            ResidualType& residual,
                                            const ModelClass& model,
                                            Scalar dt,
-                                           [[maybe_unused]] bool dispersionActive,
                                            const ProblemT& problem)
     {
-        if constexpr (useGPU) {
-            static_assert(!enableBioeffects && "Bioeffects not yet supported on GPU");
-            assert(!dispersionActive && "Dispersion not yet supported on GPU");
-#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
-            int constexpr blockSize = 256;
-            kernel_linearize<TpfaLinearizer<TypeTag>,
-                             ModelClass,
-                             LocalResidualT,
-                             DiagPtrType,
-                             Scalar,
-                             DomainType,
-                             NeighborSparseTable,
-                             ResidualType,
-                             ProblemT>
-                <<<((numCells + blockSize - 1) / blockSize), blockSize>>>(numCells,
-                                                                          domain,
-                                                                          neighborInfo,
-                                                                          diagMatAddress,
-                                                                          residual,
-                                                                          model,
-                                                                          dt,
-                                                                          problem);
-#else
-            OPM_THROW(std::runtime_error, "Trying to run GPU code without GPU support");
-#endif
-        } else {
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
-            for (unsigned ii = 0; ii < numCells; ++ii) {
-                linearize_cell<false, LocalResidual>(ii,
-                                                     domain,
-                                                     neighborInfo,
-                                                     diagMatAddress,
-                                                     residual,
-                                                     model,
-                                                     velocityInfo_,
-                                                     dt,
-                                                     problem);
-            }
+        for (unsigned ii = 0; ii < numCells; ++ii) {
+            linearize_cell<false, LocalResidual>(ii,
+                                                 domain,
+                                                 neighborInfo,
+                                                 diagMatAddress,
+                                                 residual,
+                                                 model,
+                                                 velocityInfo_,
+                                                 dt,
+                                                 problem);
         }
     }
 
     template <class SubDomainType>
     void linearize_source_terms(unsigned int numCells, const SubDomainType& domain)
     {
+        if (numCells > 0) {
+            model_().prepareHostIntensiveQuantities(/*timeIdx=*/0);
+        }
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -1040,7 +996,6 @@ private:
             VectorBlockCPU res(0.0);
             MatrixBlockCPU bMat(0.0);
             ADVectorBlockCPU adres(0.0);
-            const IntensiveQuantities& intQuantsIn = model_().intensiveQuantities(globI, /*timeIdx*/ 0);
             const double volume = model_().dofTotalVolume(globI);
 
             // Cell-wise source terms.
@@ -1048,10 +1003,19 @@ private:
             res = 0.0;
             bMat = 0.0;
             adres = 0.0;
-            if (separateSparseSourceTerms_) {
-                LocalResidual::computeSourceDense(adres, problem_(), intQuantsIn, globI, 0);
+            if constexpr (requires { LocalResidual::computeSource(adres, problem_(), globI, 0); }) {
+                if (separateSparseSourceTerms_) {
+                    LocalResidual::computeSourceDense(adres, problem_(), globI, 0);
+                } else {
+                    LocalResidual::computeSource(adres, problem_(), globI, 0);
+                }
             } else {
-                LocalResidual::computeSource(adres, problem_(), intQuantsIn, globI, 0);
+                const auto& iq = model_().intensiveQuantities(globI, 0);
+                if (separateSparseSourceTerms_) {
+                    LocalResidual::computeSourceDense(adres, problem_(), iq, globI, 0);
+                } else {
+                    LocalResidual::computeSource(adres, problem_(), iq, globI, 0);
+                }
             }
             adres *= -volume;
             setResAndJacobi(res, bMat, adres);
@@ -1208,49 +1172,6 @@ public:
         *diagMatAddress[globI] += bMat;
     }
 
-#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
-    template <class LocalIntensiveQuantities,
-              class LocalResidualT,
-              class ModelT,
-              class DiagPtrType,
-              class ResidualT,
-              class BoundaryInfoT,
-              class ProblemT>
-    OPM_HOST_DEVICE static void linearize_bc_threadsafe_single_cell(DiagPtrType diagMatAdress,
-                                                               ResidualT residual,
-                                                               const BoundaryInfoT boundaryInfoElement,
-                                                               ModelT model,
-                                                               ProblemT problem)
-    {
-        using Scalar = GetPropType<TypeTag, Properties::Scalar>;
-        constexpr int numEq = getPropValue<TypeTag, Properties::NumEq>();
-        if (boundaryInfoElement.bcdata.type != BCType::NONE) {
-            VectorBlock res(0.0);
-            MatrixBlock bMat(0.0);
-            ADVectorBlock adres(0.0);
-            const unsigned globI = boundaryInfoElement.cell;
-            const LocalIntensiveQuantities& insideIntQuants
-                = model.intensiveQuantities(globI, /*timeIdx*/ 0);
-            if constexpr (!std::is_empty_v<GetPropType<TypeTag, Properties::FluidSystem>>) {
-                LocalResidualT::computeBoundaryFlux(
-                    adres, problem, boundaryInfoElement.bcdata, insideIntQuants, globI);
-            }
-            adres *= boundaryInfoElement.bcdata.faceArea;
-            TpfaLinearizer<TypeTag>::setResAndJacobi(res, bMat, adres);
-            auto* residualPtr = &(residual.data()[globI]);
-            for (int i = 0; i < numEq; ++i) {
-                atomicAdd(&((*residualPtr)[i]), res[i]);
-            }
-            auto* matPtr = diagMatAdress[globI];
-            for (int row = 0; row < bMat.size(); ++row) {
-                for (int col = 0; col < bMat.size(); ++col) {
-                    Scalar* elemPtr = &((*matPtr)[row][col]);
-                    atomicAdd(elemPtr, bMat[row][col]);
-                }
-            }
-        }
-    }
-#endif
 
 private:
     template <class LocalIntensiveQuantities,
@@ -1310,10 +1231,7 @@ private:
 
     // the jacobian matrix
     std::unique_ptr<SparseMatrixAdapter> jacobian_{};
-#if HAVE_CUDA
-    std::unique_ptr<gpuistl::GpuSparseMatrixWrapper<Scalar>> gpuJacobian_;
-    std::unique_ptr<gpuistl::GpuBuffer<MatrixBlockGPU*>> gpuBufferDiagMatAddress_;
-#endif
+    GpuLinearizer gpuLinearizer_;
 
     // the right-hand side
     GlobalEqVector residual_;

@@ -43,6 +43,7 @@
 
 #include <opm/simulators/flow/ConvergenceOutputConfiguration.hpp>
 #include <opm/simulators/timestepping/SimulatorReport.hpp>
+#include <opm/simulators/utils/ParallelExceptionSync.hpp>
 #include <opm/simulators/utils/ParallelFileMerger.hpp>
 
 #if HAVE_MPI
@@ -52,10 +53,12 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <string>
-#include <unistd.h>
+#include <thread>
 #include <vector>
 
 namespace Opm::detail {
@@ -100,10 +103,25 @@ void handleExtraConvergenceOutput(const SimulatorReport& report,
       report.fullReports(os);
     }
 }
-void checkAllMPIProcesses()
+void checkAllMPIProcesses([[maybe_unused]] const std::string& message)
 {
 #if HAVE_MPI
     const auto& comm = FlowGenericVanguard::comm();
+    if (comm.size() > 1 && parallelExceptionSyncEnabled(comm)) {
+        // Unlike the check below, this also catches a missing rank on ranks
+        // other than 0.
+        abortIfNotAllRanksEndedRun(comm, message);
+        return;
+    }
+    // Without the safety net, each rank reports to rank 0. Written to
+    // std::cerr in one piece, since MPI_Abort() does not flush OpmLog.
+    const auto reportStuck = [&comm, &message]() {
+        std::cerr << fmt::format("\nError: rank {} failed, and not all ranks of this "
+                                 "process group reported a failure. The run is aborted.\n"
+                                 "The failure on rank {} was: {}\n",
+                                 comm.rank(), comm.rank(), message)
+                  << std::flush;
+    };
     if (comm.size() > 1)
     {
         // we try to prevent the abort here.
@@ -127,7 +145,7 @@ void checkAllMPIProcesses()
             std::size_t msgs = comm.size() - 1;
             for(std::size_t tries = 0; msgs >0 && tries < 3; ++tries)
             {
-                sleep(3);
+                std::this_thread::sleep_for(std::chrono::seconds(3));
                 int flag, idx;
                 for(auto left_msgs = msgs; left_msgs > 0; --left_msgs)
                 {
@@ -144,6 +162,7 @@ void checkAllMPIProcesses()
             }
             if (msgs != 0) {
                 // seems like some processes are stuck. Abort just to be save
+                reportStuck();
                 MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
             }
         }
@@ -159,7 +178,7 @@ void checkAllMPIProcesses()
             bool completed = false;
             for(std::size_t tries = 0; !completed && tries < 3; tries++)
             {
-                sleep(3);
+                std::this_thread::sleep_for(std::chrono::seconds(3));
                 int flag;
                 if( auto error = MPI_Test(&request, &flag, MPI_STATUS_IGNORE);
                     error != MPI_SUCCESS) {
@@ -172,6 +191,7 @@ void checkAllMPIProcesses()
                 }
             }
             if (!completed) {
+                reportStuck();
                 MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
             }
         }

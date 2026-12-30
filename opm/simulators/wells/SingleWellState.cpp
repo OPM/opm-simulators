@@ -28,6 +28,9 @@
 
 #include <opm/simulators/wells/PerforationData.hpp>
 
+#include <algorithm>
+#include <cmath>
+
 namespace Opm {
 
 template<typename Scalar, typename IndexTraits>
@@ -64,6 +67,30 @@ SingleWellState(const std::string& name_,
         this->perf_data.grid_id[perf] = perf_input[perf].grid_id;
         this->perf_data.global_index[perf] = perf_input[perf].global_index;
     }
+}
+
+template<typename Scalar, typename IndexTraits>
+bool SingleWellState<Scalar, IndexTraits>::
+restoreIfDiverged(const SingleWellState& snapshot, const bool solve_threw)
+{
+    // Whether the variables that an inner well solve updates are all finite: BHP, THP, the surface rates,
+    // the segment rates and pressures, and the primary variables. Other fields, such as the connection
+    // rates, reservoir rates and potentials, are not checked.
+    const auto all_finite = [](const std::vector<Scalar>& values)
+    { return std::ranges::all_of(values, [](const Scalar v) { return std::isfinite(v); }); };
+
+    const bool is_finite = std::isfinite(this->bhp) && std::isfinite(this->thp) &&
+                           all_finite(this->surface_rates) &&
+                           all_finite(this->segments.rates) &&
+                           all_finite(this->segments.pressure) &&
+                           all_finite(this->primaryvar);
+
+    if (!solve_threw && is_finite) {
+        return false;
+    }
+
+    *this = snapshot;
+    return true;
 }
 
 template<typename Scalar, typename IndexTraits>
@@ -252,6 +279,14 @@ Scalar SingleWellState<Scalar, IndexTraits>::sum_filtrate_total() const
 }
 
 template<typename Scalar, typename IndexTraits>
+Scalar SingleWellState<Scalar, IndexTraits>::sum_fracture_rate() const
+{
+    if (this->producer) return 0.;
+
+    return this->sum_connection_rates(this->perf_data.fracture_data.injected_rate);
+}
+
+template<typename Scalar, typename IndexTraits>
 void SingleWellState<Scalar, IndexTraits>::
 update_producer_targets(const Well& ecl_well, const SummaryState& st)
 {
@@ -414,7 +449,6 @@ bool SingleWellState<Scalar, IndexTraits>::operator==(const SingleWellState& rhs
            this->surface_rates == rhs.surface_rates &&
            this->reservoir_rates == rhs.reservoir_rates &&
            this->prev_surface_rates == rhs.prev_surface_rates &&
-           this->frac_rate == rhs.frac_rate &&
            this->perf_data == rhs.perf_data &&
            this->filtrate_conc == rhs.filtrate_conc &&
            this->segments == rhs.segments &&

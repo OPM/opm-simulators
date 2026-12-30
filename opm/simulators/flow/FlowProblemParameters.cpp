@@ -69,6 +69,18 @@ void registerFlowProblemParameters()
     Parameters::Register<Parameters::CheckSatfuncConsistency>
         ("Whether or not to check saturation function consistency requirements");
 
+    Parameters::Register<Parameters::AllowInconsistentAquiferEquilibration>
+        ("Allow the simulation to start when numerical aquifers connect cells of "
+         "different equilibration regions (EQLNUM) which are not in hydrostatic "
+         "equilibrium with each other, giving an initial transient. "
+         "Otherwise the simulation stops and the deck changes resolving this are reported.");
+
+    Parameters::Register<Parameters::SwatinitPcScaleUpAtConnate>
+        ("Allow SWATINIT to scale the maximum capillary pressure up in cells where the "
+         "SWATINIT value is at or below the connate water saturation. If false (default), "
+         "the capillary pressure curve of such a cell is only scaled down, and is left "
+         "unscaled if honouring SWATINIT would require a larger maximum capillary pressure.");
+
     Parameters::Register<Parameters::NumSatfuncConsistencySamplePoints>
         ("Maximum number of reported failures for each individual saturation function consistency check");
 
@@ -80,6 +92,17 @@ void registerFlowProblemParameters()
     Parameters::Register<Parameters::ConserveInnerEnergyThermal>
         ("Conserve inner energy and not enthalpy "
          "even if THERMAL is used.");
+    Parameters::Register<Parameters::TracerSolver>
+        ("Linear solver for the tracer equations: 'istl' (Dune-ISTL solver) "
+         "or 'reorder' (solve cell-by-cell in the order of the flow)");
+    Parameters::Register<Parameters::TracerReorderRetrySteps>
+        ("Number of time steps that use the ISTL solver in tracer after the reorder solver "
+         "failed for the tracers of a phase, before the reorder solver is tried again");
+    Parameters::Register<Parameters::SaturationWeightedDensity>
+        ("Use the saturation-weighted average of the phase densities of the two "
+         "cells in the gravity term of the phase potential across a face, instead "
+         "of the arithmetic average. A cell with almost none of a phase then does "
+         "not affect that phase's density on the face.");
     Parameters::Register<Parameters::EnableStateRollback>
         ("Enable in-memory state snapshotting and restoration on unconverged Newton iterations and chopped time steps");
 

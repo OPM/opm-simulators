@@ -207,6 +207,8 @@ namespace Opm
         static SimulatorReport serializationTestObject();
 
         bool operator==(const SimulatorReport&) const;
+        /// Adds \p sr to the success or failure totals, without keeping it in stepreports.
+        void aggregateTotals(const SimulatorReportSingle& sr);
         void operator+=(const SimulatorReportSingle& sr);
         void operator+=(const SimulatorReport& sr);
         void reportFullyImplicit(std::ostream& os, bool performance_details = false) const;

@@ -53,6 +53,7 @@
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/ParallelRestart.hpp>
 #include <opm/simulators/utils/ParallelSerialization.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 
 #include <opm/simulators/flow/rescoup/ReservoirCouplingEnabled.hpp>
 #ifdef RESERVOIR_COUPLING_ENABLED
@@ -87,6 +88,8 @@ struct EnableWriteAllSolutions { static constexpr bool value = false; };
 
 // Write ESMRY file for fast loading of summary data
 struct EnableEsmry { static constexpr bool value = true; };
+
+struct LazyRestartSummaryVectors { static constexpr bool value = true; };
 
 } // namespace Opm::Parameters
 
@@ -158,6 +161,13 @@ public:
              "(i.e., using a separate thread).");
         Parameters::Register<Parameters::EnableEsmry>
             ("Write ESMRY file for fast loading of summary data.");
+        Parameters::Register<Parameters::LazyRestartSummaryVectors>
+            ("Calculate the connection and segment rates, ratios and pressures "
+             "that only restart files and well reports use (those not in the "
+             "SUMMARY section and not used by a UDQ or an ACTIONX) only at the "
+             "time steps that write a restart file or a well report, and do not "
+             "send them to the other processes. A PYACTION should then only use "
+             "connection and segment values that are in the SUMMARY section.");
     }
 
     // The Simulator object should preferably have been const - the
@@ -199,6 +209,8 @@ public:
         }
 
         this->rank_ = this->simulator_.vanguard().grid().comm().rank();
+        this->lazyRestartSummaryVectors_ =
+            Parameters::Get<Parameters::LazyRestartSummaryVectors>();
 
         this->simulator_.vanguard().eclState().computeFipRegionStatistics();
     }
@@ -266,18 +278,24 @@ public:
                 (this->simulator_.timeStepSize(), *conn_opt_ix, regVars);
         }
 
+        std::optional<PrePostTimings::Scope> sub_scope;
+        sub_scope.emplace(PrePostTimings::SumWellData);
         const auto localWellData            = simulator_.problem().wellModel().wellData();
+        sub_scope.emplace(PrePostTimings::SumWBP);
         const auto localWBP                 = simulator_.problem().wellModel().wellBlockAveragePressures();
+        sub_scope.emplace(PrePostTimings::SumGroupNetwork);
         const auto localGroupAndNetworkData = simulator_.problem().wellModel()
             .groupAndNetworkData(reportStepNum);
 
         const auto localAquiferData = simulator_.problem().aquiferModel().aquiferData();
         const auto localWellTestState = simulator_.problem().wellModel().wellTestState();
+        sub_scope.emplace(PrePostTimings::SumCellData);
         this->prepareLocalCellData(isSubStep, reportStepNum);
 
         if (this->outputModule_->needInterfaceFluxes(isSubStep)) {
             this->captureLocalFluxData();
         }
+        sub_scope.emplace(PrePostTimings::SumCollect);
 
         if (this->collectOnIORank_.isParallel()) {
             OPM_BEGIN_PARALLEL_TRY_CATCH()
@@ -317,6 +335,7 @@ public:
         std::map<std::string, double> miscSummaryData;
         std::map<std::string, std::vector<double>> regionData;
         Inplace inplace;
+        sub_scope.emplace(PrePostTimings::SumInplace);
 
         {
             OPM_TIMEBLOCK(outputFipLogAndFipresvLog);
@@ -357,6 +376,7 @@ public:
         // For reservoir coupling master: collect slave production/injection
         // rates to pass through to Summary::eval() via DynamicSimulatorState.
         const auto rcGroupRates = this->collectReservoirCouplingGroupRates_();
+        sub_scope.emplace(PrePostTimings::SumEval);
 
         {
             OPM_TIMEBLOCK(evalSummary);
@@ -378,6 +398,15 @@ public:
                 ? this->collectOnIORank_.globalInterRegFlows()
                 : this->outputModule_->getInterRegFlows();
 
+            // As EclipseIO's decision to write a restart file for this step.
+            // The well reports (RPTSCHED WELLS) at the start of the next
+            // report step also print connection and segment values.
+            const auto& rpt = this->schedule_[reportStepNum - 1].rpt_config();
+            const bool wellReports = rpt.contains("WELLS") && (rpt.at("WELLS") > 0);
+            const bool restartOnlyVectors = !this->lazyRestartSummaryVectors_
+                || Parameters::Get<Parameters::EnableWriteAllSolutions>()
+                || (!isSubStep && (wellReports || this->schedule_.write_rst_file(reportStepNum)));
+
             this->evalSummary(reportStepNum,
                               curTime,
                               localWellData,
@@ -395,7 +424,8 @@ public:
                               interRegFlows,
                               this->summaryState(),
                               this->udqState(),
-                              rcGroupRates ? &(*rcGroupRates) : nullptr);
+                              rcGroupRates ? &(*rcGroupRates) : nullptr,
+                              restartOnlyVectors);
         }
     }
 
@@ -410,6 +440,8 @@ public:
             allocBuffers(num_interior, 0, false, false,
                          /*forceRestartFieldAllocation=*/false);
 
+        OPM_BEGIN_PARALLEL_TRY_CATCH();
+        simulator_.model().prepareHostIntensiveQuantities(/*timeIdx=*/0);
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -419,6 +451,7 @@ public:
 
             this->outputModule_->updateFluidInPlace(dofIdx, intQuants, totVolume);
         }
+        OPM_END_PARALLEL_TRY_CATCH("EclWriter::writeInitialFIPReport() failed: ", gridView.comm());
 
         // We always calculate the initial fip values as it may be used by various
         // keywords in the Schedule, e.g. FIP=2 in RPTSCHED but no FIP in RPTSOL
@@ -878,6 +911,7 @@ private:
 
         OPM_BEGIN_PARALLEL_TRY_CATCH();
 
+        simulator_.model().prepareHostIntensiveQuantities(/*timeIdx=*/0);
         {
             OPM_TIMEBLOCK(prepareCellBasedData);
 

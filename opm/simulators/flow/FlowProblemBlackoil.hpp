@@ -31,7 +31,15 @@
 #ifndef OPM_FLOW_PROBLEM_BLACK_HPP
 #define OPM_FLOW_PROBLEM_BLACK_HPP
 
+#include <opm/input/eclipse/Schedule/Events.hpp>
+#include <opm/input/eclipse/Schedule/OilVaporizationProperties.hpp>
+
 #include <opm/models/blackoil/blackoilmodules.hpp>
+
+#include <opm/input/eclipse/EclipseState/Aquifer/AquiferConfig.hpp>
+#include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquiferCell.hpp>
+#include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquifers.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 
 #include <opm/output/eclipse/EclipseIO.hpp>
 
@@ -39,11 +47,13 @@
 #include <opm/simulators/flow/FlowProblem.hpp>
 #include <opm/simulators/flow/FlowProblemBlackoilProperties.hpp>
 #include <opm/simulators/flow/MixingRateControls.hpp>
+#include <opm/simulators/flow/NumericalAquiferEquilibrationCheck.hpp>
 #include <opm/simulators/flow/OutputBlackoilModule.hpp>
 #include <opm/simulators/flow/VtkTracerModule.hpp>
 #include <opm/simulators/flow/HybridNewton.hpp>
 #include <opm/simulators/flow/HybridNewtonConfig.hpp>
 
+#include <opm/simulators/utils/PrePostTimings.hpp>
 #include <opm/simulators/utils/satfunc/SatfuncConsistencyCheckManager.hpp>
 
 #if HAVE_DAMARIS
@@ -51,6 +61,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -58,6 +69,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace Opm {
@@ -266,6 +278,7 @@ public:
      */
     void beginEpisode() override
     {
+        checkGpuAssemblySchedule_();
         FlowProblemType::beginEpisode();
 
         auto& simulator = this->simulator();
@@ -358,6 +371,8 @@ public:
 
         this->readBoundaryConditions_();
 
+        this->updateDualPorosityGravityDrainageParams_();
+
         // compute and set eq weights based on initial b values
         this->computeAndSetEqWeights_();
 
@@ -392,6 +407,9 @@ public:
                 "meet requisite consistency conditions"
             };
         }
+
+        // Checked once the initial solution has been applied.
+        this->checkAquiferEquilibration_ = !initconfig.restartRequested() && initconfig.hasEquil();
 
         // TODO: move to the end for later refactoring of the function finishInit()
         //
@@ -450,11 +468,13 @@ public:
         using GridType = std::remove_cv_t<std::remove_reference_t<decltype(grid)>>;
         constexpr bool isCpGrid = std::is_same_v<GridType, Dune::CpGrid>;
         if (!isCpGrid || (grid.maxLevel() == 0)) {
+            PrePostTimings::Scope summary_scope(PrePostTimings::SummaryEval);
             this->eclWriter_->evalSummaryState(!this->episodeWillBeOver());
         }
 
         {
             OPM_TIMEBLOCK(applyActions);
+            PrePostTimings::Scope actions_scope(PrePostTimings::Actions);
 
             const int episodeIdx = this->episodeIndex();
             auto& simulator = this->simulator();
@@ -479,6 +499,9 @@ public:
                         return vg.gridIdxToEquilGridIdx(i);
                     });
             });
+            // Actions can change coefficients within a report step. Check before
+            // advancing to a new report step, which clears the current events.
+            checkGpuAssemblySchedule_();
         }
     }
 
@@ -561,6 +584,11 @@ public:
         // the initial solution.
         this->thresholdPressures_.finishInit();
 
+        if (this->checkAquiferEquilibration_) {
+            this->checkAquiferEquilibration_ = false;
+            this->checkNumericalAquiferEquilibration_();
+        }
+
         // For CpGrid with LGRs, ecl-output is not supported yet.
         const auto& grid = this->simulator().vanguard().gridView().grid();
 
@@ -632,7 +660,14 @@ public:
                     if (source_hrate) {
                         rate[Indices::contiEnergyEqIdx] += source_hrate.value() / this->model().dofTotalVolume(globalDofIdx);
                     } else {
-                        const auto& intQuants = this->simulator().model().intensiveQuantities(globalDofIdx, /*timeIdx*/ 0);
+                        const auto& intQuants = [&]() -> const auto& {
+                            const auto& model = this->simulator().model();
+                            if constexpr (requires { model.intensiveQuantitiesForSource(globalDofIdx, /*timeIdx=*/0); }) {
+                                return model.intensiveQuantitiesForSource(globalDofIdx, /*timeIdx=*/0);
+                            } else {
+                                return model.intensiveQuantities(globalDofIdx, /*timeIdx=*/0);
+                            }
+                        }();
                         auto fs = intQuants.fluidState();
                         // if temperature is not set, use cell temperature as default
                         const auto source_temp = source.temperature(ijk, sourceComp);
@@ -642,8 +677,7 @@ public:
                         }
                         const auto& h = FluidSystem::enthalpy(fs, phaseIdx, pvtRegionIdx);
                         Scalar mass_rate = source.rate(ijk, sourceComp)/ this->model().dofTotalVolume(globalDofIdx);
-                        Scalar energy_rate = getValue(h)*mass_rate;
-                        rate[Indices::contiEnergyEqIdx] += energy_rate;
+                        rate[Indices::contiEnergyEqIdx] += h * mass_rate;
                     }
                 }
             }
@@ -828,6 +862,15 @@ public:
                 fluidState.checkDefined();
                 return fluidState;
             }
+
+            if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+                // THERMAL takes only the temperature from the boundary.
+                if (bc.temperature && bc.bctype == BCType::THERMAL) {
+                    auto fluidState = initialFluidStates_[globalDofIdx];
+                    fluidState.setTemperature(*bc.temperature);
+                    return fluidState;
+                }
+            }
         }
         return initialFluidStates_[globalDofIdx];
     }
@@ -987,8 +1030,19 @@ public:
                 values.setThermalFlow(context, spaceIdx, timeIdx, this->boundaryFluidState(globalDofIdx, indexInInside));
             else if (type == BCType::FREE || type == BCType::DIRICHLET)
                 values.setFreeFlow(context, spaceIdx, timeIdx, this->boundaryFluidState(globalDofIdx, indexInInside));
-            else if (type == BCType::RATE)
+            else if (type == BCType::RATE) {
                 values.setMassRate(massrate, pvtRegionIdx);
+                if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+                    const auto& fs = context.intensiveQuantities(spaceIdx, timeIdx).fluidState();
+                    const auto temperature = this->boundaryTemperature(globalDofIdx, indexInInside);
+                    auto heatRate = BlackOilEnergyModule<TypeTag, energyModuleType>::
+                        boundaryMassRateHeat(massrate, fs, temperature, pvtRegionIdx);
+                    if (context.focusDofIndex() != interiorDofIdx) {
+                        heatRate = getValue(heatRate);
+                    }
+                    BlackOilEnergyModule<TypeTag, energyModuleType>::addHeatFlux(values, heatRate);
+                }
+            }
         }
     }
 
@@ -1156,6 +1210,81 @@ protected:
             return true;
         } else {
             return false;
+        }
+    }
+
+    //! Fill the per-cell data of the dual-porosity gravity drainage: the end
+    //! points of the mobile fractions from the scaled saturation end points,
+    //! the initial saturations and fractions, the matrix block height, and the
+    //! twin of each cell.  Nothing to do unless the run selects a gravity
+    //! drainage model.
+    void updateDualPorosityGravityDrainageParams_()
+    {
+        const auto& vanguard = this->simulator().vanguard();
+        const auto& eclState = vanguard.eclState();
+        if (eclState.runspec().porosityModel().gravityDrainage() == PorosityModel::GravityDrainage::None) {
+            return;
+        }
+
+        if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
+            // The device copies of the problem carry no per-cell gravity drainage data.
+            OPM_THROW(std::runtime_error, "GPU assembly does not support the dual-porosity "
+                      "gravity drainage (GRAVDR).");
+        }
+
+        const auto& fp = eclState.fieldProps();
+        std::vector<double> dzMatrix;
+        if (fp.has_double("DZMTRXV")) {
+            dzMatrix = this->lookUpData_.assignFieldPropsDoubleOnLeaf(fp, "DZMTRXV");
+        }
+
+        using namespace DualPorosityFractions;
+        auto& param = this->moduleParams_.dualPorosityGravityDrainageParam;
+        const auto& twins = this->transmissibilities_.dualPorosityTwins();
+        const auto& cartDims = vanguard.cartesianDimensions();
+        const std::size_t numDof = this->model().numGridDof();
+        param.gravity = this->gravity_[dim - 1];
+        param.cell.resize(numDof);
+        for (std::size_t dofIdx = 0; dofIdx < numDof; ++dofIdx) {
+            const auto& eps = this->materialLawManager().oilWaterScaledEpsInfoDrainage(dofIdx);
+            auto& cell = param.cell[dofIdx];
+            cell.water = waterFractionEndPoints<Scalar>(eps);
+            cell.gas = gasFractionEndPoints<Scalar>(eps);
+
+            const auto& initialFs = this->initialFluidState(dofIdx);
+            if (FluidSystem::phaseIsActive(waterPhaseIdx)) {
+                cell.swi = initialFs.saturation(waterPhaseIdx);
+            }
+            if (FluidSystem::phaseIsActive(gasPhaseIdx)) {
+                cell.sgi = initialFs.saturation(gasPhaseIdx);
+            }
+            cell.xwi = initialWaterFraction(cell.swi, cell.water);
+            cell.xgi = initialGasFraction(cell.sgi, cell.gas);
+            cell.dzMatrix = dzMatrix.empty() ? Scalar{0} : static_cast<Scalar>(dzMatrix[dofIdx]);
+            cell.twin = twins[dofIdx];
+            cell.isMatrix = !details::isFractureCell(cartDims, vanguard.cartesianIndex(dofIdx));
+        }
+
+        // A matrix cell without a block height has no gravity drainage.
+        std::size_t matrixCells = 0;
+        std::size_t matrixCellsWithoutHeight = 0;
+        for (const auto& elem : elements(this->gridView(), Dune::Partitions::interior)) {
+            const auto& cell = param.cell[this->elementMapper().index(elem)];
+            if (cell.isMatrix) {
+                ++matrixCells;
+                if (!(cell.dzMatrix > 0)) {
+                    ++matrixCellsWithoutHeight;
+                }
+            }
+        }
+        const auto& comm = vanguard.grid().comm();
+        matrixCells = comm.sum(matrixCells);
+        matrixCellsWithoutHeight = comm.sum(matrixCellsWithoutHeight);
+        if (matrixCellsWithoutHeight > 0 && comm.rank() == 0) {
+            OpmLog::warning("GRAVDR is active, but " + std::to_string(matrixCellsWithoutHeight)
+                            + " of the " + std::to_string(matrixCells) + " matrix cells have no "
+                            "positive matrix block height (DZMTRX or DZMTRXV): they have no "
+                            "gravity drainage.");
         }
     }
 
@@ -1600,6 +1729,124 @@ protected:
         this->updateRockCompTransMultVal_();
     }
 
+    // Driving pressure difference, from the aquifer cell to the connected
+    // cell, of largest magnitude among the phases which flow across the
+    // connection in the initial solution.  The pressure differences,
+    // including threshold pressures, and the (directional) upstream
+    // mobilities are evaluated as in the flux assembly.  A phase which is
+    // absent in the upstream cell is not considered to flow.  Zero if no
+    // phase flows.
+    Scalar initialFlowPressureDifference_(const unsigned cellIdx,
+                                          const unsigned aquIdx,
+                                          const FaceDir::DirEnum faceDir) const
+    {
+        using ExtensiveQuantities = GetPropType<TypeTag, Properties::ExtensiveQuantities>;
+        using Evaluation = GetPropType<TypeTag, Properties::Evaluation>;
+
+        const auto& model = this->model();
+        const auto& iqCell = model.intensiveQuantities(cellIdx, /*timeIdx=*/0);
+        const auto& iqAqu = model.intensiveQuantities(aquIdx, /*timeIdx=*/0);
+
+        const Scalar distZg = (this->dofCenterDepth(cellIdx) - this->dofCenterDepth(aquIdx))
+            * this->gravity_[dim - 1];
+        const Scalar thpresCellToAqu = this->thresholdPressure(cellIdx, aquIdx);
+        const Scalar thpresAquToCell = this->thresholdPressure(aquIdx, cellIdx);
+
+        Scalar largest = 0.0;
+        for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+            if (!FluidSystem::phaseIsActive(phaseIdx)) {
+                continue;
+            }
+
+            constexpr unsigned cellLocalIdx = 0;
+            constexpr unsigned aquLocalIdx = 1;
+            short upIdx = cellLocalIdx;
+            short dnIdx = aquLocalIdx;
+            Evaluation pressureDifference = 0.0;
+            ExtensiveQuantities::calculatePhasePressureDiff_(upIdx, dnIdx, pressureDifference,
+                                                             iqCell, iqAqu, phaseIdx,
+                                                             cellLocalIdx, aquLocalIdx,
+                                                             model.dofTotalVolume(cellIdx),
+                                                             model.dofTotalVolume(aquIdx),
+                                                             cellIdx, aquIdx, distZg,
+                                                             thpresCellToAqu, thpresAquToCell,
+                                                             this->moduleParams());
+
+            // pressureDifference is positive for flow from the aquifer cell.
+            const Scalar dp = getValue(pressureDifference);
+            const auto& up = (upIdx == static_cast<short>(cellLocalIdx)) ? iqCell : iqAqu;
+            if (dp != 0.0 &&
+                getValue(up.fluidState().saturation(phaseIdx)) > 0.0 &&
+                getValue(up.mobility(phaseIdx, faceDir)) > 0.0 &&
+                std::abs(dp) > std::abs(largest))
+            {
+                largest = dp;
+            }
+        }
+        return largest;
+    }
+
+    // Stops the simulation, unless explicitly allowed, if fluid flows
+    // initially through numerical aquifers between cells of different
+    // equilibration regions.
+    void checkNumericalAquiferEquilibration_() const
+    {
+        const auto& vanguard = this->simulator().vanguard();
+        const auto& eclState = vanguard.eclState();
+        if (!eclState.aquifer().hasNumericalAquifer() ||
+            !eclState.fieldProps().has_int("EQLNUM"))
+        {
+            return;
+        }
+
+        std::unordered_map<std::size_t, std::size_t> aquiferOfCell;
+        for (const auto& [cartIdx, cell] : eclState.aquifer().numericalAquifers().allAquiferCells()) {
+            aquiferOfCell.emplace(cartIdx, cell->aquifer_id);
+        }
+
+        const auto eqlnum = this->lookUpData_.template
+            assignFieldPropsIntOnLeaf<int>(eclState.fieldProps(), "EQLNUM", /*needsTranslation=*/false);
+
+        // Each connection to an aquifer cell is visited from the interior
+        // cell on the other side, and connections between two aquifer
+        // cells from the cell with the lower Cartesian index.
+        std::vector<NumericalAquiferEquilibrationMismatch> mismatches;
+        const auto& gridView = this->gridView();
+        for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
+            const unsigned cellIdx = this->elementMapper().index(elem);
+            const auto cellCart = vanguard.cartesianIndex(cellIdx);
+            const bool cellIsAquifer = aquiferOfCell.contains(cellCart);
+            for (const auto& intersection : intersections(gridView, elem)) {
+                if (!intersection.neighbor()) {
+                    continue;
+                }
+                const unsigned aquIdx = this->elementMapper().index(intersection.outside());
+                const auto aquCart = vanguard.cartesianIndex(aquIdx);
+                const auto aquifer = aquiferOfCell.find(aquCart);
+                if (aquifer == aquiferOfCell.end() ||
+                    (cellIsAquifer && cellCart > aquCart) ||
+                    eqlnum[aquIdx] == eqlnum[cellIdx] ||
+                    !(this->transmissibility(cellIdx, aquIdx) > 0.0))
+                {
+                    continue;
+                }
+
+                // Same face direction as in the flux assembly (ecfvstencil).
+                const int dirId = intersection.indexInInside();
+                const auto faceDir = (dirId < 0) ? FaceDir::DirEnum::Unknown
+                                                 : FaceDir::FromIntersectionIndex(dirId);
+
+                const Scalar dp = this->initialFlowPressureDifference_(cellIdx, aquIdx, faceDir);
+                if (std::abs(dp) > numericalAquiferEquilibrationTolerance) {
+                    mismatches.push_back({aquifer->second, eqlnum[aquIdx], eqlnum[cellIdx], dp});
+                }
+            }
+        }
+
+        checkNumericalAquiferEquilibration(mismatches, eclState, vanguard.grid().comm(),
+                                           Parameters::Get<Parameters::AllowInconsistentAquiferEquilibration>());
+    }
+
     bool satfuncConsistencyRequirementsMet() const
     {
         if (const auto nph = FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)
@@ -1687,6 +1934,10 @@ protected:
 #endif
     MixingRateControls<FluidSystem> mixControls_;
 
+    // Whether to check numerical aquifers for initial flow between
+    // equilibration regions once the initial solution has been applied.
+    bool checkAquiferEquilibration_{false};
+
     //! \brief Blackoil part of the begin-of-timestep snapshot; see
     //!        FlowProblem::PrevTimestepState.
     struct PrevTimestepState
@@ -1705,6 +1956,22 @@ protected:
     HybridNewton hybridNewton_;
 
 private:
+    void checkGpuAssemblySchedule_() const
+    {
+        if constexpr (getPropValue<TypeTag, Properties::RunAssemblyOnGpu>()) {
+            // Persistent GPU assembly buffers do not refresh these coefficients.
+            // This restriction also applies when the assembly/solver bridge is off.
+            const auto& state = this->simulator().vanguard().schedule()[this->episodeIndex()];
+            if (state.events().hasEvent(ScheduleEvents::GEO_MODIFIER)) {
+                OPM_THROW(std::runtime_error,
+                          "GPU assembly does not support GEO_MODIFIER schedule events.");
+            }
+            if (state.oilvap().getType() == OilVaporizationProperties::OilVaporization::DRSDTCON) {
+                OPM_THROW(std::runtime_error, "GPU assembly does not support DRSDTCON.");
+            }
+        }
+    }
+
     /// Whether or not the current epsiode will end at the end of the
     /// current time step.
     ///

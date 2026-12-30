@@ -36,15 +36,16 @@
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 
 #include <opm/material/Constants.hpp>
+#include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
 #include <opm/models/common/energymodule.hh>
-#include <opm/models/common/diffusionmodule.hh>
 
 #include <opm/models/flash/flashproperties.hh>
 
+#include <opm/models/ptflash/flashdiffusionmodule.hh>
 #include <opm/models/ptflash/flashindices.hh>
 #include <opm/models/ptflash/flashparameters.hh>
 
@@ -65,7 +66,7 @@ namespace Opm {
 template <class TypeTag>
 class FlashIntensiveQuantities
     : public GetPropType<TypeTag, Properties::DiscIntensiveQuantities>
-    , public DiffusionIntensiveQuantities<TypeTag, getPropValue<TypeTag, Properties::EnableDiffusion>() >
+    , public FlashDiffusionIntensiveQuantities<TypeTag, getPropValue<TypeTag, Properties::EnableDiffusion>() >
     , public EnergyIntensiveQuantities<TypeTag, getPropValue<TypeTag, Properties::EnableEnergy>() >
     , public GetPropType<TypeTag, Properties::FluxModule>::FluxIntensiveQuantities
 {
@@ -96,17 +97,21 @@ class FlashIntensiveQuantities
     using Evaluation = GetPropType<TypeTag, Properties::Evaluation>;
     using FluidSystem = GetPropType<TypeTag, Properties::FluidSystem>;
     using FlashSolver = GetPropType<TypeTag, Properties::FlashSolver>;
+    using ParameterCache = typename FluidSystem::template ParameterCache<Evaluation>;
+    using Toolbox = MathToolbox<Evaluation>;
 
     using ComponentVector = Dune::FieldVector<Evaluation, numComponents>;
     using DimMatrix = Dune::FieldMatrix<Scalar, dimWorld, dimWorld>;
 
-    using DiffusionIntensiveQuantities = ::Opm::DiffusionIntensiveQuantities<TypeTag, enableDiffusion>;
+    using DiffusionIntensiveQuantities = FlashDiffusionIntensiveQuantities<TypeTag, enableDiffusion>;
     using EnergyIntensiveQuantities = ::Opm::EnergyIntensiveQuantities<TypeTag, enableEnergy>;
     using FluxIntensiveQuantities = typename FluxModule::FluxIntensiveQuantities;
 
 public:
     //! The type of the object returned by the fluidState() method
     using FluidState = CompositionalFluidState<Evaluation, FluidSystem, enableEnergy>;
+    //! Fluid state without derivatives, e.g. for boundary conditions
+    using ScalarFluidState = CompositionalFluidState<Scalar, FluidSystem, enableEnergy>;
 
     /// Minimum overall mole fraction of a component; the flash needs every
     /// component present.
@@ -123,6 +128,21 @@ public:
 
     FlashIntensiveQuantities& operator=(const FlashIntensiveQuantities& other) = default;
 
+    //! The run-time parameters of the flash
+    struct FlashSettings
+    {
+        Scalar tolerance;
+        int verbosity;
+        PTFlashMethod method;
+
+        static FlashSettings fromParameters()
+        {
+            return {Parameters::Get<Parameters::FlashTolerance<Scalar>>(),
+                    Parameters::Get<Parameters::FlashVerbosity>(),
+                    ptFlashMethodFromString(Parameters::Get<Parameters::FlashTwoPhaseMethod>())};
+        }
+    };
+
     /*!
      * \copydoc IntensiveQuantities::update
      */
@@ -133,11 +153,109 @@ public:
 
         const auto& priVars = elemCtx.primaryVars(dofIdx, timeIdx);
         const auto& problem = elemCtx.problem();
+        const unsigned globalIdx = elemCtx.globalSpaceIndex(dofIdx, timeIdx);
 
-        const Scalar flashTolerance = Parameters::Get<Parameters::FlashTolerance<Scalar>>();
-        const int flashVerbosity = Parameters::Get<Parameters::FlashVerbosity>();
-        const auto ptFlashMethod =
-            ptFlashMethodFromString(Parameters::Get<Parameters::FlashTwoPhaseMethod>());
+        // Get initial K and L from storage initially (if enabled), else from the
+        // previous time step
+        const auto* hint = elemCtx.thermodynamicHint(dofIdx, timeIdx);
+        if (!hint && timeIdx == 0) {
+            hint = elemCtx.thermodynamicHint(dofIdx, 1);
+        }
+
+        ParameterCache paramCache(problem.eosRegionIndex(globalIdx));
+        updatePhaseProperties_(problem, priVars, globalIdx, timeIdx,
+                               hint, problem.pvtRegionIndex(elemCtx, dofIdx, timeIdx),
+                               problem.materialLawParams(elemCtx, dofIdx, timeIdx), paramCache,
+                               FlashSettings::fromParameters());
+
+        const Scalar rockCompressibility = problem.rockCompressibility(elemCtx, dofIdx, timeIdx);
+        updatePorosity_(priVars, timeIdx, problem.porosity(elemCtx, dofIdx, timeIdx),
+                        rockCompressibility,
+                        rockCompressibility > 0.0
+                            ? problem.rockReferencePressure(elemCtx, dofIdx, timeIdx) : 0.0);
+
+        // intrinsic permeability
+        intrinsicPerm_ = problem.intrinsicPermeability(elemCtx, dofIdx, timeIdx);
+
+        // update the quantities specific for the velocity model
+        FluxIntensiveQuantities::update_(elemCtx, dofIdx, timeIdx);
+
+        // energy related quantities
+        EnergyIntensiveQuantities::update_(fluidState_, paramCache, elemCtx, dofIdx, timeIdx);
+
+        // update the diffusion specific quantities of the intensive quantities
+        DiffusionIntensiveQuantities::update_(fluidState_, paramCache);
+    }
+
+    /*!
+     * \brief Update the quantities of a cell from its primary variables, without
+     *        an element context.
+     *
+     * With warmStartFlash, the flash starts from the result of the previous
+     * update of this object if that was two-phase.
+     */
+    template <class Problem, class PrimaryVariables>
+    void update(const Problem& problem,
+                const PrimaryVariables& priVars,
+                unsigned globalIdx,
+                unsigned timeIdx,
+                const FlashSettings& flashSettings,
+                bool warmStartFlash = false)
+    {
+        // the energy module needs an element context
+        static_assert(!enableEnergy);
+
+        this->extrusionFactor_ = problem.extrusionFactor();
+        const Scalar T = problem.temperature(globalIdx, timeIdx);
+        fluidState_.setTemperature(Toolbox::createConstant(T));
+
+        // Reuse the previous flash only if it was two-phase: from a single-phase
+        // result the stability test would start with K-values that can be
+        // trivial. Otherwise there is no hint: the cache entry of this cell has
+        // just been invalidated, so the flash starts from Wilson K-values.
+        const Scalar previousL = warmStartFlash ? getValue(fluidState_.L()) : Scalar{-1};
+        const FlashIntensiveQuantities* hint = previousL > 0 && previousL < 1 ? this : nullptr;
+        if (hint) {
+            // The flash leaves the K-values it started from in the fluid state, so
+            // take the converged ones from its phase compositions.
+            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                fluidState_.setKvalue(
+                    compIdx,
+                    fluidState_.moleFraction(FluidSystem::gasPhaseIdx, compIdx)
+                        / fluidState_.moleFraction(FluidSystem::oilPhaseIdx, compIdx));
+            }
+        }
+
+        ParameterCache paramCache(problem.eosRegionIndex(globalIdx));
+        updatePhaseProperties_(problem, priVars, globalIdx, timeIdx, hint,
+                               problem.pvtRegionIndex(globalIdx),
+                               problem.materialLawParams(globalIdx), paramCache, flashSettings);
+
+        const Scalar rockCompressibility = problem.rockCompressibility(globalIdx);
+        updatePorosity_(priVars, timeIdx, problem.porosity(globalIdx, timeIdx), rockCompressibility,
+                        rockCompressibility > 0.0 ? problem.rockReferencePressure(globalIdx) : 0.0);
+
+        intrinsicPerm_ = problem.intrinsicPermeability(globalIdx);
+
+        // update the diffusion specific quantities of the intensive quantities
+        DiffusionIntensiveQuantities::update_(fluidState_, paramCache);
+    }
+
+private:
+    // The flash and the phase properties, shared by both update() overloads
+    template <class Problem, class PrimaryVariables>
+    void updatePhaseProperties_(const Problem& problem,
+                                const PrimaryVariables& priVars,
+                                unsigned globalIdx,
+                                unsigned timeIdx,
+                                const FlashIntensiveQuantities* hint,
+                                unsigned pvtRegionIdx,
+                                const MaterialLawParams& materialParams,
+                                ParameterCache& paramCache,
+                                const FlashSettings& flashSettings)
+    {
+        fluidState_.setEosRegionIndex(problem.eosRegionIndex(globalIdx));
+        const auto [flashTolerance, flashVerbosity, ptFlashMethod] = flashSettings;
         // Extract the overall component mole fractions; the last fraction is dependent.
         ComponentVector z(0.);
         {
@@ -171,24 +289,12 @@ public:
             fluidState_.setPressure(phaseIdx, p);
         }
 
-        // Get initial K and L from storage initially (if enabled)
-        const auto* hint = elemCtx.thermodynamicHint(dofIdx, timeIdx);
         if (hint) {
              for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                  const Evaluation& Ktmp = hint->fluidState().K(compIdx);
                  fluidState_.setKvalue(compIdx, Ktmp);
              }
              const Evaluation& Ltmp = hint->fluidState().L();
-             fluidState_.setLvalue(Ltmp);
-        }
-        else if (timeIdx == 0 && elemCtx.thermodynamicHint(dofIdx, 1)) {
-             // checking the storage cache
-             const auto& hint2 = elemCtx.thermodynamicHint(dofIdx, 1);
-             for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                 const Evaluation& Ktmp = hint2->fluidState().K(compIdx);
-                 fluidState_.setKvalue(compIdx, Ktmp);
-             }
-             const Evaluation& Ltmp = hint2->fluidState().L();
              fluidState_.setLvalue(Ltmp);
         }
         else {
@@ -205,10 +311,9 @@ public:
         /////////////
         if (flashVerbosity >= 1) {
             OpmLog::debug(fmt::format("Updating the intensive quantities for cell {}",
-                                      elemCtx.globalSpaceIndex(dofIdx, timeIdx)));
+                                      globalIdx));
         }
-        const auto& eos_type = problem.getEosType();
-        FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, eos_type, flashVerbosity);
+        FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, flashVerbosity);
 
         if (flashVerbosity >= 5) {
             std::string phaseCompositions;
@@ -221,15 +326,14 @@ public:
                     getValue(fluidState_.moleFraction(FluidSystem::gasPhaseIdx, compIdx)));
             }
             OpmLog::debug(fmt::format("After the flash for cell {}: liquid fraction = {}\n{}",
-                                      elemCtx.globalSpaceIndex(dofIdx, timeIdx),
+                                      globalIdx,
                                       getValue(fluidState_.L()),
                                       phaseCompositions));
         }
 
         // Update phases
-        typename FluidSystem::template ParameterCache<Evaluation> paramCache(eos_type);
         // the water properties of the cell's PVT region
-        paramCache.setRegionIndex(problem.pvtRegionIndex(elemCtx, dofIdx, timeIdx));
+        paramCache.setPvtRegionIndex(pvtRegionIdx);
         paramCache.updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
         paramCache.updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
 
@@ -285,7 +389,7 @@ public:
             OpmLog::debug(fmt::format("Flash phase properties for cell {}: "
                                       "oil saturation = {}, gas saturation = {}, "
                                       "oil molar volume = {}, gas molar volume = {}",
-                                      elemCtx.globalSpaceIndex(dofIdx, timeIdx),
+                                      globalIdx,
                                       getValue(So),
                                       getValue(Sg),
                                       getValue(Vm_L),
@@ -295,21 +399,15 @@ public:
         /////////////
         // Compute rel. perm and viscosity and densities
         /////////////
-        const MaterialLawParams& materialParams = problem.materialLawParams(elemCtx, dofIdx, timeIdx);
 
         // calculate relative permeability
         MaterialLaw::relativePermeabilities(relativePermeability_,
                                             materialParams, fluidState_);
         Valgrind::CheckDefined(relativePermeability_);
 
-        // set the phase viscosity and density
+        // set the phase viscosity and density; the parameter cache is
+        // still up to date from the update after the flash
         for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
-            if (phaseIdx == static_cast<unsigned int>(FluidSystem::oilPhaseIdx) ||
-                phaseIdx == static_cast<unsigned int>(FluidSystem::gasPhaseIdx))
-            {
-                paramCache.updatePhase(fluidState_, phaseIdx);
-            }
-
             const Evaluation& mu = FluidSystem::viscosity(fluidState_, paramCache, phaseIdx);
 
             fluidState_.setViscosity(phaseIdx, mu);
@@ -320,34 +418,27 @@ public:
             const Evaluation& rho = FluidSystem::density(fluidState_, paramCache, phaseIdx);
             fluidState_.setDensity(phaseIdx, rho);
         }
+    }
 
-        /////////////
-        // Compute the remaining quantities
-        /////////////
-
-        // porosity, scaled with the pressure by the rock compressibility of the
-        // cell's region as in the black-oil model
-        porosity_ = problem.porosity(elemCtx, dofIdx, timeIdx);
-        const Scalar rockCompressibility = problem.rockCompressibility(elemCtx, dofIdx, timeIdx);
+    // porosity, scaled with the pressure by the rock compressibility of the
+    // cell's region as in the black-oil model
+    template <class PrimaryVariables>
+    void updatePorosity_(const PrimaryVariables& priVars,
+                         unsigned timeIdx,
+                         const Evaluation& referencePorosity,
+                         Scalar rockCompressibility,
+                         Scalar rockRefPressure)
+    {
+        porosity_ = referencePorosity;
         if (rockCompressibility > 0.0) {
-            const Scalar rockRefPressure = problem.rockReferencePressure(elemCtx, dofIdx, timeIdx);
+            const Evaluation p = priVars.makeEvaluation(pressure0Idx, timeIdx);
             const Evaluation x = rockCompressibility * (p - rockRefPressure);
             porosity_ *= 1.0 + x + 0.5 * x * x;
         }
         Valgrind::CheckDefined(porosity_);
-
-        // intrinsic permeability
-        intrinsicPerm_ = problem.intrinsicPermeability(elemCtx, dofIdx, timeIdx);
-
-        // update the quantities specific for the velocity model
-        FluxIntensiveQuantities::update_(elemCtx, dofIdx, timeIdx);
-
-        // energy related quantities
-        EnergyIntensiveQuantities::update_(fluidState_, paramCache, elemCtx, dofIdx, timeIdx);
-
-        // update the diffusion specific quantities of the intensive quantities
-        DiffusionIntensiveQuantities::update_(fluidState_, paramCache, elemCtx, dofIdx, timeIdx);
     }
+
+public:
 
     /*!
      * \copydoc ImmiscibleIntensiveQuantities::fluidState

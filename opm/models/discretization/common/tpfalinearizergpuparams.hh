@@ -23,30 +23,32 @@
  *
  * \brief GPU parameter setup class for TpfaLinearizer.
  *
- * \note This file is designed to be included from tpfalinearizer.hh inside a
+ * \note This file is designed to be included from tpfalinearizergpu.hh inside a
  *       \c #if HAVE_CUDA block.  It is self-contained: all required GPU headers,
  *       model headers, and forward declarations are included below.
  */
 #ifndef TPFA_LINEARIZER_GPU_PARAMS_HH
 #define TPFA_LINEARIZER_GPU_PARAMS_HH
 
+namespace Opm {
+template <class TypeTag> class TpfaLinearizerGpuParams;
+}
+
 #if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <utility>
 #include <memory>
+#include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <opm/common/utility/gpuistl_if_available.hpp>
 
-#if USE_HIP
-#include <opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixWrapper.hpp>
-#include <opm/simulators/linalg/gpuistl_hip/MiniMatrix.hpp>
-#include <opm/simulators/linalg/gpuistl_hip/MiniVector.hpp>
-#else
-#include <opm/simulators/linalg/gpuistl/GpuSparseMatrixWrapper.hpp>
-#include <opm/simulators/linalg/gpuistl/MiniMatrix.hpp>
-#include <opm/simulators/linalg/gpuistl/MiniVector.hpp>
-#endif
+#include <opm/simulators/linalg/gpuistl_assembly_if_available.hpp>
 
 #include <opm/common/utility/SparseTable.hpp>
 #include <opm/models/blackoil/blackoilintensivequantities.hh>
@@ -54,21 +56,43 @@
 #include <opm/simulators/flow/SimpleFIBlackOilModel.hpp>
 #include <opm/simulators/flow/ThermalGasWaterFlowProblem.hpp>
 
+// This header is not hipified; select the generated bridge for HIP builds.
+#if USE_HIP
+#include <opm/simulators/linalg/gpuistl_hip/GpuFlowGasWaterEnergyBridge.hpp>
+#else
+#include <opm/simulators/linalg/gpuistl/GpuFlowGasWaterEnergyBridge.hpp>
+#endif
+
 #include <opm/models/discretization/common/tpfalinearizerstructs.hh>
 
 namespace Opm {
 
+#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
+template <class MatrixBlock, class VectorBlock>
+__global__ void apply_source_deltas(const unsigned* indices,
+                                    const VectorBlock* residualDeltas,
+                                    const MatrixBlock* jacobianDeltas,
+                                    VectorBlock* residual,
+                                    MatrixBlock** diagonal,
+                                    unsigned count)
+{
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const unsigned cell = indices[i];
+        residual[cell] += residualDeltas[i];
+        *diagonal[cell] += jacobianDeltas[i];
+    }
+}
+#endif
+
 /*!
  * \ingroup FiniteVolumeDiscretizations
  *
- * \brief Manages GPU buffer allocation and view setup for one linearization pass.
+ * \brief Owns assembly buffers across linearizations.
  *
- * Constructed once per call to TpfaLinearizer::linearize_() when the GPU assembly
- * path is active.  The constructor performs all CPU-to-GPU copies and stores the
- * resulting GPU buffers as members.  Callers retrieve lightweight GpuView objects
- * via the accessor methods and pass them directly to the GPU kernels.  After the
- * kernels complete, copyResidualToHost() and copyJacobianToHost() transfer the
- * computed results back to the CPU.
+ * Topology, matrix and residual storage persist. Assembly borrows device IQ
+ * views from the model-owned property bridge when available; CPU-property
+ * fallback retains its own IQ buffers. Boundary data is refreshed each pass.
  */
 template <class TypeTag>
 class TpfaLinearizerGpuParams
@@ -100,7 +124,11 @@ class TpfaLinearizerGpuParams
     // Fluid system buffer/view/ptr types derived without spelling out the fluid-system
     // template parameters explicitly.
     using NonStaticFluidSystem = std::decay_t<decltype(FluidSystem::getNonStaticInstance())>;
-    using GpuFluidSystemBuffer = std::decay_t<decltype(::Opm::gpuistl::copy_to_gpu(
+    // The PVT classes on the GPU are chosen by the fluid system of the GPU type tag.
+    using GpuPvtApproaches = typename GetPropType<
+        ::Opm::Properties::TTag::to_gpu_type_t<TypeTag, gpuistl::GpuView>,
+        Properties::FluidSystem>::PvtApproachesType;
+    using GpuFluidSystemBuffer = std::decay_t<decltype(::Opm::gpuistl::copy_to_gpu<GpuPvtApproaches>(
         std::declval<NonStaticFluidSystem&>()))>;
     using GpuFluidSystemView
         = std::decay_t<decltype(::Opm::gpuistl::make_view(std::declval<GpuFluidSystemBuffer&>()))>;
@@ -125,29 +153,54 @@ private:
     using GpuFlowProblemBufferType = ThermalGasWaterFlowProblem<Scalar, gpuistl::GpuBuffer>;
 
     using GpuModel = GetPropType<TypeTag, Properties::GpuFIBlackOilModel>;
+    using PropertyAssemblyBridge =
+        gpuistl::GpuFlowGasWaterEnergyBridge<TypeTag, CorrectTypeTagView>;
 
     FullDomain<gpuistl::GpuBuffer<int>> domainBuffer_;
     SparseTable<NeighborInfoGPU, gpuistl::GpuBuffer> neighborInfoBuffer_;
     // diagMatAddressView_ is non-owning: the underlying buffer lives in TpfaLinearizer.
     gpuistl::GpuView<MatrixBlockGPU*> diagMatAddressView_;
+    // Non-owning: the matrix is owned by TpfaLinearizer and kept alive for
+    // the lifetime of this parameter object.
+    gpuistl::GpuSparseMatrixWrapper<Scalar>* gpuJacobian_;
     gpuistl::GpuBuffer<VectorBlockGPU> residualBuffer_;
     gpuistl::GpuView<VectorBlockGPU>
         residualView_; // stored as lvalue because mutable ref must be provided
-    // dynamicGpuFluidSystemBuffer_ must be declared before dynamicGpuFluidSystemPtr_
-    // because the ptr holds a GpuView into the buffer's GPU memory.
-    GpuFluidSystemBuffer dynamicGpuFluidSystemBuffer_;
-    // The fluid-system ptr is kept alive because gpuModelBuffer_ and
-    // boundaryInfoBuffer_ store raw GPU pointers into it.
+    // gpuISTL consumes a flat vector. MiniVector is contiguous, so this is a
+    // device-to-device flattening copy with no host staging.
+    gpuistl::GpuVector<Scalar> flattenedResidual_;
+    gpuistl::GpuBuffer<unsigned> sourceIndices_;
+    gpuistl::GpuBuffer<VectorBlockGPU> sourceResidualDeltas_;
+    gpuistl::GpuBuffer<MatrixBlockGPU> sourceJacobianDeltas_;
+    // Fallback-only IQ and fluid-system owners. The direct path borrows
+    // these views from the model-owned propertyAssemblyBridge_.
+    std::optional<GpuFluidSystemBuffer> dynamicGpuFluidSystemBuffer_;
     GpuFluidSystemPtr dynamicGpuFluidSystemPtr_;
-    GpuModelBufferType gpuModelBuffer_;
-    GpuFlowProblemBufferType gpuFlowProblemBuffer_;
+    std::optional<GpuModelBufferType> gpuModelBuffer_;
+    std::optional<GpuFlowProblemBufferType> gpuFlowProblemBuffer_;
+    const PropertyAssemblyBridge* propertyAssemblyBridge_{nullptr};
     gpuistl::GpuBuffer<BoundaryInfoGPU> boundaryInfoBuffer_;
+    std::array<std::vector<GPUBOIQ>, 2> intensiveQuantityStaging_;
+    std::vector<VectorBlockGPU> sourceResidualStaging_;
+    std::vector<MatrixBlockGPU> sourceJacobianStaging_;
+    std::size_t sourceCapacity_{0};
+
+    bool bindPropertyAssemblyBridge_(Model& model)
+    {
+        // Custom model TypeTags may support assembly without a property dispatcher.
+        if constexpr (requires { model.gpuPropertyAssemblyBridge(); }) {
+            if (model.hasGpuPropertyAssemblyBridge()) {
+                propertyAssemblyBridge_ = &model.gpuPropertyAssemblyBridge();
+                return true;
+            }
+        }
+        propertyAssemblyBridge_ = nullptr;
+        return false;
+    }
 
 public:
     /*!
      * \brief Construct and populate all GPU buffers needed for one linearization pass.
-        To avoid optionals we use initializerlists, although some are a bit ugly
-        with the lambdas
      *
      * \param domain                  The full domain (CPU).
      * \param neighborInfo            CPU neighbor-info sparse table.
@@ -178,22 +231,15 @@ public:
         , neighborInfoBuffer_(
               gpuistl::copy_to_gpu<MatrixBlockGPU>(neighborInfo, gpuJacobian, cpuJacobian))
         , diagMatAddressView_(gpuistl::make_view(gpuBufferDiagMatAddress))
+        , gpuJacobian_(&gpuJacobian)
         , residualBuffer_(gpuistl::copy_to_gpu_residual<GlobalEqVector, VectorBlockGPU>(residual))
         , residualView_(gpuistl::make_view(residualBuffer_))
-        , dynamicGpuFluidSystemBuffer_(
-              ::Opm::gpuistl::copy_to_gpu(FluidSystem::getNonStaticInstance()))
-        , dynamicGpuFluidSystemPtr_(
-              gpuistl::make_gpu_shared_ptr(::Opm::gpuistl::make_view(dynamicGpuFluidSystemBuffer_)))
-        , gpuModelBuffer_([&]() -> GpuModelBufferType {
-            std::vector<Scalar> volumes(numCells);
-            for (unsigned i = 0; i < numCells; ++i) {
-                volumes[domain.cells[i]] = model.dofTotalVolume(domain.cells[i]);
-            }
-            GpuModel gpuModel(
-                model.intensiveQuantityCache()[0], model.intensiveQuantityCache()[1], volumes);
-            return gpuistl::copy_to_gpu(gpuModel, *dynamicGpuFluidSystemPtr_.get());
-        }())
-        , gpuFlowProblemBuffer_([&]() -> GpuFlowProblemBufferType {
+        , flattenedResidual_(residualBuffer_.size() * numEq)
+    {
+        static_assert(std::is_same_v<typename PropertyAssemblyBridge::DeviceTypeTagPublic,
+                                     CorrectTypeTagView>);
+
+        gpuFlowProblemBuffer_.emplace([&]() -> GpuFlowProblemBufferType {
             std::vector<Scalar> alpha0(numCells);
             std::vector<Scalar> alpha1(numCells);
             std::vector<Scalar> alpha2(numCells);
@@ -224,13 +270,87 @@ public:
                 }
             }
             ThermalGasWaterFlowProblem<Scalar> gpuFlowProblem(
-                alpha0, alpha1, alpha2, alpha3, alpha4, alpha5, problem.moduleParams());
+                alpha0, alpha1, alpha2, alpha3, alpha4, alpha5,
+                {problem.moduleParams().convectiveMixingModuleParam,
+                 problem.moduleParams().saturationWeightedDensity});
             return gpuistl::copy_to_gpu(gpuFlowProblem);
-        }())
-        , boundaryInfoBuffer_(
-              gpuistl::copy_to_gpu<VectorBlockGPU, GpuScalarFluidState, BoundaryInfoGPU>(
-                  boundaryInfo, *dynamicGpuFluidSystemPtr_.get()))
+        }());
+
+        if (bindPropertyAssemblyBridge_(model)) {
+            propertyAssemblyBridge_->waitForAssembly(/*timeIdx=*/0);
+            boundaryInfoBuffer_
+                = gpuistl::copy_to_gpu<VectorBlockGPU, GpuScalarFluidState, BoundaryInfoGPU>(
+                    boundaryInfo, propertyAssemblyBridge_->deviceFluidSystem());
+            return;
+        }
+
+        dynamicGpuFluidSystemBuffer_.emplace(
+            ::Opm::gpuistl::copy_to_gpu<GpuPvtApproaches>(FluidSystem::getNonStaticInstance()));
+        dynamicGpuFluidSystemPtr_ =
+            gpuistl::make_gpu_shared_ptr(::Opm::gpuistl::make_view(*dynamicGpuFluidSystemBuffer_));
+        gpuModelBuffer_.emplace([&]() -> GpuModelBufferType {
+            std::vector<Scalar> volumes(numCells);
+            for (unsigned i = 0; i < numCells; ++i) {
+                volumes[domain.cells[i]] = model.dofTotalVolume(domain.cells[i]);
+            }
+            GpuModel gpuModel(
+                model.intensiveQuantityCache()[0], model.intensiveQuantityCache()[1], volumes);
+            return gpuistl::copy_to_gpu(gpuModel, *dynamicGpuFluidSystemPtr_.get());
+        }());
+        boundaryInfoBuffer_ =
+            gpuistl::copy_to_gpu<VectorBlockGPU, GpuScalarFluidState, BoundaryInfoGPU>(
+                boundaryInfo, *dynamicGpuFluidSystemPtr_.get());
+    }
+
+    void refreshForLinearization(Model& model,
+                                  const std::vector<BoundaryInfoCPU>& boundaryInfo,
+                                  unsigned numCells)
     {
+        if (numCells != residualBuffer_.size()) {
+            OPM_THROW(std::logic_error, "GPU assembly topology changed without erasing the matrix");
+        }
+        if (bindPropertyAssemblyBridge_(model)) {
+            propertyAssemblyBridge_->waitForAssembly(/*timeIdx=*/0);
+            boundaryInfoBuffer_ =
+                gpuistl::copy_to_gpu<VectorBlockGPU, GpuScalarFluidState, BoundaryInfoGPU>(
+                    boundaryInfo, propertyAssemblyBridge_->deviceFluidSystem());
+        } else {
+            propertyAssemblyBridge_ = nullptr;
+            // A runtime fallback can require owners that were absent when the
+            // persistent assembly parameters were first constructed.
+            if (!dynamicGpuFluidSystemBuffer_) {
+                dynamicGpuFluidSystemBuffer_.emplace(
+                    ::Opm::gpuistl::copy_to_gpu<GpuPvtApproaches>(FluidSystem::getNonStaticInstance()));
+                dynamicGpuFluidSystemPtr_ = gpuistl::make_gpu_shared_ptr(
+                    ::Opm::gpuistl::make_view(*dynamicGpuFluidSystemBuffer_));
+                std::vector<Scalar> volumes(numCells);
+                for (unsigned cell = 0; cell < numCells; ++cell) {
+                    volumes[cell] = model.dofTotalVolume(cell);
+                }
+                GpuModel gpuModel(
+                    model.intensiveQuantityCache()[0], model.intensiveQuantityCache()[1], volumes);
+                gpuModelBuffer_.emplace(
+                    gpuistl::copy_to_gpu(gpuModel, *dynamicGpuFluidSystemPtr_));
+            }
+            for (unsigned timeIdx = 0; timeIdx < 2; ++timeIdx) {
+                const auto& cache = model.intensiveQuantityCache()[timeIdx];
+                auto& staging = intensiveQuantityStaging_[timeIdx];
+                staging.clear();
+                staging.reserve(cache.size());
+                for (const auto& iq : cache) {
+                    staging.push_back(iq.template withOtherFluidSystem<CorrectTypeTagView>(
+                        *dynamicGpuFluidSystemPtr_));
+                }
+                auto& target = timeIdx == 0 ? gpuModelBuffer_->cachedIntensiveQuantities0_
+                                            : gpuModelBuffer_->cachedIntensiveQuantities1_;
+                target.copyFromHost(staging);
+            }
+            boundaryInfoBuffer_ =
+                gpuistl::copy_to_gpu<VectorBlockGPU, GpuScalarFluidState, BoundaryInfoGPU>(
+                    boundaryInfo, *dynamicGpuFluidSystemPtr_);
+        }
+        gpuistl::detail::gpuMemsetZero(residualBuffer_.data(),
+                                     residualBuffer_.size() * sizeof(VectorBlockGPU));
     }
 
     auto domainView()
@@ -248,19 +368,94 @@ public:
         return diagMatAddressView_;
     }
 
+    auto& gpuJacobian()
+    {
+        return *gpuJacobian_;
+    }
+
+    auto& residualBuffer()
+    {
+        return residualBuffer_;
+    }
+
+    auto& flattenedResidual()
+    {
+        static_assert(sizeof(VectorBlockGPU) == numEq * sizeof(Scalar));
+        static_assert(std::is_trivially_copyable_v<VectorBlockGPU>);
+        gpuistl::detail::gpuMemcpyDeviceToDevice(
+            flattenedResidual_.data(),
+            reinterpret_cast<const Scalar*>(residualBuffer_.data()),
+            flattenedResidual_.dim());
+        return flattenedResidual_;
+    }
+
+    void applySourceContributions(const std::vector<unsigned>& indices,
+                                  const std::vector<VectorBlockCPU>& residualContributions,
+                                  const std::vector<MatrixBlockCPU>& jacobianContributions)
+    {
+        // Convert CPU blocks to their device-compatible representations.
+        if (indices.size() != residualContributions.size()
+            || indices.size() != jacobianContributions.size()) {
+            OPM_THROW(std::invalid_argument, "GPU source contribution sizes do not match");
+        }
+        auto& gpuResidualContributions = sourceResidualStaging_;
+        auto& gpuJacobianContributions = sourceJacobianStaging_;
+        gpuResidualContributions.clear();
+        gpuJacobianContributions.clear();
+        gpuResidualContributions.reserve(indices.size());
+        gpuJacobianContributions.reserve(indices.size());
+        for (std::size_t i = 0; i < indices.size(); ++i) {
+            gpuResidualContributions.emplace_back(residualContributions[i]);
+            gpuJacobianContributions.emplace_back(jacobianContributions[i]);
+        }
+        if (indices.empty()) {
+            return;
+        }
+        if (sourceCapacity_ < indices.size()) {
+            const auto capacity = std::max<std::size_t>(20, indices.size());
+            gpuistl::GpuBuffer<unsigned> newIndices(capacity);
+            gpuistl::GpuBuffer<VectorBlockGPU> newResidualDeltas(capacity);
+            gpuistl::GpuBuffer<MatrixBlockGPU> newJacobianDeltas(capacity);
+            sourceIndices_ = std::move(newIndices);
+            sourceResidualDeltas_ = std::move(newResidualDeltas);
+            sourceJacobianDeltas_ = std::move(newJacobianDeltas);
+            sourceCapacity_ = capacity;
+        }
+        sourceIndices_.copyFromHost(indices.data(), indices.size());
+        sourceResidualDeltas_.copyFromHost(gpuResidualContributions.data(), indices.size());
+        sourceJacobianDeltas_.copyFromHost(gpuJacobianContributions.data(), indices.size());
+        constexpr unsigned blockSize = 256;
+        apply_source_deltas<<<(indices.size() + blockSize - 1) / blockSize, blockSize>>>(
+            sourceIndices_.data(),
+            sourceResidualDeltas_.data(),
+            sourceJacobianDeltas_.data(),
+            residualBuffer_.data(),
+            diagMatAddressView_.data(),
+            indices.size());
+        OPM_CUDA_CHECK_LAST_ERROR;
+    }
+
     auto& residualView()
     {
         return residualView_;
     }
 
+    bool usesGpuPropertyAssemblyBridge() const
+    {
+        return propertyAssemblyBridge_ != nullptr;
+    }
+
     auto modelView()
     {
-        return gpuistl::make_view(gpuModelBuffer_);
+        if (propertyAssemblyBridge_) {
+            return propertyAssemblyBridge_->modelView();
+        }
+        return gpuistl::make_view(*gpuModelBuffer_);
     }
 
     auto flowProblemView()
     {
-        return gpuistl::make_view(gpuFlowProblemBuffer_);
+        return gpuistl::make_view(*gpuFlowProblemBuffer_);
     }
 
     auto boundaryInfoView()

@@ -26,10 +26,9 @@
 #include <opm/simulators/linalg/gpuistl/detail/gpusparse_matrix_operations.hpp>
 #include <opm/simulators/linalg/gpuistl/gpu_smart_pointer.hpp>
 #include <opm/simulators/linalg/istlsparsematrixadapter.hh>
+#include <opm/simulators/linalg/BCRSMatrix.hpp>
 
 #include <opm/common/utility/pointerArithmetic.hpp>
-
-#include <dune/istl/bcrsmatrix.hh>
 
 #include <boost/mpl/range_c.hpp>
 #include <boost/test/data/monomorphic.hpp>
@@ -39,6 +38,8 @@
 #include <cstddef>
 #include <random>
 #include <type_traits>
+
+#include "GpuTestHelpers.hpp"
 
 BOOST_AUTO_TEST_CASE(TestConstruction1D)
 {
@@ -63,7 +64,7 @@ BOOST_AUTO_TEST_CASE(TestConstruction1D)
     const int N = 5;
     const int nonZeroes = N * 3 - 2;
     using M = Dune::FieldMatrix<double, 1, 1>;
-    using SpMatrix = Dune::BCRSMatrix<M>;
+    using SpMatrix = Opm::BCRSMatrix<M>;
 
     SpMatrix B(N, N, nonZeroes, SpMatrix::row_wise);
     for (auto row = B.createbegin(); row != B.createend(); ++row) {
@@ -131,7 +132,7 @@ BOOST_AUTO_TEST_CASE(TestGetDiagPtrs)
     const int N = 3;
     const int nonZeroes = 6;
     using M = Dune::FieldMatrix<double, 1, 1>;
-    using SpMatrix = Dune::BCRSMatrix<M>;
+    using SpMatrix = Opm::BCRSMatrix<M>;
 
     /*
     Fill in a matrix with this sparsity pattern:
@@ -180,11 +181,8 @@ BOOST_AUTO_TEST_CASE(TestGetDiagPtrs)
     auto diagPtrs = Opm::gpuistl::detail::getDiagPtrsTyped<double>(gpuSparseMatrix);
     auto diagPtrsView = Opm::gpuistl::GpuView<double*>(diagPtrs.data(), diagPtrs.size());
 
-    auto d_result = Opm::gpuistl::make_gpu_unique_ptr<std::array<double, 3>>({-1});
-
-    checkDiagonalsKernel<<<1, 1>>>(diagPtrsView.data(), d_result.get());
-
-    std::array<double, 3> h_result = Opm::gpuistl::copyFromGPU(d_result);
+    const auto h_result = Opm::gpuistl::test::runSingleThreadKernel<std::array<double, 3>>(
+        checkDiagonalsKernel, diagPtrsView.data());
     BOOST_CHECK_EQUAL(h_result[0], 1.0);
     BOOST_CHECK_EQUAL(h_result[1], 4.0);
     BOOST_CHECK_EQUAL(h_result[2], 6.0);
@@ -218,7 +216,7 @@ BOOST_AUTO_TEST_CASE(TestGetDiagPtrsBlockedNonScalar)
     const int N = 3;
     const int nonZeroes = 6;
     using M = Dune::FieldMatrix<double, 2, 2>;
-    using SpMatrix = Dune::BCRSMatrix<M>;
+    using SpMatrix = Opm::BCRSMatrix<M>;
 
     /*
     Fill in a blockmatrix with this sparsity pattern:
@@ -286,11 +284,8 @@ BOOST_AUTO_TEST_CASE(TestGetDiagPtrsBlockedNonScalar)
 
     // Create kernel to verify diagonal block pointers
     auto diagPtrsView = Opm::gpuistl::GpuView<double*>(diagPtrs.data(), diagPtrs.size());
-    auto d_result = Opm::gpuistl::make_gpu_unique_ptr<std::array<double, 12>>({-1});
-
-    checkDiagBlocksKernel<<<1, 1>>>(diagPtrsView.data(), d_result.get());
-
-    std::array<double, 12> h_result = Opm::gpuistl::copyFromGPU(d_result);
+    const auto h_result = Opm::gpuistl::test::runSingleThreadKernel<std::array<double, 12>>(
+        checkDiagBlocksKernel, diagPtrsView.data());
 
     // Verify diagonal block elements
     BOOST_CHECK_EQUAL(h_result[0], 1.0);
@@ -319,7 +314,7 @@ void runRandomSparsityMatrixTest()
     std::uniform_real_distribution<double> distribution(0.0, 1.0);
     const std::size_t N = 300;
     using M = Dune::FieldMatrix<double, dim, dim>;
-    using SpMatrix = Dune::BCRSMatrix<M>;
+    using SpMatrix = Opm::BCRSMatrix<M>;
     using Vector = Dune::BlockVector<Dune::FieldVector<double, dim>>;
 
     std::vector<std::vector<std::size_t>> nonzerocols(N);
@@ -494,11 +489,8 @@ BOOST_AUTO_TEST_CASE(TestFindingPointersToElements)
     }
 
     auto ptrsGpu = Opm::gpuistl::make_gpu_unique_ptr<std::array<double*, 6>>(ptrsGpuComputed);
-    auto correctValues = Opm::gpuistl::make_gpu_unique_ptr<std::array<bool, 6>>({false});
-
-    checkPointers<<<1,1>>>(static_cast<double*>(gpuDataBuffer), ptrsGpu.get(), correctValues.get());
-
-    auto correctValuesCPU = Opm::gpuistl::copyFromGPU(correctValues);
+    const auto correctValuesCPU = Opm::gpuistl::test::runSingleThreadKernel<std::array<bool, 6>>(
+        checkPointers, static_cast<double*>(gpuDataBuffer), ptrsGpu.get());
 
     BOOST_CHECK(correctValuesCPU[0]);
     BOOST_CHECK(correctValuesCPU[1]);

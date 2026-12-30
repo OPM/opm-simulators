@@ -46,6 +46,7 @@
 #include <opm/input/eclipse/Schedule/Group/GuideRate.hpp>
 #include <opm/input/eclipse/Schedule/Network/Balance.hpp>
 #include <opm/input/eclipse/Schedule/Network/ExtNetwork.hpp>
+#include <opm/input/eclipse/Schedule/Events.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/ScheduleTypes.hpp>
 #include <opm/input/eclipse/Schedule/Well/NameOrder.hpp>
@@ -67,6 +68,7 @@
 #include <opm/simulators/wells/BlackoilWellModelRestart.hpp>
 #include <opm/simulators/wells/GasLiftStage2.hpp>
 #include <opm/simulators/wells/GroupEconomicLimitsChecker.hpp>
+#include <opm/simulators/wells/InjectedPhase.hpp>
 #include <opm/simulators/wells/ParallelWBPCalculation.hpp>
 #include <opm/simulators/wells/VFPProperties.hpp>
 #include <opm/simulators/wells/WellFilterCake.hpp>
@@ -83,6 +85,7 @@
 #include <cassert>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -282,16 +285,23 @@ initFromRestartFile(const RestartValue& restartValues,
     }
 
     if (config.has_model()) {
+        // Restart files that do not hold the time of the last guide rate
+        // update give zero, the start of the simulation.
+        const auto last_update =
+            restartValues.grp_nwrk.guideRateLastUpdate.value_or(0.0);
+
         BlackoilWellModelRestart(*this).
             loadRestartGuideRates(report_step,
                                   config.model().target(),
                                   restartValues.wells,
+                                  last_update,
                                   this->guideRate_);
 
         BlackoilWellModelRestart(*this).
             loadRestartGuideRates(report_step,
                                   config,
                                   restartValues.grp_nwrk.groupData,
+                                  last_update,
                                   this->guideRate_);
 
         this->guideRate_.updateGuideRateExpiration(this->schedule().seconds(report_step), report_step);
@@ -665,7 +675,11 @@ checkGconsaleLimits(const Group& group,
 
     // add import rate and subtract consumption rate for group for gas
     if (phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx)) {
-        const auto& [consumption_rate, import_rate] = this->groupState().gconsump_rates(group.name());
+        const auto& [requested_consumption, import_rate] = this->groupState().gconsump_rates(group.name());
+        // Use the limited consumption, like the reinjection rate that the SALE
+        // injection target is computed from.
+        const Scalar consumption_rate = this->groupState()
+            .gconsump_limited_rate(group.name()).value_or(requested_consumption);
         sales_rate += import_rate;
         sales_rate -= consumption_rate;
         production_target -= import_rate;
@@ -810,6 +824,24 @@ checkGroupHigherConstraints(const Group& group,
         // So when checking constraints, current groups rate must also be subtracted it's reduction rate
         std::vector<Scalar> rates_available =
             this->groupStateHelper().getGroupRatesAvailableForHigherLevelControl(group, /*is_injector=*/true);
+        // A group on individual control without any group controlled wells has its entire rate
+        // counted as reduction, i.e. nothing is 'available' and the check below can never trigger.
+        // Its wells would however respond to a higher level target if the group were released to
+        // FLD, as they do for a group under NONE control. In that case the group is checked as if
+        // under FLD control, i.e. with its full rate and participating in the guide rate
+        // distribution with all its wells. Otherwise such a group (e.g. latched on its own limit)
+        // hides all higher level targets.
+        std::optional<std::vector<Scalar>> rates_full;
+        const auto full_group_rates = [this, &group, &rates_full]() -> const std::vector<Scalar>& {
+            if (!rates_full.has_value()) {
+                rates_full.emplace(this->numPhases(), 0.0);
+                for (int phasePos = 0; phasePos < this->numPhases(); ++phasePos) {
+                    (*rates_full)[phasePos] = this->comm_.sum(
+                        this->groupStateHelper().sumWellSurfaceRates(group, phasePos, /*is_injector=*/true));
+                }
+            }
+            return *rates_full;
+        };
         for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
             const auto currentControl = this->groupState().injection_control(group.name(), phase);
             bool group_is_oscillating = false;
@@ -842,15 +874,22 @@ checkGroupHigherConstraints(const Group& group,
             // Check higher up only if under individual (not FLD) control.
             if (currentControl != Group::InjectionCMode::FLD && group.injectionGroupControlAvailable(phase)) {
                 const Group& parentGroup = schedule().getGroup(group.parent(), reportStepIdx);
+                const bool use_full_rates = currentControl != Group::InjectionCMode::NONE
+                    && this->groupStateHelper().groupControlledWells(
+                        group.name(), /*always_included_child=*/"", /*is_production_group=*/false, phase) == 0;
+                const std::vector<Scalar>& rates = use_full_rates
+                    ? full_group_rates()
+                    : rates_available;
                 const auto [is_changed, scaling_factor] = this->groupStateHelper().checkGroupConstraintsInj(
                     group.name(),
                     group.parent(),
                     parentGroup,
-                    rates_available.data(),
+                    rates.data(),
                     phase,
                     group.getGroupEfficiencyFactor(),
                     resv_coeff_inj,
-                    /*check_guide_rate*/true
+                    /*check_guide_rate*/true,
+                    /*assume_fld_control*/use_full_rates
                 );
                 if (is_changed) {
                     auto& group_log = switched_inj_groups_[group.name()][static_cast<std::underlying_type_t<Phase>>(phase)];
@@ -862,7 +901,7 @@ checkGroupHigherConstraints(const Group& group,
                                                   phase, this->groupState(),
                                                   deferred_logger);
                     this->groupStateHelper().updateWellRatesFromGroupTargetScale(
-                        scaling_factor, group, /*is_injector=*/true, this->wellState()
+                        scaling_factor, group, /*is_injector=*/true, this->wellState(), phase
                     );
                     changed = true;
                 }
@@ -1451,6 +1490,10 @@ assignGroupValues(const int                               reportStepIdx,
         auto& gdata = gvalues[gname];
         this->assignGroupControl(grup, gdata);
         BlackoilWellModelGuideRates(*this).assignGroupGuideRates(grup, groupGuideRates, gdata);
+
+        if (const auto rate = this->groupState().gconsump_limited_rate(gname); rate.has_value()) {
+            gdata.gasConsumptionRate = static_cast<double>(*rate);
+        }
     }
 }
 
@@ -1471,6 +1514,8 @@ groupAndNetworkData(const int reportStepIdx) const
 
     this->assignGroupValues(reportStepIdx, grp_nwrk_values.groupData);
     this->genNetwork_.assignNodeAndBranchValues(grp_nwrk_values.nodeData, grp_nwrk_values.branchData, grp_nwrk_values.convergedBranchData, reportStepIdx - 1); // Schedule state info at previous step
+
+    grp_nwrk_values.guideRateLastUpdate = this->guideRate_.lastUpdateTime();
 
     return grp_nwrk_values;
 }
@@ -1518,6 +1563,18 @@ updateGroupRates_(const Group& fieldGroup)
 
 template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelGeneric<Scalar, IndexTraits>::
+updateGasConsumption_(const int reportStepIdx)
+{
+    if (!phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx)) {
+        return;
+    }
+    const int gasPos = phase_usage_info_.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
+    this->groupState().take_gconsump_out_of_rein_rates(schedule(), reportStepIdx,
+                                                       this->summaryState_, gasPos);
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelGeneric<Scalar, IndexTraits>::
 updateGroupRatesFromWellState(const int reportStepIdx)
 {
     OPM_TIMEFUNCTION();
@@ -1529,6 +1586,108 @@ updateGroupRatesFromWellState(const int reportStepIdx)
     this->groupStateHelper().updateGroupTargetReduction(fieldGroup, /*is_injector=*/true);
     this->updateGroupRates_(fieldGroup);
     this->groupState().communicate_rates(comm_);
+    this->updateGasConsumption_(reportStepIdx);
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelGeneric<Scalar, IndexTraits>::
+updateGasConsumptionFromWellState(const int reportStepIdx)
+{
+    if (!phase_usage_info_.phaseIsActive(IndexTraits::gasPhaseIdx) ||
+        schedule()[reportStepIdx].gconsump().size() == 0)
+    {
+        return;
+    }
+    OPM_TIMEFUNCTION();
+    const int gasPos = phase_usage_info_.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
+
+    // Gas production plus import of each group.  The import rate is the same
+    // on all ranks, so it is added after the sum.
+    const auto group_names = schedule().groupNames(reportStepIdx);
+    std::vector<Scalar> gas_rates;
+    gas_rates.reserve(group_names.size());
+    for (const auto& group_name : group_names) {
+        gas_rates.push_back(this->groupStateHelper().sumWellSurfaceRates(
+            schedule().getGroup(group_name, reportStepIdx), gasPos, /*is_injector=*/false));
+    }
+    comm_.sum(gas_rates.data(), gas_rates.size());
+
+    std::map<std::string, Scalar> available_gas;
+    for (std::size_t i = 0; i < group_names.size(); ++i) {
+        available_gas.emplace(group_names[i],
+                              gas_rates[i] + this->groupState().gconsump_rates(group_names[i]).second);
+    }
+    this->groupState().update_gconsump_limited(schedule(), reportStepIdx,
+                                               this->summaryState_, available_gas);
+}
+
+template<typename Scalar, typename IndexTraits>
+Scalar BlackoilWellModelGeneric<Scalar, IndexTraits>::
+groupProductionRate_(const Group& group, const bool res_rates)
+{
+    const int np = this->wellState().numPhases();
+    Scalar rate = 0.0;
+    for (int phaseIdx = 0; phaseIdx < np; ++phaseIdx) {
+        rate += this->groupStateHelper().sumWellPhaseRates(res_rates,
+                                                           group,
+                                                           phaseIdx,
+                                                           /*is_injector=*/false);
+    }
+    // sum contributions from owned wells to everybody
+    return comm_.sum(rate);
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelGeneric<Scalar, IndexTraits>::
+updateNupcolWGStateOnGroupRateChange_(const int reportStepIdx, const int nupcol)
+{
+    auto& group_state_helper = this->groupStateHelper();
+    for (const auto& gr_name : schedule().groupNames(reportStepIdx)) {
+        for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
+            if (!this->groupState().has_injection_control(gr_name, phase)) {
+                continue;
+            }
+            const auto inj_cmode = this->groupState().injection_control(gr_name, phase);
+            // A sales group needs its current surplus also in other modes, to
+            // switch back to SALE.
+            const bool is_sales_gas = phase == Phase::GAS
+                && schedule()[reportStepIdx].gconsale().has(gr_name);
+            if (!is_sales_gas &&
+                inj_cmode != Group::InjectionCMode::VREP &&
+                inj_cmode != Group::InjectionCMode::REIN &&
+                inj_cmode != Group::InjectionCMode::SALE)
+            {
+                continue;
+            }
+            OPM_TIMEBLOCK(extraIterationsAfterNupcol);
+            const bool is_vrep = inj_cmode == Group::InjectionCMode::VREP;
+            const Group& group = schedule().getGroup(gr_name, reportStepIdx);
+            Scalar gr_rate_nupcol = 0.0;
+            {
+                // Temporarily use the nupcol well state for all helper functions
+                // At the end of this scope, the well state will be restored to its original value
+                auto guard = group_state_helper.pushWellState(this->nupcolWellState());
+                gr_rate_nupcol = this->groupProductionRate_(group, /*res_rates=*/is_vrep);
+            }
+            const Scalar gr_rate = this->groupProductionRate_(group, /*res_rates=*/is_vrep);
+
+            Scalar small_rate = 1e-12; // m3/s
+            Scalar denominator = (0.5*gr_rate_nupcol + 0.5*gr_rate);
+            Scalar rel_change = denominator > small_rate ? std::abs( (gr_rate_nupcol - gr_rate) / denominator) : 0.0;
+            const Scalar tol_nupcol = param_.nupcol_group_rate_tolerance_;
+            if ( rel_change > tol_nupcol) {
+                this->updateNupcolWGState();
+                if (comm_.rank() == 0) {
+                    const std::string control_str = is_sales_gas
+                        ? std::string{"SALE"} : Group::InjectionCMode2String(inj_cmode);
+                    const std::string msg = fmt::format("Group production relative change {} larger than tolerance {} "
+                                            "at iteration {}. Update {} for Group {} even if iteration is larger than {} given by NUPCOL." ,
+                                            rel_change, tol_nupcol, iter_ctx_.iteration(), control_str, gr_name, nupcol);
+                    group_state_helper.deferredLogger().debug(msg);
+                }
+            }
+        }
+    }
 }
 
 template<typename Scalar, typename IndexTraits>
@@ -1562,61 +1721,7 @@ updateAndCommunicateGroupData(const int reportStepIdx,
         OPM_TIMEBLOCK(updateNupcol);
         this->updateNupcolWGState();
     } else {
-        for (const auto& gr_name : schedule().groupNames(reportStepIdx)) {
-            for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
-                if (this->groupState().has_injection_control(gr_name, phase)) {
-                    if (this->groupState().injection_control(gr_name, phase) == Group::InjectionCMode::VREP ||
-                        this->groupState().injection_control(gr_name, phase) == Group::InjectionCMode::REIN)
-                    {
-		        OPM_TIMEBLOCK(extraIterationsAfterNupcol);
-                        const bool is_vrep = this->groupState().injection_control(gr_name, phase) == Group::InjectionCMode::VREP;
-                        const Group& group = schedule().getGroup(gr_name, reportStepIdx);
-                        const int np = this->wellState().numPhases();
-                        Scalar gr_rate_nupcol = 0.0;
-                        {
-                            // Temporarily use the nupcol well state for all helper functions
-                            // At the end of this scope, the well state will be restored to its original value
-                            auto guard = group_state_helper.pushWellState(this->nupcolWellState());
-                            for (int phaseIdx = 0; phaseIdx < np; ++phaseIdx) {
-                                gr_rate_nupcol += group_state_helper.sumWellPhaseRates(
-                                    /*res_rates=*/is_vrep,
-                                    group,
-                                    phaseIdx,
-                                    /*is_injector=*/false
-                                );
-                            }
-                        }
-                        Scalar gr_rate = 0.0;
-                        for (int phaseIdx = 0; phaseIdx < np; ++phaseIdx) {
-                            gr_rate += group_state_helper.sumWellPhaseRates(
-                                /*res_rates=*/is_vrep,
-                                group,
-                                phaseIdx,
-                                /*is_injector=*/false
-                            );
-                        }
-                        // sum contributions from owned wells to everybody
-                        gr_rate_nupcol = comm_.sum(gr_rate_nupcol);
-                        gr_rate = comm_.sum(gr_rate);
-
-                        Scalar small_rate = 1e-12; // m3/s
-                        Scalar denominator = (0.5*gr_rate_nupcol + 0.5*gr_rate);
-                        Scalar rel_change = denominator > small_rate ? std::abs( (gr_rate_nupcol - gr_rate) / denominator) : 0.0;
-                        const Scalar tol_nupcol = param_.nupcol_group_rate_tolerance_;
-                        if ( rel_change > tol_nupcol) {
-                            this->updateNupcolWGState();
-                            if (comm_.rank() == 0) {
-                                const std::string control_str = is_vrep? "VREP" : "REIN";
-                                const std::string msg = fmt::format("Group prodution relative change {} larger than tolerance {} "
-                                                        "at iteration {}. Update {} for Group {} even if iteration is larger than {} given by NUPCOL." ,
-                                                        rel_change, tol_nupcol, iter_ctx_.iteration(), control_str, gr_name, nupcol);
-                                group_state_helper.deferredLogger().debug(msg);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        this->updateNupcolWGStateOnGroupRateChange_(reportStepIdx, nupcol);
     }
     {
         constexpr int num_configs = 4;
@@ -1639,6 +1744,7 @@ updateAndCommunicateGroupData(const int reportStepIdx,
     group_state_helper.updateWellRates(fieldGroup, this->nupcolWellState(), this->wellState());
     this->wellState().communicateGroupRates(comm_);
     this->groupState().communicate_rates(comm_);
+    this->updateGasConsumption_(reportStepIdx);
 
     if (iter_ctx_.isFirstGlobalIteration()) {
         group_state_helper.updatePreviousGroupProductionRates(fieldGroup);
@@ -1734,6 +1840,40 @@ updateAndCommunicateGroupData(const int reportStepIdx,
 }
 
 template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelGeneric<Scalar, IndexTraits>::
+closeWellForRetry(const std::string& well_name, const double simulation_time)
+{
+    this->wellTestState().close_well(well_name, WellTestConfig::Reason::PHYSICAL,
+                                   simulation_time);
+    this->retry_shut_wells_.insert(well_name);
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelGeneric<Scalar, IndexTraits>::
+honorOpenRequest(const std::string& well_name,
+                 Events& well_events,
+                 const double simulation_time)
+{
+    if (!this->wellTestState().well_is_closed(well_name)) {
+        return;
+    }
+
+    // Retry closures block reopening; restored closures do not.
+    const bool closed_for_retry = this->wasClosedForRetry(well_name);
+    // TODO: more checking here, to make sure this standard more specific and complete
+    // maybe there is some WCON keywords will not open the well
+    if (well_events.hasEvent(ScheduleEvents::REQUEST_OPEN_WELL)) {
+        if (!closed_for_retry) {
+            this->wellTestState().open_well(well_name);
+            this->wellTestState().open_completions(well_name);
+            this->well_open_times_.insert_or_assign(well_name, simulation_time);
+            this->well_close_times_.erase(well_name);
+        }
+        well_events.clearEvent(ScheduleEvents::REQUEST_OPEN_WELL);
+    }
+}
+
+template<typename Scalar, typename IndexTraits>
 bool BlackoilWellModelGeneric<Scalar, IndexTraits>::
 forceShutWellByName(const std::string& wellname,
                     const double simulation_time,
@@ -1769,7 +1909,7 @@ forceShutWellByName(const std::string& wellname,
                                  }
                              });
     if (it != well_container_generic_.end()) {
-        wellTestState().close_well(wellname, WellTestConfig::Reason::PHYSICAL, simulation_time);
+        this->closeWellForRetry(wellname, simulation_time);
 
         // Non-owning ranks have no snapshot entry, and do not report WPWE.
         const auto snapshot = this->wellStatusSnapshot();
@@ -2157,7 +2297,7 @@ template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelGeneric<Scalar, IndexTraits>::initInjMult()
 {
     for (auto& well : this->well_container_generic_) {
-        if (well->isInjector() && well->wellEcl().getInjMultMode() != Well::InjMultMode::NONE) {
+        if (well->wellEcl().hasActiveInjMult()) {
             const auto& ws = this->wellState().well(well->indexOfWell());
             const auto& perf_data = ws.perf_data;
 
@@ -2173,20 +2313,45 @@ void BlackoilWellModelGeneric<Scalar, IndexTraits>::initInjMult()
 template<typename Scalar, typename IndexTraits>
 void BlackoilWellModelGeneric<Scalar, IndexTraits>::
 updateFiltrationModelsPostStep(const double dt,
-                               const std::size_t water_index,
+                               const InvBFunction& inv_b,
                                DeferredLogger& deferred_logger)
 {
     for (auto& well : this->well_container_generic_) {
         if (well->isInjector()) {
-            const Scalar conc = well->wellEcl().evalFilterConc(this->summaryState_);
+            // Zero unless updated below (no concentration, MULTI injector);
+            // the cake and the totals carry over.
+            auto& ws = this->wellState().well(well->indexOfWell());
+            std::ranges::fill(ws.perf_data.filtrate_data.rates, Scalar{0});
+
+            const auto& well_ecl = well->wellEcl();
+            const Scalar conc = well_ecl.evalFilterConc(this->summaryState_);
             if (conc > 0.) {
+                // Concentration on a reservoir volume basis: convert the
+                // connection surface rates of the injected phase with the
+                // formation volume factor of the connection cell.
+                std::vector<Scalar> conc_volume_factor;
+                const auto phase = injectedCanonicalPhaseIdx<IndexTraits>(well_ecl.injectorType());
+                if (well_ecl.getFilterConcBasis() == Well::FilterConcBasis::RESERVOIR
+                    && phase.has_value())
+                {
+                    const auto& perf_data = well->perforationData();
+                    conc_volume_factor.resize(well->numLocalPerfs(), Scalar{1});
+                    for (int perf = 0; perf < well->numLocalPerfs(); ++perf) {
+                        const Scalar b = inv_b(perf_data[perf].cell_index, *phase);
+                        if (b > 0.) {
+                            conc_volume_factor[perf] = 1. / b;
+                        }
+                    }
+                }
+
                 // Update filter cake build-ups (external to the wellbore)
                 auto retval = this->filter_cake_
                         .emplace(std::piecewise_construct,
                                  std::forward_as_tuple(well->name()),
                                  std::tuple{});
                 auto& fc = retval.first->second;
-                fc.updatePostStep(*well, this->wellState(), dt, conc, water_index, deferred_logger);
+                fc.updatePostStep(*well, this->wellState(), dt, conc,
+                                  conc_volume_factor, deferred_logger);
             }
         }
     }
@@ -2197,7 +2362,7 @@ void BlackoilWellModelGeneric<Scalar, IndexTraits>::
 updateInjMult(DeferredLogger& deferred_logger)
 {
     for (const auto& well : this->well_container_generic_) {
-        if (well->isInjector() && well->wellEcl().getInjMultMode() != Well::InjMultMode::NONE) {
+        if (well->wellEcl().hasActiveInjMult()) {
             well->updateInjMult(this->prev_inj_multipliers_[well->name()], deferred_logger);
         }
     }

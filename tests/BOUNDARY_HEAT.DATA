@@ -1,0 +1,151 @@
+-- This deck is used by test_boundary_heat.cpp.
+-- Live oil, gas, water and heat, eight cells with different pressures and
+-- temperatures. Cell 1 gets water at a given temperature, cell 2 gets water
+-- without one, cell 3 loses water, and cell 4 has a boundary of type THERMAL.
+-- Cell 5 gets oil and cell 6 loses oil, cell 7 gets gas and cell 8 loses gas.
+-- Cells 7 and 8 have free gas, the oil of the other cells is undersaturated.
+RUNSPEC
+
+DIMENS
+ 8 1 1 /
+
+OIL
+GAS
+WATER
+DISGAS
+THERMAL
+METRIC
+
+TABDIMS
+/
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 8*10 /
+DY
+ 8*10 /
+DZ
+ 8*5 /
+TOPS
+ 8*1000 /
+PORO
+ 8*0.3 /
+PERMX
+ 8*1000 /
+PERMY
+ 8*1000 /
+PERMZ
+ 8*100 /
+THCROCK
+ 8*250 /
+THCOIL
+ 8*12 /
+THCGAS
+ 8*5 /
+THCWATER
+ 8*50 /
+
+BCCON
+ 1 1 1 1 1 1 1 'X-' /
+ 2 2 2 1 1 1 1 'Y-' /
+ 3 3 3 1 1 1 1 'Y-' /
+ 4 4 4 1 1 1 1 'Y-' /
+ 5 5 5 1 1 1 1 'Y-' /
+ 6 6 6 1 1 1 1 'Y-' /
+ 7 7 7 1 1 1 1 'Y-' /
+ 8 8 8 1 1 1 1 'Y-' /
+/
+
+PROPS
+
+SWOF
+ 0.2 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+
+SGOF
+ 0.0 0.0 1.0 0.0
+ 0.8 1.0 0.0 0.0 /
+
+PVTW
+ 100 1.0 4.0E-5 1.0 0.0 /
+
+-- Rs, pressure, Bo, viscosity
+PVTO
+ 20  50 1.10 1.4 /
+ 45 100 1.18 1.1 /
+ 70 150 1.26 0.9
+    250 1.24 1.0 /
+/
+
+PVDG
+  50 0.0235 0.013
+ 100 0.0113 0.0145
+ 200 0.0058 0.018 /
+
+VISCREF
+ 100 45 /
+
+OILVISCT
+ 10  2.0
+ 50  1.1
+ 90  0.7 /
+
+WATVISCT
+ 10  1.3
+ 50  0.55
+ 90  0.31 /
+
+WATDENT
+ 293.15 2.5E-4 2.7E-6 /
+
+OILDENT
+ 293.15 7.0E-4 1.0E-6 /
+
+SPECHEAT
+ 0    2.0 4.18 1.9
+ 100  2.4 4.22 2.2 /
+
+SPECROCK
+ 0    2300
+ 100  2300 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 100 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 100 110 120 130 135 145 115 125 /
+SWAT
+ 8*0.4 /
+SGAS
+ 6*0 2*0.3 /
+RS
+ 6*30 52.5 57.5 /
+TEMPI
+ 60 40 20 50 30 70 35 65 /
+
+SCHEDULE
+
+BCPROP
+ 1 RATE    WATER -20 1* 80 /
+ 2 RATE    WATER -20 /
+ 3 RATE    WATER  20 1* 80 /
+ 4 THERMAL 1*    1*  1* 80 /
+ 5 RATE    OIL   -20 1* 80 /
+ 6 RATE    OIL    20 1* 80 /
+ 7 RATE    GAS   -20 1* 80 /
+ 8 RATE    GAS    20 1* 80 /
+/
+
+TSTEP
+ 1 /
+
+END

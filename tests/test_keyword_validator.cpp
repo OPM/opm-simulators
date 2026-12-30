@@ -669,8 +669,8 @@ flowKeywordValidator()
 BOOST_AUTO_TEST_CASE(compositional_keywords_are_not_flagged_as_unsupported)
 {
     // These are consumed by the compositional simulator: COMPS and NCOMPS set
-    // the component count, and WELLSTRE/WINJGAS supply the injection stream
-    // composition. The production tables must not report them.
+    // the component count, and WELLSTRE/WINJGAS/GINJGAS supply the injection
+    // stream composition. The production tables must not report them.
     const auto keywords_string = std::string {R"(
 RUNSPEC
 COMPS
@@ -685,11 +685,14 @@ WELLSTRE
 WINJGAS
   INJ STREAM ISTR /
 /
+GINJGAS
+  G1 STREAM ISTR /
+/
 )"};
     const auto deck = Parser {}.parseString(keywords_string);
     const auto validator = flowKeywordValidator();
     std::vector<ValidationError> errors;
-    for (const auto* name : {"COMPS", "NCOMPS", "WELLSTRE", "WINJGAS"}) {
+    for (const auto* name : {"COMPS", "NCOMPS", "WELLSTRE", "WINJGAS", "GINJGAS"}) {
         validator.validateDeckKeyword(deck[name].back(), errors);
     }
     BOOST_CHECK(get_error_report(errors, true, true).empty());
@@ -817,19 +820,48 @@ WINJGAS
     BOOST_CHECK_EQUAL(errors.size(), 2);
 }
 
-BOOST_AUTO_TEST_CASE(ginjgas_is_warned_about_but_not_critical)
+BOOST_AUTO_TEST_CASE(ginjgas_makeup_gas_and_stage_items_are_flagged)
 {
+    // As for WINJGAS, MAKEUPGAS and STAGE are ignored and must be reported.
     const auto deck = Parser {}.parseString(R"(
 SCHEDULE
 GINJGAS
-  'GI*' STREAM ISTR /
+  'GI*' STREAM ISTR GASA 2 /
 /
 )");
     std::vector<ValidationError> errors;
     flowKeywordValidator().validateDeckKeyword(deck["GINJGAS"].back(), errors);
+    BOOST_CHECK_EQUAL(errors.size(), 2);
+}
 
-    BOOST_REQUIRE_EQUAL(errors.size(), 1);
-    BOOST_CHECK(!errors.front().critical);
+BOOST_AUTO_TEST_CASE(gliftlim_accepts_only_zero_for_max_number_of_wells)
+{
+    // Item 2 is supported.  Item 3, a limit on the number of wells on
+    // artificial lift, is not, so only a defaulted item or 0 is accepted.
+    const auto validate = [](const std::string& item3)
+    {
+        const auto deck = Parser {}.parseString(R"(
+SCHEDULE
+GLIFTLIM
+  'FIELD' 50E4 )" + item3 + R"( /
+/
+)");
+        std::vector<ValidationError> errors;
+        flowKeywordValidator().validateDeckKeyword(deck["GLIFTLIM"].back(), errors);
+        return errors;
+    };
+
+    BOOST_CHECK(validate("").empty());
+    BOOST_CHECK(validate("1*").empty());
+    BOOST_CHECK(validate("0").empty());
+
+    for (const auto* invalid : {"2", "-1"}) {
+        const auto errors = validate(invalid);
+        BOOST_REQUIRE_EQUAL(errors.size(), 1);
+        BOOST_CHECK(errors.front().critical);
+        BOOST_CHECK(errors.front().item_number == std::optional<std::size_t>{3});
+        BOOST_CHECK(errors.front().item_value == std::optional<std::string>{invalid});
+    }
 }
 
 
@@ -928,5 +960,80 @@ BOOST_AUTO_TEST_CASE(only_the_neutral_factli_multiplier_is_accepted)
         BOOST_REQUIRE(errors[1].user_message.has_value());
         BOOST_CHECK(errors[1].user_message->find("region 15") != std::string::npos);
         BOOST_CHECK(errors[0].item_value.has_value());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(reservoir_coupling_keywords)
+{
+    // SLAVES, GRUPMAST, GRUPSLAV and RCMASTS are supported. A quoted '*' as
+    // the host name (SLAVES item 3) is read as text, not as a default, so it
+    // must be accepted explicitly.
+    const auto supported = Parser {}.parseString(R"(
+SCHEDULE
+SLAVES
+  'RES-1'  'RES1'  '*'  '../res1'  1 /
+  'RES-2'  'RES2'  1*   '../res2'  2 /
+/
+GRUPMAST
+  'M1'  'RES-1'  'S1'  1* /
+/
+GRUPSLAV
+  'S1'  'M1' /
+/
+RCMASTS
+  0.5 /
+)");
+    const auto validator = flowKeywordValidator();
+    std::vector<ValidationError> errors;
+    for (const auto* name : {"SLAVES", "GRUPMAST", "GRUPSLAV", "RCMASTS"}) {
+        validator.validateDeckKeyword(supported[name].back(), errors);
+    }
+    BOOST_CHECK(errors.empty());
+
+    // Another host name is ignored, so it gives a warning
+    {
+        const auto deck = Parser {}.parseString(R"(
+SCHEDULE
+SLAVES
+  'RES-1'  'RES1'  'node1'  '../res1'  1 /
+/
+)");
+        std::vector<ValidationError> host_errors;
+        validator.validateDeckKeyword(deck["SLAVES"].back(), host_errors);
+        BOOST_REQUIRE_EQUAL(host_errors.size(), 1);
+        BOOST_CHECK(!host_errors[0].critical);
+        BOOST_CHECK(host_errors[0].item_number == 3);
+    }
+
+    // A slave needs at least one process
+    {
+        const auto deck = Parser {}.parseString(R"(
+SCHEDULE
+SLAVES
+  'RES-1'  'RES1'  '*'  '../res1'  0 /
+/
+)");
+        std::vector<ValidationError> numpe_errors;
+        validator.validateDeckKeyword(deck["SLAVES"].back(), numpe_errors);
+        BOOST_REQUIRE_EQUAL(numpe_errors.size(), 1);
+        BOOST_CHECK(numpe_errors[0].critical);
+        BOOST_CHECK(numpe_errors[0].item_number == 5);
+    }
+
+    // Writing and reading a coupling file are not supported yet
+    {
+        const auto deck = Parser {}.parseString(R"(
+SCHEDULE
+DUMPCUPL
+  'F' /
+USECUPL
+  'BASE' 'F' /
+)");
+        std::vector<ValidationError> file_errors;
+        validator.validateDeckKeyword(deck["DUMPCUPL"].back(), file_errors);
+        validator.validateDeckKeyword(deck["USECUPL"].back(), file_errors);
+        BOOST_REQUIRE_EQUAL(file_errors.size(), 2);
+        BOOST_CHECK(file_errors[0].critical);
+        BOOST_CHECK(file_errors[1].critical);
     }
 }

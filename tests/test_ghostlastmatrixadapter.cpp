@@ -23,16 +23,16 @@
 #include <boost/test/unit_test.hpp>
 #include <opm/simulators/linalg/PreconditionerFactory.hpp>
 #include <opm/simulators/linalg/PropertyTree.hpp>
+#include <opm/simulators/linalg/BCRSMatrix.hpp>
+#include <opm/simulators/linalg/BlockVector.hpp>
 #include <opm/simulators/linalg/getQuasiImpesWeights.hpp>
 #include <opm/simulators/linalg/WellOperators.hpp>
 
 #include <dune/common/parallel/mpihelper.hh>
 #include <dune/common/fmatrix.hh>
-#include <dune/common/unused.hh>
 #include <dune/common/parallel/indexset.hh>
 #include <dune/common/parallel/plocalindex.hh>
 #include <dune/common/parallel/communication.hh>
-#include <dune/istl/bcrsmatrix.hh>
 #include <dune/istl/owneroverlapcopy.hh>
 #include <dune/istl/schwarz.hh>
 
@@ -265,9 +265,9 @@ int main(int argc, char** argv)
 
     constexpr int BS=2, N=100;
     using MatrixBlock = Dune::FieldMatrix<double,BS,BS>;
-    using BCRSMat = Dune::BCRSMatrix<MatrixBlock>;
+    using BCRSMat = Opm::BCRSMatrix<MatrixBlock>;
     using VectorBlock = Dune::FieldVector<double,BS>;
-    using Vector = Dune::BlockVector<VectorBlock>;
+    using Vector = Opm::BlockVector<VectorBlock>;
     using Communication = Dune::OwnerOverlapCopyCommunication<int>;
     using Operator = Dune::OverlappingSchwarzOperator<BCRSMat,Vector,Vector,Communication>;
 

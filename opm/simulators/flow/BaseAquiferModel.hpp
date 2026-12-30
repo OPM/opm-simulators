@@ -119,6 +119,20 @@ public:
     { return Scalar{0}; }
 
     /*!
+     * \brief Heat that the flow from all aquifers carries, for the sequential
+     *        temperature equation.
+     *
+     * \param[in] globalSpaceIdx Cell.
+     * \param[in] fs Fluid state of the cell.
+     * \return Heat per unit time, positive into the cell. Zero without aquifers.
+     */
+    template <class FluidState>
+    typename FluidState::ValueType
+    cachedConnectionHeatRate([[maybe_unused]] unsigned globalSpaceIdx,
+                             [[maybe_unused]] const FluidState& fs) const
+    { return 0.0; }
+
+    /*!
      * \brief This method is called after each Newton-Raphson successful iteration.
      *
      * I.e., no exceptions were thrown during the linearization and linear solution

@@ -41,6 +41,8 @@ namespace Opm {
 
 #include <opm/models/blackoil/blackoilproperties.hh>
 
+#include <opm/simulators/linalg/BCRSMatrix.hpp>
+#include <opm/simulators/linalg/BlockVector.hpp>
 #include <opm/simulators/linalg/linalgproperties.hh>
 
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
@@ -58,7 +60,6 @@ namespace Opm {
 #include <opm/simulators/utils/DeferredLogger.hpp>
 
 #include <dune/common/fmatrix.hh>
-#include <dune/istl/bcrsmatrix.hh>
 #include <dune/istl/matrixmatrix.hh>
 
 #include <opm/material/densead/Evaluation.hpp>
@@ -96,8 +97,8 @@ public:
     using VectorBlockType = Dune::FieldVector<Scalar, Indices::numEq>;
     using MatrixBlockType = Dune::FieldMatrix<Scalar, Indices::numEq, Indices::numEq>;
     using Eval = typename Base::Eval;
-    using BVector = Dune::BlockVector<VectorBlockType>;
-    using PressureMatrix = Dune::BCRSMatrix<Opm::MatrixBlock<Scalar, 1, 1>>;
+    using BVector = Opm::BlockVector<VectorBlockType>;
+    using PressureMatrix = Opm::BCRSMatrix<Opm::MatrixBlock<Scalar, 1, 1>>;
 
     using WellStateType = WellState<Scalar, IndexTraits>;
     using SingleWellStateType = SingleWellState<Scalar, IndexTraits>;
@@ -388,6 +389,30 @@ public:
                                      WellStateType& well_state,
                                      DeferredLogger& deferred_logger) const;
 
+    //! \brief Stop the well and solve it with zero rate.
+    //!
+    //! Used for wells that can not be solved. Afterwards the surface and reservoir rates of the
+    //! well are zero, so that the well does not contribute to the group rates. For a multisegment
+    //! well the rates of the top segment are zero as well, the flow in the other segments is kept.
+    //! If the solve threw, or left a state that is not finite, the state from before the solve is
+    //! restored and the well is reset with resetStoppedWell(). A stopped well is still part of the
+    //! reservoir equations through its connections.
+    void stopWellAndSolveWithZeroRate(const Simulator& simulator,
+                                      const double dt,
+                                      const GroupStateHelperType& groupStateHelper,
+                                      WellStateType& well_state);
+
+    //! \brief Make a stopped well consistent after the solve with zero rate failed.
+    //!
+    //! Sets the surface, segment and reservoir rates of the well to zero, updates the primary variables from the well
+    //! state and assembles the well equations of the stopped well. The residuals,
+    //! connection rates and linearization that are used in the convergence check and
+    //! in the reservoir equations are then consistent with the well state.
+    void resetStoppedWell(const Simulator& simulator,
+                          const double dt,
+                          const GroupStateHelperType& groupStateHelper,
+                          WellStateType& well_state);
+
     void solveWellEquation(const Simulator& simulator,
                            const GroupStateHelperType& groupStateHelper,
                            WellStateType& well_state);
@@ -395,6 +420,20 @@ public:
     const std::vector<RateVector>& connectionRates() const
     {
         return connectionRates_;
+    }
+
+    //! Highest lift gas rate at which the well was stopped as it could not operate in this time step.
+    std::optional<Scalar> maxInoperableAlq() const
+    {
+        return max_inoperable_alq_;
+    }
+
+    //! Record that the well could not operate with lift gas rate alq.
+    void recordInoperableAlq(const Scalar alq)
+    {
+        if (!max_inoperable_alq_ || alq > *max_inoperable_alq_) {
+            max_inoperable_alq_ = alq;
+        }
     }
 
     void updateConnectionDFactor(const Simulator& simulator,
@@ -421,9 +460,9 @@ public:
 
     static constexpr int numResDofs = Indices::numEq;
     static constexpr int numWellDofs = numResDofs + 1;  // NB will fail for for thermal for now
-    using BMatrix = Dune::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numResDofs>>;
-    using CMatrix = Dune::BCRSMatrix<Dune::FieldMatrix<Scalar, numResDofs, numWellDofs>>;
-    using DMatrix = Dune::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numWellDofs>>;
+    using BMatrix = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numResDofs>>;
+    using CMatrix = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar, numResDofs, numWellDofs>>;
+    using DMatrix = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numWellDofs>>;
     using WVector = Dune::BlockVector<Dune::FieldVector<Scalar, numWellDofs>>;
 
     virtual void addBCDMatrix(std::vector<BMatrix>& b_matrices,
@@ -438,6 +477,8 @@ protected:
     bool changed_to_stopped_this_step_ = false;
     bool thp_update_iterations = false;
     int number_of_well_reopenings_{0};
+    // highest lift gas rate at which the well was stopped as it could not operate in this time step
+    std::optional<Scalar> max_inoperable_alq_{};
 
     Scalar wpolymer() const;
     Scalar wfoam() const;

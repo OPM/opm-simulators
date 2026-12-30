@@ -76,7 +76,6 @@ echo "--- Running test ---"
 timeout "$TIMEOUT_SECONDS" \
     "$MPI_LAUNCHER" -np 1 "$FLOW_BINARY" \
     RC_MASTER.DATA \
-    --parsing-strictness=low \
     --output-dir=. \
     2>&1
 

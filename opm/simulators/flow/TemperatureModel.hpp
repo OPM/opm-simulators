@@ -31,6 +31,8 @@
 #include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/common/utility/gpuDecorators.hpp>
 
+#include <opm/input/eclipse/Schedule/Source.hpp>
+
 #include <opm/models/parallel/gridcommhandles.hh>
 #include <opm/models/utils/propertysystem.hh>
 
@@ -691,6 +693,18 @@ protected:
             }
         }
 
+        // Aquifer and SOURCE terms
+        {
+            OPM_TIMEBLOCK(TemperatureModel_assembleEquations_sources);
+            const auto& source = simulator_.vanguard().schedule()[simulator_.problem().episodeIndex()].source();
+            #ifdef _OPENMP
+            #pragma omp parallel for
+            #endif
+            for (unsigned globI = 0; globI < numCells; ++globI) {
+                this->assembleEquationSource(globI, source);
+            }
+        }
+
         // For standard ilu0 we need to set the overlapping cells to identity. But since we use "paroverilu0"
         // here this is not needed.
         //       if (simulator_.gridView().comm().size() > 1) {
@@ -751,6 +765,46 @@ protected:
                 *diagMatAddress_[globI] += bMat;
             }
         }
+    }
+
+    /// Add the heat of the aquifers and of the SOURCE records to the equation of
+    /// a cell, with its derivative with respect to the temperature of the cell.
+    ///
+    /// \param[in] globI Cell.
+    /// \param[in] source SOURCE records of the report step.
+    void assembleEquationSource(const unsigned globI, const Source& source)
+    {
+        const auto& cellFs = intQuants_[globI].fluidStateTemp();
+        Evaluation rate = simulator_.problem().aquiferModel().cachedConnectionHeatRate(globI, cellFs);
+
+        std::array<int,3> ijk;
+        simulator_.vanguard().cartesianCoordinate(globI, ijk);
+        if (source.hasSource(ijk)) {
+            for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++ phaseIdx) {
+                if (!FluidSystem::phaseIsActive(phaseIdx)) {
+                    continue;
+                }
+                const auto component = phaseIdx == waterPhaseIdx ? SourceComponent::WATER
+                    : phaseIdx == oilPhaseIdx ? SourceComponent::OIL : SourceComponent::GAS;
+                if (const auto hrate = source.hrate(ijk, component)) {
+                    rate += *hrate;
+                    continue;
+                }
+                auto fs = cellFs;
+                // if temperature is not set, use cell temperature as default
+                if (const auto temperature = source.temperature(ijk, component)) {
+                    fs.setTemperature(*temperature);
+                }
+                const Scalar mass_rate = source.rate(ijk, component);
+                rate += FluidSystem::enthalpy(fs, phaseIdx, fs.pvtRegionIndex()) * mass_rate;
+            }
+        }
+
+        rate *= scalingFactor_;
+        this->energyVector_[globI] -= getValue(rate);
+        MatrixBlockTemp bMat;
+        bMat[0][0] = -rate.derivative(temperatureIdx);
+        *diagMatAddress_[globI] += bMat;
     }
 
     template<class Well, class SingleWellState>

@@ -35,6 +35,9 @@
 #include <opm/simulators/utils/MPISerializer.hpp>
 #endif
 
+#include <set>
+#include <string>
+
 namespace Opm {
 
 template<typename TypeTag>
@@ -97,8 +100,10 @@ maybeDoGasLiftOptimize(const Simulator& simulator,
             wellState,
             groupState,
             simulator.vanguard().grid().comm(),
-            this->glift_debug
+            this->glift_debug,
+            simulator.problem().wellModel().groupStateHelper()
         };
+        group_info.setStoppedWells(stoppedWellsNeedingLiftGas(well_container, wellState));
         group_info.initialize();
 
         gasLiftOptimizationStage1(simulator,
@@ -300,6 +305,24 @@ initGliftEclWellMap(const std::vector<WellInterfacePtr>& well_container,
     for (const auto& well : well_container) {
         ecl_well_map.try_emplace(well->name(), &well->wellEcl(), well->indexOfWell());
     }
+}
+
+template<typename TypeTag>
+std::set<std::string>
+BlackoilWellModelGasLift<TypeTag>::
+stoppedWellsNeedingLiftGas(const std::vector<WellInterfacePtr>& well_container,
+                           const WellStateType& well_state)
+{
+    std::set<std::string> wells;
+    for (const auto& well : well_container) {
+        const auto inoperable_alq = well->maxInoperableAlq();
+        if (well->wellIsStopped() && inoperable_alq &&
+            well_state.well(well->indexOfWell()).alq_state.get() <= *inoperable_alq)
+        {
+            wells.insert(well->name());
+        }
+    }
+    return wells;
 }
 
 template<typename TypeTag>

@@ -250,6 +250,19 @@ assembleZFracEq(const EvalWell& cq_s_zfrac_effective,
     }
 }
 
+template<class FluidSystem, class Indices>
+void StandardWellAssemble<FluidSystem,Indices>::
+assembleEnergyEq(const EvalWell& energy_rate_effective,
+                 const int cell_idx,
+                 const int numWellEq,
+                 StandardWellEquationsType& eqns1) const
+{
+    StandardWellEquationAccess eqns(eqns1);
+    for (int pvIdx = 0; pvIdx < numWellEq; ++pvIdx) {
+        eqns.C()[0][cell_idx][pvIdx][Indices::contiEnergyEqIdx] -= energy_rate_effective.derivative(pvIdx+Indices::numEq);
+    }
+}
+
 #include <opm/simulators/utils/InstantiationIndicesMacros.hpp>
 
 INSTANTIATE_TYPE_INDICES(StandardWellAssemble, double)

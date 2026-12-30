@@ -73,6 +73,7 @@
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/ParallelSerialization.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 #include <opm/simulators/utils/satfunc/RelpermDiagnostics.hpp>
 
 #include <opm/utility/CopyablePtr.hpp>
@@ -80,6 +81,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -174,7 +176,8 @@ protected:
     using TemperatureModel = GetPropType<TypeTag, Properties::TemperatureModel>;
     using TracerModel = GetPropType<TypeTag, Properties::TracerModel>;
     using DirectionalMobilityPtr = Utility::CopyablePtr<DirectionalMobility<TypeTag>>;
-    using ModuleParams = BlackoilModuleParams<ConvectiveMixingModuleParam<Scalar>>;
+    using ModuleParams = BlackoilModuleParams<ConvectiveMixingModuleParam<Scalar>,
+                                              DualPorosityGravityDrainageParam<Scalar>>;
 
 public:
 
@@ -267,6 +270,8 @@ public:
             this->enableDriftCompensationTemp_ = Parameters::Get<Parameters::EnableDriftCompensationTemp>();
         }
 
+        moduleParams_.saturationWeightedDensity
+            = Parameters::Get<Parameters::SaturationWeightedDensity>();
     }
 
     virtual ~FlowProblem() = default;
@@ -382,6 +387,7 @@ public:
     virtual void beginTimeStep()
     {
         OPM_TIMEBLOCK(beginTimeStep);
+        PrePostTimings::Scope pre_post_scope(PrePostTimings::BeginTimeStep);
         const int episodeIdx = this->episodeIndex();
         const int timeStepSize = this->simulator().timeStepSize();
 
@@ -407,7 +413,10 @@ public:
             this->model().linearizer().updateBoundaryConditionData();
         }
 
-        wellModel_.beginTimeStep();
+        {
+            PrePostTimings::Scope well_scope(PrePostTimings::WellBeginStep);
+            wellModel_.beginTimeStep();
+        }
         aquiferModel_.beginTimeStep();
         tracerModel_.beginTimeStep();
         temperatureModel_.beginTimeStep();
@@ -485,7 +494,10 @@ public:
         auto& simulator = this->simulator();
         simulator.setTimeStepIndex(simulator.timeStepIndex()+1);
 
-        this->wellModel_.endTimeStep();
+        {
+            PrePostTimings::Scope well_scope(PrePostTimings::WellEndStep);
+            this->wellModel_.endTimeStep();
+        }
         this->aquiferModel_.endTimeStep();
         this->tracerModel_.endTimeStep();
 
@@ -1303,6 +1315,30 @@ public:
         return trans_mult;
     }
 
+    //! \brief Index of the BCCON region applied to the given face of a cell, 0 if none.
+    int boundaryConditionIndex(const unsigned int globalSpaceIdx, const int directionId) const
+    {
+        if (!nonTrivialBoundaryConditions_) {
+            return 0;
+        }
+        return bcindex_(FaceDir::FromIntersectionIndex(directionId))[globalSpaceIdx];
+    }
+
+    //! \brief Temperature of the BCPROP record applied to the given face of a cell, none if
+    //!        there is no record or if it has no temperature.
+    std::optional<double> boundaryTemperature(const unsigned int globalSpaceIdx, const int directionId) const
+    {
+        const int index = this->boundaryConditionIndex(globalSpaceIdx, directionId);
+        if (index == 0) {
+            return std::nullopt;
+        }
+        const auto& bcstate = this->simulator().vanguard().schedule()[this->episodeIndex()].bcstate;
+        if (bcstate.size() == 0) {
+            return std::nullopt;
+        }
+        return bcstate[index].temperature;
+    }
+
     std::pair<BCType, RateVector> boundaryCondition(const unsigned int globalSpaceIdx, const int directionId) const
     {
         OPM_TIMEBLOCK_LOCAL(boundaryCondition, Subsystem::Assembly);
@@ -1352,7 +1388,8 @@ public:
             throw std::logic_error("you need to specify the component when RATE type is set in BC");
             break;
         }
-        //TODO add support for enthalpy rate
+        // The heat of this rate depends on the state of the cell and is added
+        // with the boundary flux.
         return {bc.bctype, rate};
     }
 
@@ -1541,12 +1578,13 @@ protected:
         const auto& vanguard = this->simulator().vanguard();
         std::size_t numGridDof = primaryVars.size();
         OPM_BEGIN_PARALLEL_TRY_CATCH();
+        model.prepareHostIntensiveQuantities(/*timeIdx=*/0);
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
         for (unsigned dofIdx = 0; dofIdx < numGridDof; ++dofIdx) {
-                const auto& iq = model.intensiveQuantities(dofIdx, /*timeIdx=*/ 0);
-                func(dofIdx, iq);
+            const auto& iq = model.intensiveQuantities(dofIdx, /*timeIdx=*/ 0);
+            func(dofIdx, iq);
         }
         OPM_END_PARALLEL_TRY_CATCH(failureMsg, vanguard.grid().comm());
     }
@@ -1704,6 +1742,8 @@ protected:
         // fluid-matrix interactions (saturation functions; relperm/capillary pressure)
         materialLawManager_ = std::make_shared<EclMaterialLawManager>();
         materialLawManager_->initFromState(eclState);
+        materialLawManager_->setSwatinitScaleUpAtConnate
+            (Parameters::Get<Parameters::SwatinitPcScaleUpAtConnate>());
         materialLawManager_->initParamsForElements(eclState, this->model().numGridDof(),
                                                    this-> template fieldPropIntTypeOnLeafAssigner_<int>(),
                                                    this-> lookupIdxOnLevelZeroAssigner_());

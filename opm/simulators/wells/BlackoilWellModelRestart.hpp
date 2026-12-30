@@ -53,15 +53,31 @@ public:
     {}
 
     //! \brief Loads guide rates from restart structures.
+    //! \param report_step Report step index
+    //! \param target Guide rate targets
+    //! \param rst_wells Well start data
+    //! \param last_update Time of the last general guide rate update, in
+    //!                    seconds since the start of the simulation.  Given
+    //!                    to all restored guide rate values.
+    //! \param guide_rate Guide rates
     void loadRestartGuideRates(const int                    report_step,
                                const GuideRateModel::Target target,
                                const data::Wells&           rst_wells,
+                               const double                 last_update,
                                GuideRate&                   guide_rate) const;
 
     //! \brief Loads guide rates from restart structures.
+    //! \param report_step Report step index
+    //! \param config Guide rate config
+    //! \param rst_groups Restart group data
+    //! \param last_update Time of the last general guide rate update, in
+    //!                    seconds since the start of the simulation.  Given
+    //!                    to all restored guide rate values.
+    //! \param guide_rate Guide rates
     void loadRestartGuideRates(const int                                     report_step,
                                const GuideRateConfig&                        config,
                                const std::map<std::string, data::GroupData>& rst_groups,
+                               const double                                  last_update,
                                GuideRate&                                    guide_rate) const;
 
     //! \brief Loads well data from restart structures.

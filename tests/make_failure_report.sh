@@ -48,6 +48,25 @@ do
     # The parallel run's results are in mpi/ below the serial run's
     result_path=$RESULT_DIR/tests/results/parallel/$binary+$test_name
     JOBLIST+="-r $result_path/$file_name -s $result_path/mpi/$file_name -c ${test_name}_parallel -o plot -t Serial -u Parallel\\n"
+  elif grep -q -E "compareRescoupFiles" <<< $failed_test
+  then
+    failed_test=$(echo "${failed_test}" | sed -e 's/.*://')
+    # Extract test properties
+    binary=$(awk -v test="${failed_test}" -v prop="SIMULATOR" -f ${SOURCE_DIR}/getprop.awk $RESULT_DIR/CTestTestfile.cmake)
+    dir_name=$(awk -v test="${failed_test}" -v prop="DIRNAME" -f ${SOURCE_DIR}/getprop.awk $RESULT_DIR/CTestTestfile.cmake)
+    file_names=$(awk -v test="${failed_test}" -v prop="FILENAMES" -f ${SOURCE_DIR}/getprop.awk $RESULT_DIR/CTestTestfile.cmake)
+    test_name=$(awk -v test="${failed_test}" -v prop="TESTNAME" -f ${SOURCE_DIR}/getprop.awk $RESULT_DIR/CTestTestfile.cmake)
+    ref_sim=$(awk -v test="${failed_test}" -v prop="REFERENCE_SIMULATOR" -f ${SOURCE_DIR}/getprop.awk $RESULT_DIR/CTestTestfile.cmake)
+    ref_subdir=$(awk -v test="${failed_test}" -v prop="REFERENCE_SUBDIR" -f ${SOURCE_DIR}/getprop.awk $RESULT_DIR/CTestTestfile.cmake)
+    # A coupled run writes the results of the master and of every slave into
+    # one directory, and their reference files are in one directory too.
+    # Plot each of them in a report of its own.
+    ref_path=$OPM_TESTS_ROOT/${dir_name}/opm-simulation-reference/${ref_sim:-$binary}${ref_subdir:+/$ref_subdir}
+    result_path=$RESULT_DIR/tests/results/$binary+$test_name
+    for name in ${file_names//;/ }
+    do
+      JOBLIST+="-r $ref_path/$name -s $result_path/$name -c ${test_name}_${name} -o plot\\n"
+    done
   fi
 done
 

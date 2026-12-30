@@ -63,6 +63,7 @@
 
 #include <opm/simulators/linalg/linalgparameters.hh>
 #include <opm/simulators/linalg/nullborderlistmanager.hh>
+#include <opm/simulators/linalg/BlockVector.hpp>
 
 #include <algorithm>
 #include <array>
@@ -171,14 +172,14 @@ struct Constraints<TypeTag, TTag::FvBaseDiscretization>
  */
 template<class TypeTag>
 struct ElementEqVector<TypeTag, TTag::FvBaseDiscretization>
-{ using type = Dune::BlockVector<GetPropType<TypeTag, Properties::EqVector>>; };
+{ using type = Opm::BlockVector<GetPropType<TypeTag, Properties::EqVector>>; };
 
 /*!
  * \brief The type for storing a residual for the whole grid.
  */
 template<class TypeTag>
 struct GlobalEqVector<TypeTag, TTag::FvBaseDiscretization>
-{ using type = Dune::BlockVector<GetPropType<TypeTag, Properties::EqVector>>; };
+{ using type = Opm::BlockVector<GetPropType<TypeTag, Properties::EqVector>>; };
 
 /*!
  * \brief An object representing a local set of primary variables.
@@ -192,7 +193,7 @@ struct PrimaryVariables<TypeTag, TTag::FvBaseDiscretization>
  */
 template<class TypeTag>
 struct SolutionVector<TypeTag, TTag::FvBaseDiscretization>
-{ using type = Dune::BlockVector<GetPropType<TypeTag, Properties::PrimaryVariables>>; };
+{ using type = Opm::BlockVector<GetPropType<TypeTag, Properties::PrimaryVariables>>; };
 
 /*!
  * \brief The class representing intensive quantities.
@@ -1095,6 +1096,7 @@ private:
     template<class Callback>
     void forEachStorageTerm(const unsigned timeIdx, Callback&& callback) const
     {
+        asImp_().prepareHostIntensiveQuantities(timeIdx);
         ThreadedEntityIterator<GridView, /*codim=*/0> threadedElemIt(gridView_);
 #ifdef _OPENMP
 #pragma omp parallel
@@ -1279,6 +1281,9 @@ public:
      */
     Scalar gridTotalVolume() const
     { return gridTotalVolume_; }
+
+    void prepareHostIntensiveQuantities(unsigned) const
+    {}
 
     /*!
      * \brief Reference to the solution at a given history index as a block vector.
@@ -1520,7 +1525,7 @@ public:
         // previous time step so that we can start the next
         // update at a physically meaningful solution.
         solution(/*timeIdx=*/0) = solution(/*timeIdx=*/1);
-        invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
+        asImp_().invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
 
 #ifndef NDEBUG
         for (unsigned timeIdx = 0; timeIdx < historySize; ++timeIdx) {

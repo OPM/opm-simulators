@@ -25,6 +25,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include "DisableTestsWithFailingPreconditions.hpp"
+
 #include <opm/simulators/utils/ParallelRegionVariableValues.hpp>
 
 #include <opm/simulators/utils/ParallelRegionsetVariableDescriptor.hpp>
@@ -114,6 +116,7 @@ namespace {
 
     bool init_unit_test_func()
     {
+        Opm::Tests::disableTestsWithFailingPreconditions();
         return true;
     }
 

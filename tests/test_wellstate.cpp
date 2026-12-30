@@ -63,13 +63,17 @@
 #include <opm/input/eclipse/Parser/ParseContext.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <ctime>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 BOOST_GLOBAL_FIXTURE(MPIFixture);
@@ -901,6 +905,172 @@ BOOST_AUTO_TEST_CASE(ReportConnections_LgrGridField_NonLgrWells)
 }
 
 // ---------------------------------------------------------------------
+// Routing of the fracture-routed injection rate (SingleWellState::sum_fracture_rate()
+// and ConnFractureData::injected_rate) to the summary slot of the injected
+// phase: wat_frac, oil_frac or gas_frac.
+
+namespace {
+    // One injector in a two-cell grid with the given phases (RUNSPEC
+    // keywords, one per line) injecting the given phase.
+    Opm::Deck makeInjectorDeck(const std::string& phases, const std::string& injPhase)
+    {
+        return Opm::Parser{}.parseString(std::string{R"(
+RUNSPEC
+)"} + phases + R"(
+METRIC
+DIMENS
+    2 1 1 /
+
+START
+  1 JAN 2000 /
+
+GRID
+DXV
+  2*100 /
+DYV
+  1*100 /
+DZV
+  1*10 /
+DEPTHZ
+  6*1000 /
+PORO
+  2*0.20 /
+PERMX
+  2*100 /
+PERMY
+  2*100 /
+PERMZ
+  2*20 /
+
+SCHEDULE
+WELSPECS
+  'INJ' 'G' 1 1 1000 ')" + injPhase + R"(' /
+/
+COMPDAT
+  'INJ' 1 1 1 1 'OPEN' 1* 100 0.1 /
+/
+WCONINJE
+  'INJ' ')" + injPhase + R"(' 'OPEN' 'RATE' 100 1* 400 /
+/
+
+END
+)");
+    }
+
+    struct FractureRateReport
+    {
+        PhaseUsage pu{};
+        Opm::data::Rates well{};
+        Opm::data::Rates connection{};
+    };
+
+    // Reports the injector after storing a fracture split as
+    // updateWellFractureFlowSplit() does: the injected canonical phase
+    // (-1: not yet determined) and the fracture-routed rate of each
+    // connection.  The well total is the sum over its (single) connection.
+    FractureRateReport reportFractureRates(const std::string& phases,
+                                           const std::string& injPhase,
+                                           const int injectedPhase,
+                                           const double connRate)
+    {
+        const auto setup = Setup { makeInjectorDeck(phases, injPhase) };
+        auto pinfos = std::vector<Opm::ParallelWellInfo<double>>{};
+        auto wstate = buildWellState(setup, 0, pinfos);
+
+        auto& ws = wstate.well("INJ");
+        auto& fracture_data = ws.perf_data.fracture_data;
+        fracture_data.resize(ws.perf_data.size());
+        fracture_data.injected_phase = injectedPhase;
+        std::fill(fracture_data.injected_rate.begin(),
+                  fracture_data.injected_rate.end(), connRate);
+
+        const auto rpt = wstate.report(setup.grid.c_grid()->global_cell,
+                                       [](const int) { return false; });
+
+        const auto& xw = rpt.at("INJ");
+        BOOST_REQUIRE_EQUAL(xw.connections.size(), std::size_t{1});
+
+        return { setup.pu, xw.rates, xw.connections.front().rates };
+    }
+
+    // The expected slot carries the rates.  At well level the fracture
+    // slots of the other active phases are reported as zero, inactive
+    // phases have none; at connection level only the expected slot is set.
+    void checkFractureRateSlot(const FractureRateReport& rpt,
+                               const Opm::data::Rates::opt expected,
+                               const double wellRate,
+                               const double connRate)
+    {
+        const auto slots = std::array {
+            std::pair { Opt::wat_frac, IndexTraits::waterPhaseIdx },
+            std::pair { Opt::oil_frac, IndexTraits::oilPhaseIdx },
+            std::pair { Opt::gas_frac, IndexTraits::gasPhaseIdx },
+        };
+
+        for (const auto& [opt, phase] : slots) {
+            BOOST_TEST_CONTEXT("canonical phase " << phase) {
+                if (opt == expected) {
+                    BOOST_CHECK_CLOSE(rpt.well.get(opt), wellRate, 1.0e-12);
+                    BOOST_CHECK_CLOSE(rpt.connection.get(opt), connRate, 1.0e-12);
+                }
+                else {
+                    if (rpt.pu.phaseIsActive(phase)) {
+                        BOOST_CHECK_EQUAL(rpt.well.get(opt), 0.0);
+                    }
+                    else {
+                        BOOST_CHECK(!rpt.well.has(opt));
+                    }
+                    BOOST_CHECK(!rpt.connection.has(opt));
+                }
+            }
+        }
+    }
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(FractureRate_WaterInjector)
+{
+    const auto rpt = reportFractureRates("OIL\nWATER\nGAS", "WATER",
+                                         IndexTraits::waterPhaseIdx, 2.5);
+    checkFractureRateSlot(rpt, Opm::data::Rates::opt::wat_frac, 2.5, 2.5);
+}
+
+BOOST_AUTO_TEST_CASE(FractureRate_OilInjector)
+{
+    const auto rpt = reportFractureRates("OIL\nWATER\nGAS", "OIL",
+                                         IndexTraits::oilPhaseIdx, 3.5);
+    checkFractureRateSlot(rpt, Opm::data::Rates::opt::oil_frac, 3.5, 3.5);
+}
+
+BOOST_AUTO_TEST_CASE(FractureRate_GasInjector)
+{
+    const auto rpt = reportFractureRates("OIL\nWATER\nGAS", "GAS",
+                                         IndexTraits::gasPhaseIdx, 4.5e3);
+    checkFractureRateSlot(rpt, Opm::data::Rates::opt::gas_frac, 4.5e3, 4.5e3);
+}
+
+BOOST_AUTO_TEST_CASE(FractureRate_UndeterminedPhaseReportsWater)
+{
+    // No split computed yet (injected_phase == -1): the historical water slot.
+    const auto rpt = reportFractureRates("OIL\nWATER\nGAS", "GAS", -1, 5.5);
+    checkFractureRateSlot(rpt, Opm::data::Rates::opt::wat_frac, 5.5, 5.5);
+}
+
+BOOST_AUTO_TEST_CASE(FractureRate_GasInjector_GasWater)
+{
+    // Gas is active phase 1 here, not its canonical index 2.
+    const auto rpt = reportFractureRates("WATER\nGAS", "GAS",
+                                         IndexTraits::gasPhaseIdx, 6.5e3);
+    checkFractureRateSlot(rpt, Opm::data::Rates::opt::gas_frac, 6.5e3, 6.5e3);
+}
+
+BOOST_AUTO_TEST_CASE(FractureRate_WaterInjector_GasWater)
+{
+    const auto rpt = reportFractureRates("WATER\nGAS", "WATER",
+                                         IndexTraits::waterPhaseIdx, 7.5);
+    checkFractureRateSlot(rpt, Opm::data::Rates::opt::wat_frac, 7.5, 7.5);
+}
+
+// ---------------------------------------------------------------------
 
 //BOOST_AUTO_TEST_CASE(GlobalWellInfo_TEST) {
 //    const Setup setup{ "msw.data" };
@@ -1077,6 +1247,126 @@ BOOST_AUTO_TEST_CASE(TESTSegmentState2) {
         BOOST_CHECK_EQUAL(segments.pressure[i], 1.+(i+1));
 
     BOOST_CHECK_EQUAL( segments.size(), well.getSegments().size() );
+}
+
+// ---------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(SingleWellStateRestoreIfDiverged)
+{
+    // The state of a well is rolled back to a snapshot from before an inner well solve when the solve threw,
+    // or when the state is not finite after the solve. A solve that did not converge but left a finite state
+    // keeps its progress.
+    const Setup setup{ "msw.data" };
+    std::vector<Opm::ParallelWellInfo<double>> pinfo;
+    auto wstate = buildWellState(setup, 0, pinfo);
+    auto snapshot = wstate.well("PROD01");
+    snapshot.primaryvar.assign(4 * snapshot.segments.size(), 1.0);
+    snapshot.production_cmode = Opm::Well::ProducerCMode::ORAT;
+    BOOST_REQUIRE(!snapshot.surface_rates.empty());
+    BOOST_REQUIRE(!snapshot.segments.rates.empty());
+    BOOST_REQUIRE(!snapshot.segments.pressure.empty());
+
+    // The state after the solve: the iterations changed the control, rates, pressures and primary variables.
+    const auto iterate = [&snapshot]()
+    {
+        auto ws = snapshot;
+        ws.production_cmode = Opm::Well::ProducerCMode::BHP;
+        ws.bhp += 1.0e5;
+        ws.thp += 1.0e5;
+        for (auto& rate : ws.surface_rates) { rate -= 1.0; }
+        for (auto& rate : ws.segments.rates) { rate -= 1.0; }
+        for (auto& pressure : ws.segments.pressure) { pressure += 1.0e5; }
+        for (auto& value : ws.primaryvar) { value += 0.5; }
+        return ws;
+    };
+
+    // an unconverged solve with a finite state keeps its progress
+    {
+        auto ws = iterate();
+        const auto progress = ws;
+        BOOST_REQUIRE(!(progress == snapshot));
+        BOOST_CHECK(!ws.restoreIfDiverged(snapshot, /*solve_threw=*/false));
+        BOOST_CHECK(ws == progress);
+        BOOST_CHECK(ws.production_cmode == Opm::Well::ProducerCMode::BHP);
+    }
+
+    // so does a state with huge, but finite, values
+    {
+        auto ws = iterate();
+        ws.bhp = 1.0e30;
+        ws.segments.rates[0] = -1.0e30;
+        ws.primaryvar[0] = 1.0e30;
+        const auto huge = ws;
+        BOOST_CHECK(!ws.restoreIfDiverged(snapshot, false));
+        BOOST_CHECK(ws == huge);
+    }
+
+    // an unchanged state is not restored
+    {
+        auto ws = snapshot;
+        BOOST_CHECK(!ws.restoreIfDiverged(snapshot, false));
+        BOOST_CHECK(ws == snapshot);
+    }
+
+    // a solve that threw restores the complete state, also if the state is finite
+    {
+        auto ws = iterate();
+        BOOST_CHECK(ws.restoreIfDiverged(snapshot, /*solve_threw=*/true));
+        BOOST_CHECK(ws == snapshot);
+        BOOST_CHECK(ws.production_cmode == Opm::Well::ProducerCMode::ORAT);
+    }
+
+    // a state that is not finite is restored completely, also when the solve did not throw
+    // (for instance if it was reported as converged)
+    const auto check_restored = [&](const auto& poison)
+    {
+        for (const double bad : {std::numeric_limits<double>::quiet_NaN(),
+                                 std::numeric_limits<double>::infinity(),
+                                 -std::numeric_limits<double>::infinity()}) {
+            auto ws = iterate();
+            poison(ws, bad);
+            BOOST_CHECK(ws.restoreIfDiverged(snapshot, /*solve_threw=*/false));
+            BOOST_CHECK(ws == snapshot);
+        }
+    };
+    check_restored([](auto& ws, const double v) { ws.bhp = v; });
+    check_restored([](auto& ws, const double v) { ws.thp = v; });
+    check_restored([](auto& ws, const double v) { ws.surface_rates.back() = v; });
+    check_restored([](auto& ws, const double v) { ws.segments.rates.back() = v; });
+    check_restored([](auto& ws, const double v) { ws.segments.pressure.back() = v; });
+    check_restored([](auto& ws, const double v) { ws.primaryvar.back() = v; });
+}
+
+// ---------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(SingleWellStateRestoreIfDivergedNonFiniteSnapshot)
+{
+    // If the snapshot from before the solve is itself not finite, the rollback restores that state
+    // and reports a restore. The restored state is then still not finite, so anything that follows
+    // the rollback (e.g. updating the primary variables from the BHP, which throws NumericalProblem
+    // for a non-finite BHP) has to cope with it. WellInterface::iterateWellEquations guards for this.
+    const Setup setup{ "msw.data" };
+    std::vector<Opm::ParallelWellInfo<double>> pinfo;
+    auto wstate = buildWellState(setup, 0, pinfo);
+    auto snapshot = wstate.well("PROD01");
+    snapshot.primaryvar.assign(4 * snapshot.segments.size(), 1.0);
+    snapshot.bhp = std::numeric_limits<double>::quiet_NaN();
+
+    // a solve that threw
+    {
+        auto ws = wstate.well("PROD01");
+        ws.primaryvar.assign(4 * ws.segments.size(), 1.0);
+        BOOST_CHECK(ws.restoreIfDiverged(snapshot, /*solve_threw=*/true));
+        BOOST_CHECK(std::isnan(ws.bhp));
+    }
+
+    // a non-finite state after a solve that did not throw
+    {
+        auto ws = snapshot;
+        ws.bhp = std::numeric_limits<double>::infinity();
+        BOOST_CHECK(ws.restoreIfDiverged(snapshot, /*solve_threw=*/false));
+        BOOST_CHECK(std::isnan(ws.bhp));
+    }
 }
 
 // ---------------------------------------------------------------------

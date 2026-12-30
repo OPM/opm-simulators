@@ -55,6 +55,7 @@
 #include <opm/simulators/flow/EclGenericWriter.hpp>
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 
 #if HAVE_MPI
 #include <opm/simulators/utils/MPISerializer.hpp>
@@ -581,6 +582,13 @@ computeTrans_(const std::vector<std::unordered_map<int,int>>&  levelCartToLevelC
                 continue;
             }
 
+            if (isDualPorosityTwin_(computeLevelCartDims(0), originCartIdxIn, originCartIdxOut)) {
+                // The matrix-fracture coupling is always an NNC for the
+                // purpose of file output — the twin cells are neighbours
+                // only in the doubled Cartesian bookkeeping.
+                continue;
+            }
+
             const auto minLevelCartIdx = std::min(levelCartIdxIn, levelCartIdxOut);
             const auto maxLevelCartIdx = std::max(levelCartIdxIn, levelCartIdxOut);
 
@@ -628,6 +636,16 @@ isCartesianNeighbour_(const std::array<int,3>& levelCartDims,
     return (diff == 1)
         || (diff == levelCartDims[0])
         || (diff == (levelCartDims[0] * levelCartDims[1]));
+}
+
+template<class Grid, class EquilGrid, class GridView, class ElementMapper, class Scalar>
+bool
+EclGenericWriter<Grid,EquilGrid,GridView,ElementMapper,Scalar>::
+isDualPorosityTwin_(const std::array<int,3>& cartDims,
+                    const std::size_t cartIdx1, const std::size_t cartIdx2) const
+{
+    return this->eclState_.runspec().porosityModel().dualContinuum()
+        && details::isTwinPair(cartDims, cartIdx1, cartIdx2);
 }
 
 template<class Grid, class EquilGrid, class GridView, class ElementMapper, class Scalar>
@@ -880,7 +898,8 @@ exportNncStructure_(const std::vector<std::unordered_map<int,int>>& levelCartToL
         assert (entry.cell2 >= entry.cell1);
 
         if (! isCartesianNeighbour_(level0CartDims, entry.cell1, entry.cell2) ||
-            isNumAquConn_(entry.cell1, entry.cell2))
+            isNumAquConn_(entry.cell1, entry.cell2) ||
+            isDualPorosityTwin_(level0CartDims, entry.cell1, entry.cell2))
         {
             bool foundNncEdit = false;
             auto trans = entry.trans;
@@ -932,8 +951,13 @@ exportNncStructure_(const std::vector<std::unordered_map<int,int>>& levelCartToL
 
             // ECLIPSE ignores NNCs (with EDITNNC/EDITNNCR applied) with
             // small transmissibility values.  Seems like the threshold is
-            // 1.0e-6 in output units.
-            if (std::isnormal(tt) && ! (tt < 1.0e-6)) {
+            // 1.0e-6 in output units.  The matrix-fracture coupling of a
+            // dual-continuum run is not subject to it, the simulator keeps it
+            // whatever its size, and the connections in the output have to be
+            // those of the simulator.
+            if (std::isnormal(tt) &&
+                (isDualPorosityTwin_(level0CartDims, entry.cell1, entry.cell2) || ! (tt < 1.0e-6)))
+            {
                 inputedNnc.emplace_back(entry.cell1, entry.cell2, trans);
             }
         }
@@ -1072,7 +1096,8 @@ evalSummary(const int                                            reportStepNum,
             const InterRegFlowMap&                               interRegFlows,
             SummaryState&                                        summaryState,
             UDQState&                                            udqState,
-            const data::ReservoirCouplingGroupRates*             rcGroupRates)
+            const data::ReservoirCouplingGroupRates*             rcGroupRates,
+            const bool                                           restartOnlyVectors)
 {
     if (collectOnIORank_.isIORank()) {
         const auto& wellData = this->collectOnIORank_.isParallel()
@@ -1112,8 +1137,11 @@ evalSummary(const int                                            reportStepNum,
             .lgr_block_values        = &lgrBlockData
         };
 
-        this->eclIO_->summary()
-            .eval(reportStepNum, curTime, values, summaryState);
+        {
+            PrePostTimings::Scope scope(PrePostTimings::SumEvalSummary);
+            this->eclIO_->summary()
+                .eval(reportStepNum, curTime, values, summaryState, restartOnlyVectors);
+        }
 
         // Off-by-one-fun: The reportStepNum argument corresponds to the
         // report step these results will be written to, whereas the
@@ -1121,6 +1149,7 @@ evalSummary(const int                                            reportStepNum,
         // step we are currently on.
         const auto udq_step = reportStepNum - 1;
 
+        PrePostTimings::Scope scope(PrePostTimings::SumEvalUDQ);
         this->schedule_[udq_step].udq()
             .eval(udq_step,
                   this->schedule_.wellMatcher(udq_step),
@@ -1135,8 +1164,17 @@ evalSummary(const int                                            reportStepNum,
 
 #if HAVE_MPI
     if (collectOnIORank_.isParallel()) {
-        Parallel::MpiSerializer ser(grid_.comm());
-        ser.append(summaryState);
+        PrePostTimings::Scope scope(PrePostTimings::SumEvalBcast);
+        Parallel::MemBcastSerializer ser(grid_.comm());
+        // Only the I/O rank writes restart files and reports, which are
+        // what needs the restart-only values.
+        if (this->lazyRestartSummaryVectors_ && collectOnIORank_.isIORank()) {
+            auto sent = this->eclIO_->summary().withoutRestartOnlyValues(summaryState);
+            ser.append(sent);
+        }
+        else {
+            ser.append(summaryState);
+        }
     }
 #endif
 }

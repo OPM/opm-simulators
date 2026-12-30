@@ -81,6 +81,16 @@ public:
     Scalar transmissibility(unsigned elemIdx1, unsigned elemIdx2) const;
 
     /*!
+     * \brief The twin of each element in the other continuum of a dual-porosity
+     *        run, for the gravity drainage: its element index, or -1 if the
+     *        element has no matrix-fracture coupling on this process.
+     *
+     * Empty unless the run selects a gravity drainage model.
+     */
+    const std::vector<int>& dualPorosityTwins() const
+    { return dualPorosityTwins_; }
+
+    /*!
      * \brief Return the transmissibility for a given boundary segment.
      */
     Scalar transmissibilityBoundary(unsigned elemIdx, unsigned boundaryFaceIdx) const;
@@ -245,7 +255,12 @@ protected:
      *                              cells) as the element at the cartesian index.
      * \return Nothing.
      */
-    void applyNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianToCompressed);
+    ///
+    /// \param cartesianToCompressed Cartesian to compressed index mapping.
+    /// \param reportDroppedTwins True to report the matrix-fracture couplings dropped for an inactive
+    ///                           twin; collective, as the count is summed over the processes.
+    void applyNncToGridTrans_(const std::unordered_map<std::size_t,int>& cartesianToCompressed,
+                              bool reportDroppedTwins);
 
     /// \brief Applies the previous calculate transmissibilities to the NNCs created via PINCH
     ///
@@ -271,6 +286,8 @@ protected:
     void extractPermeability_();
 
     void extractPermeability_(const std::function<unsigned int(unsigned int)>& map);
+
+    void applyDualPorosityPermScaling_(const std::function<unsigned int(unsigned int)>& map);
 
     void extractPorosity_();
 
@@ -310,9 +327,15 @@ protected:
     bool gridJoins_(unsigned elemIdx1, unsigned elemIdx2) const;
 
     std::vector<DimMatrix> permeability_;
+    // dual porosity: the factor the permeability of each element was scaled with (the fracture
+    // porosity), empty when the scaling is not active
+    std::vector<Scalar> fracturePermeabilityScale_;
     std::vector<Scalar> porosity_;
     std::vector<Scalar> dispersion_;
     std::unordered_map<std::uint64_t, Scalar> trans_;
+    //! The twin element of each element, -1 if none, for the dual-porosity
+    //! gravity drainage.
+    std::vector<int> dualPorosityTwins_;
     const EclipseState& eclState_;
     const GridView& gridView_;
     const CartesianIndexMapper& cartMapper_;
@@ -340,6 +363,12 @@ namespace details {
     std::uint64_t isId(std::uint32_t elemIdx1, std::uint32_t elemIdx2);
     std::pair<std::uint32_t, std::uint32_t> isIdReverse(const std::uint64_t& id);
     std::uint64_t directionalIsId(std::uint32_t elemIdx1, std::uint32_t elemIdx2);
+
+    // The rule of a dual-continuum grid for the Cartesian indices: the first half of them is the
+    // matrix, the second half the fracture, and a cell and its twin are half the range apart.
+    // It needs the Cartesian dimensions only, so it is available on every process.
+    bool isFractureCell(const std::array<int,3>& cartDims, std::size_t cartIdx);
+    bool isTwinPair(const std::array<int,3>& cartDims, std::size_t cartIdx1, std::size_t cartIdx2);
 }
 
 } // namespace Opm

@@ -31,7 +31,21 @@
 
 #include <fmt/format.h>
 
+#include <optional>
 #include <stdexcept>
+#include <utility>
+
+namespace Opm::Concepts
+{
+
+// Black-oil fluid systems name a primary component for each phase. Aquifer
+// inflow is added to the equation of that component.
+template <class FluidSystem>
+concept HasBlackoilComponents = requires {
+    FluidSystem::canonicalToActiveCompIdx(FluidSystem::solventComponentIndex(0u));
+};
+
+} // namespace Opm::Concepts
 
 namespace Opm
 {
@@ -44,14 +58,23 @@ public:
     using RateVector = GetPropType<TypeTag, Properties::RateVector>;
     using Simulator = GetPropType<TypeTag, Properties::Simulator>;
     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+    using Evaluation = GetPropType<TypeTag, Properties::Evaluation>;
+    using IntensiveQuantities = GetPropType<TypeTag, Properties::IntensiveQuantities>;
 
     // Constructor
     AquiferInterface(int aqID,
                      const Simulator& simulator)
         : aquiferID_(aqID)
         , simulator_(simulator)
-        , activeCompIdx_(resolveActiveCompIdx_())
     {
+        const auto phaseIdx = this->phaseIdx_();
+
+        if (! FluidSystem::phaseIsActive(phaseIdx)) {
+            OPM_THROW(std::logic_error,
+                      fmt::format("Aquifer {} needs an active {} phase",
+                                  this->aquiferID_,
+                                  FluidSystem::phaseName(phaseIdx)));
+        }
     }
 
     // Destructor
@@ -90,9 +113,45 @@ public:
         return Scalar{0};
     }
 
+    /// Heat carried by the flow of the last flow Newton iteration, positive into
+    /// the cell (sequential temperature equation only).  Water that enters has the
+    /// temperature of the aquifer, or of the cell if the aquifer has none.
+    ///
+    /// The rate is the one that addToSource() stored, so this must be called after
+    /// addToSource() of the last iteration.
+    ///
+    /// \param[in] cellIdx Cell.
+    /// \param[in] fs Fluid state of the cell.
+    /// \return Heat per unit time, positive into the cell.
+    template <class FluidState>
+    typename FluidState::ValueType
+    cachedConnectionHeatRate(const unsigned cellIdx, FluidState fs) const
+    {
+        const auto [inflow, temperature] = this->cachedConnectionInflow_(cellIdx);
+        const auto phaseIdx = this->phaseIdx_();
+        if (temperature.has_value() && inflow > 0) {
+            fs.setTemperature(*temperature);
+            fs.setEnthalpy(phaseIdx, FluidSystem::enthalpy(fs, phaseIdx, fs.pvtRegionIndex()));
+        }
+
+        return fs.enthalpy(phaseIdx)
+            * (inflow * FluidSystem::referenceDensity(phaseIdx, fs.pvtRegionIndex()));
+    }
+
     int aquiferID() const { return this->aquiferID_; }
 
 protected:
+    /// Surface volume rate of the last flow Newton iteration, positive into the
+    /// cell, and the temperature of the aquifer if it has one.
+    ///
+    /// \param[in] cellIdx Cell.
+    /// \return Rate and temperature.
+    virtual std::pair<Scalar, std::optional<Scalar>>
+    cachedConnectionInflow_([[maybe_unused]] const unsigned cellIdx) const
+    {
+        return {Scalar{0}, std::nullopt};
+    }
+
     bool co2store_or_h2store_() const
     {
         const auto& rspec = simulator_.vanguard().eclState().runspec();
@@ -115,27 +174,35 @@ protected:
         return FluidSystem::waterPhaseIdx;
     }
 
-    const int aquiferID_{};
-    const Simulator& simulator_;
-
-    // Active component index of the aquifer's phase, for offsetting conti0EqIdx.
-    const int activeCompIdx_{};
-
-private:
-    int resolveActiveCompIdx_() const
+    //! Heat that the flow between the aquifer and a cell carries.
+    //!
+    //! \param[in] inflow Surface volume rate, positive into the cell.
+    //!
+    //! \param[in] intQuants Properties of the cell.
+    //!
+    //! \param[in] temperature Temperature of the aquifer.  Water that enters
+    //!   the cell has the temperature of the cell if this is not given.
+    //!
+    //! \return Heat per unit time, positive into the cell, with its derivatives.
+    Evaluation heatRate_(const Evaluation& inflow,
+                         const IntensiveQuantities& intQuants,
+                         const std::optional<Scalar>& temperature) const
     {
         const auto phaseIdx = this->phaseIdx_();
+        const unsigned pvtRegionIdx = intQuants.pvtRegionIndex();
 
-        if (! FluidSystem::phaseIsActive(phaseIdx)) {
-            OPM_THROW(std::logic_error,
-                      fmt::format("Aquifer {} needs an active {} phase",
-                                  this->aquiferID_,
-                                  FluidSystem::phaseName(phaseIdx)));
+        auto fs = intQuants.fluidState();
+        if (temperature.has_value() && inflow > 0) {
+            fs.setTemperature(*temperature);
+            fs.setEnthalpy(phaseIdx, FluidSystem::enthalpy(fs, phaseIdx, pvtRegionIdx));
         }
 
-        return FluidSystem::canonicalToActiveCompIdx(
-            FluidSystem::solventComponentIndex(phaseIdx));
+        return inflow * fs.enthalpy(phaseIdx)
+            * FluidSystem::referenceDensity(phaseIdx, pvtRegionIdx);
     }
+
+    const int aquiferID_{};
+    const Simulator& simulator_;
 };
 
 } // namespace Opm

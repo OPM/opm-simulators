@@ -59,7 +59,8 @@
 #include <opm/simulators/linalg/gpuistl/GpuView.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuBuffer.hpp>
 #include <opm/simulators/linalg/gpuistl/gpu_smart_pointer.hpp>
-#include <opm/simulators/linalg/gpuistl/detail/gpu_safe_call.hpp>
+
+#include "GpuTestHelpers.hpp"
 
 static constexpr const char* deckString1 =
 "-- =============== RUNSPEC\n"
@@ -123,21 +124,21 @@ using Scalar = typename Opm::MathToolbox<Evaluation>::Scalar;
 
 // checks that we can access value stored as scalar
 template <class IndexTraits>
-__global__ void getReservoirTemperature(Opm::BlackOilFluidSystemNonStatic<double, IndexTraits, Opm::gpuistl::GpuView> fs, double* res)
+__global__ void getReservoirTemperature(Opm::BlackOilFluidSystemNonStatic<double, IndexTraits, Opm::gpuistl::GpuView, Opm::Co2StorePvtApproaches> fs, double* res)
 {
   *res = fs.reservoirTemperature();
 }
 
 // checks that we can access value stored in vectors/buffer/views
 template <class IndexTraits>
-__global__ void getReferenceDensity(Opm::BlackOilFluidSystemNonStatic<double, IndexTraits, Opm::gpuistl::GpuView> fs, double* res)
+__global__ void getReferenceDensity(Opm::BlackOilFluidSystemNonStatic<double, IndexTraits, Opm::gpuistl::GpuView, Opm::Co2StorePvtApproaches> fs, double* res)
 {
   *res = fs.referenceDensity(0, 0);
 }
 
 // check that we can correctly compute values that require using pvt multiplexers
 template <class IndexTraits>
-__global__ void getReferenceDensityFromGasPvt(Opm::BlackOilFluidSystemNonStatic<double, IndexTraits, Opm::gpuistl::GpuView> fs, double* res)
+__global__ void getReferenceDensityFromGasPvt(Opm::BlackOilFluidSystemNonStatic<double, IndexTraits, Opm::gpuistl::GpuView, Opm::Co2StorePvtApproaches> fs, double* res)
 {
   *res = fs.gasPvt().gasReferenceDensity(0);
 }
@@ -155,31 +156,30 @@ BOOST_AUTO_TEST_CASE(BlackOilFluidSystemOnGpu)
 
     auto& dynamicFluidSystem = FluidSystem::getNonStaticInstance();
 
-    auto dynamicGpuFluidSystemBuffer = ::Opm::gpuistl::copy_to_gpu(dynamicFluidSystem);
+    auto dynamicGpuFluidSystemBuffer = ::Opm::gpuistl::copy_to_gpu<Opm::Co2StorePvtApproaches>(dynamicFluidSystem);
     auto dynamicGpuFluidSystemView = ::Opm::gpuistl::make_view(dynamicGpuFluidSystemBuffer);
 
     // create a parameter cache
     using ParamCache = typename FluidSystem::template ParameterCache<Scalar>;
     ParamCache paramCache(1);
-    BOOST_CHECK_EQUAL(paramCache.regionIndex(), 1);
+    BOOST_CHECK_EQUAL(paramCache.pvtRegionIndex(), 1);
     BOOST_CHECK_EQUAL(FluidSystem::numRegions(), 1);
     BOOST_CHECK_EQUAL(FluidSystem::numActivePhases(), 2);
 
-    double GpuComputedVal = 0.0;
-    double* gpuComputedValPtr = nullptr;
-    OPM_GPU_SAFE_CALL(cudaMalloc(&gpuComputedValPtr, sizeof(double)));
-    getReservoirTemperature<<<1, 1>>>(dynamicGpuFluidSystemView, gpuComputedValPtr);
-    OPM_GPU_SAFE_CALL(cudaMemcpy(&GpuComputedVal, gpuComputedValPtr, sizeof(double), cudaMemcpyDeviceToHost));
-    BOOST_CHECK_CLOSE(FluidSystem::reservoirTemperature(), GpuComputedVal, 1e-10);
+    using IndexTraits = typename decltype(dynamicGpuFluidSystemView)::IndexTraitsType;
+    using Opm::gpuistl::test::runSingleThreadKernel;
 
-    getReferenceDensityFromGasPvt<<<1, 1>>>(dynamicGpuFluidSystemView, gpuComputedValPtr);
-    OPM_GPU_SAFE_CALL(cudaMemcpy(&GpuComputedVal, gpuComputedValPtr, sizeof(double), cudaMemcpyDeviceToHost));
-    BOOST_CHECK_CLOSE(FluidSystem::gasPvt().gasReferenceDensity(0), GpuComputedVal, 1e-10);
+    BOOST_CHECK_CLOSE(FluidSystem::reservoirTemperature(),
+                      runSingleThreadKernel(getReservoirTemperature<IndexTraits>, dynamicGpuFluidSystemView),
+                      1e-10);
 
-    getReferenceDensity<<<1, 1>>>(dynamicGpuFluidSystemView, gpuComputedValPtr);
-    OPM_GPU_SAFE_CALL(cudaMemcpy(&GpuComputedVal, gpuComputedValPtr, sizeof(double), cudaMemcpyDeviceToHost));
-    BOOST_CHECK_CLOSE(FluidSystem::referenceDensity(0, 0), GpuComputedVal, 1e-10);
+    BOOST_CHECK_CLOSE(FluidSystem::gasPvt().gasReferenceDensity(0),
+                      runSingleThreadKernel(getReferenceDensityFromGasPvt<IndexTraits>, dynamicGpuFluidSystemView),
+                      1e-10);
+
+    BOOST_CHECK_CLOSE(FluidSystem::referenceDensity(0, 0),
+                      runSingleThreadKernel(getReferenceDensity<IndexTraits>, dynamicGpuFluidSystemView),
+                      1e-10);
 
 
-    OPM_GPU_SAFE_CALL(cudaFree(gpuComputedValPtr));
 }

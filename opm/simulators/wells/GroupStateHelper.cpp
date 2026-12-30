@@ -20,12 +20,16 @@
 #include <config.h>
 #include <opm/simulators/wells/GroupStateHelper.hpp>
 #include <opm/simulators/wells/GroupControlRetention.hpp>
+#include <opm/simulators/wells/SlaveInjectionTarget.hpp>
 
 #include <opm/common/TimingMacros.hpp>
 #include <opm/input/eclipse/Schedule/GasLiftOpt.hpp>
 #include <opm/input/eclipse/Schedule/Group/GConSale.hpp>
 #include <opm/input/eclipse/Schedule/Group/GroupSatelliteInjection.hpp>
 #include <opm/input/eclipse/Schedule/Network/ExtNetwork.hpp>
+#include <opm/input/eclipse/Schedule/ScheduleState.hpp>
+#include <opm/input/eclipse/Schedule/VFPProdTable.hpp>
+#include <opm/input/eclipse/Units/UnitSystem.hpp>
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/input/eclipse/Schedule/ResCoup/ReservoirCouplingInfo.hpp>
@@ -34,9 +38,12 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <functional>
+#include <limits>
 #include <sstream>
 #include <stack>
 #include <set>
@@ -53,6 +60,32 @@ bool hasInjectionTopupControl(const Group::GroupInjectionProperties& injection)
         || (injection.injection_controls & static_cast<int>(Group::InjectionCMode::VREP)) != 0;
 }
 
+bool injectsPhase(const Well& well, const Phase phase)
+{
+    const auto injector_type = well.injectorType();
+    return (phase == Phase::WATER && injector_type == InjectorType::WATER)
+        || (phase == Phase::OIL && injector_type == InjectorType::OIL)
+        || (phase == Phase::GAS && injector_type == InjectorType::GAS);
+}
+
+// True if updateWellRatesFromGroupTargetScale() scales the well's rates.
+// sumGrupControlledInjectionRates() uses it too, so the switch factor and the
+// scaling select the same wells.
+template <typename Scalar, typename IndexTraits>
+bool scaledByGroupTarget(const Well& well,
+                         const SingleWellState<Scalar, IndexTraits>& ws,
+                         const bool is_injector,
+                         const std::optional<Phase> injection_phase)
+{
+    if (well.isInjector() != is_injector || ws.status == Well::Status::SHUT)
+        return false;
+    if (!is_injector)
+        return ws.production_cmode == Well::ProducerCMode::GRUP;
+    if (injection_phase.has_value() && !injectsPhase(well, *injection_phase))
+        return false;
+    return ws.injection_cmode == Well::InjectorCMode::GRUP;
+}
+
 std::string phaseName(const Phase phase)
 {
     switch (phase) {
@@ -65,6 +98,22 @@ std::string phaseName(const Phase phase)
     default:
         return fmt::format("UNKNOWN({})", static_cast<int>(phase));
     }
+}
+
+// The ALQ of a well in SI units.  Without a VFP table the unit of the ALQ is not known to
+// the input, so it is a rate in the input units, as for the summary vector GGLIR.
+template <class Scalar, class IndexTraits>
+Scalar wellALQInSI(const Schedule& schedule,
+                   const ScheduleState& sched_state,
+                   const SummaryState& summary_state,
+                   const Well& well,
+                   const SingleWellState<Scalar, IndexTraits>& ws)
+{
+    const int vfp_table = well.productionControls(summary_state).vfp_table_number;
+    if (!sched_state.vfpprod.has(vfp_table)) {
+        return schedule.getUnits().to_si(UnitSystem::measure::gas_surface_rate, ws.alq_state.get());
+    }
+    return ws.alq_state.get();
 }
 
 } // namespace
@@ -114,7 +163,8 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsInj(const std::strin
                                                                const Phase injection_phase,
                                                                const Scalar efficiency_factor,
                                                                const std::vector<Scalar>& resv_coeff,
-                                                               const bool check_guide_rate) const
+                                                               const bool check_guide_rate,
+                                                               const bool assume_fld_control) const
 {
     // When called for a well ('name' is a well name), 'parent'
     // will be the name of 'group'. But if we recurse, 'name' and
@@ -125,7 +175,8 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsInj(const std::strin
     // of the child of group.
 
     // NOTE: if name is a group, the rates-argument is the portion of the 'full' group rates that
-    // is potentially available for control by an ancestor, i.e. full rates minus reduction rates
+    // is potentially available for control by an ancestor, i.e. full rates minus reduction rates.
+    // If assume_fld_control is true, it is the full group rates.
 
     auto current_group_control = this->groupState().injection_control(group.name(), injection_phase);
 
@@ -144,7 +195,8 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsInj(const std::strin
                                               injection_phase,
                                               efficiency_factor * group.getGroupEfficiencyFactor(),
                                               resv_coeff,
-                                              check_guide_rate);
+                                              check_guide_rate,
+                                              assume_fld_control);
     }
 
     // This can be false for FLD-controlled groups, we must therefore
@@ -165,7 +217,8 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsInj(const std::strin
                                                  &this->guide_rate_,
                                                  this->getInjectionGuideTargetMode(injection_phase),
                                                  /*is_producer=*/false,
-                                                 injection_phase};
+                                                 injection_phase,
+                                                 /*assumed_fld_group=*/assume_fld_control ? name : std::string{}};
 
     auto local_fraction_lambda = [&](const std::string& child) { return fcalc.localFraction(child, name); };
 
@@ -395,7 +448,9 @@ checkGroupProductionConstraints(const Group& group) const
     // has_control() returns false for all modes.
     // This means the loop below does nothing for such groups, which is correct:
     // this function checks for control mode switching (e.g. ORAT→WRAT),
-    // and RC slave groups have only one mode imposed by the master.
+    // and such a group has only one mode, the one imposed by the master.
+    // A slave group with limits of its own in GCONPROD is checked like any other
+    // group, against the limits combined with the master's by the GRUPSLAV flags.
     // The actual target enforcement happens in getProductionGroupTarget()
     // getProductionGroupTarget() via hasMasterProductionTarget().
     for (const auto cmode : {
@@ -472,21 +527,69 @@ getInjectionGroupTarget(
     {
         auto [master_target, master_cmode] =
             this->reservoirCouplingSlave().masterInjectionTarget(group.name(), injection_phase);
-        auto filter = this->getInjectionFilterFlag_(group.name(), injection_phase);
-        using FilterFlag = ReservoirCoupling::GrupSlav::FilterFlag;
-        if (filter == FilterFlag::MAST) {
+        // Under BOTH, a defaulted or missing GCONINJE item must not take part in
+        // the minimum; SALE of a GCONSALE group is a limit of its own.
+        const bool is_sale_mode = injection_phase == Phase::GAS
+            && cmode == Group::InjectionCMode::SALE
+            && this->schedule_[this->report_step_].gconsale().has(group.name());
+        using GroupStateHelpers::InjectionTargetSource;
+        switch (GroupStateHelpers::injectionTargetSource(
+                    this->getInjectionFilterFlag_(group.name(), injection_phase),
+                    group.has_control(injection_phase, cmode), is_sale_mode))
+        {
+        case InjectionTargetSource::Master:
             return master_target;
+        case InjectionTargetSource::MinOfBoth:
+            return std::min(master_target,
+                            this->getInjectionGroupTargetForMode_(
+                                group, injection_phase, resv_coeff, cmode));
+        case InjectionTargetSource::Own:
+            break;
         }
-        if (filter == FilterFlag::BOTH) {
-            Scalar slave_target = this->getInjectionGroupTargetForMode_(
-                group, injection_phase, resv_coeff, cmode);
-            return std::min(master_target, slave_target);
-        }
-        // FilterFlag::SLAV: fall through to non-reservoir coupling logic below
     }
 #endif
 
     return this->getInjectionGroupTargetForMode_(group, injection_phase, resv_coeff, cmode);
+}
+
+template <typename Scalar, typename IndexTraits>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::
+getSalesInjectionTarget(const Group& group) const
+{
+    const int pos = this->phaseToActivePhaseIdx(Phase::GAS);
+    if (pos < 0) {
+        return Scalar{0};
+    }
+
+    const auto& gconsale = this->schedule_[this->report_step_].gconsale();
+    const Scalar sales_target = gconsale.has(group.name())
+        ? static_cast<Scalar>(gconsale.get(group.name(), this->summary_state_).sales_target)
+        : Scalar{0};
+
+    // Gas import and consumption are already included in the REIN rates.
+    const Scalar inj_rate = this->groupState().injection_rein_rates(group.name())[pos]
+        - sales_target;
+    return std::max(inj_rate, Scalar{0});
+}
+
+template <typename Scalar, typename IndexTraits>
+bool
+GroupStateHelper<Scalar, IndexTraits>::
+injectsAtMasterTargetOnly([[maybe_unused]] const Group& group,
+                          [[maybe_unused]] const Phase injection_phase) const
+{
+#ifdef RESERVOIR_COUPLING_ENABLED
+    return this->isReservoirCouplingSlave()
+        && this->reservoirCouplingSlave().hasMasterInjectionTarget(group.name(), injection_phase)
+        // The group's own limit here is its sales target, in SALE.
+        && GroupStateHelpers::injectionTargetSource(
+               this->getInjectionFilterFlag_(group.name(), injection_phase),
+               /*has_inje_control=*/false, /*sale_mode=*/true)
+               == GroupStateHelpers::InjectionTargetSource::Master;
+#else
+    return false;
+#endif
 }
 
 template <typename Scalar, typename IndexTraits>
@@ -510,20 +613,46 @@ getProductionGroupTarget(const Group& group) const
     {
         auto [master_target, master_cmode] =
             this->reservoirCouplingSlave().masterProductionTarget(group.name());
-        // Slave group's cmode should already be updated to the master cmode,
-        // see updateSlaveGroupCmodesFromMaster()
         if (cmode != master_cmode) {
-            OPM_DEFLOG_THROW(std::runtime_error,
-                "Group " + group.name()
-                + " cmode mismatch between slave and master",
-                this->deferredLogger());
+            // The group is controlled on another rate type than the master's target.
+            // This happens when the group has broken one of its rate limits and
+            // has switched to that rate type, see checkGroupProductionConstraints().
+            // That limit is then the target: the limit from the master, the one from
+            // the slave's own GCONPROD, or the smaller of the two, as the GRUPSLAV
+            // flag of that rate type says.
+            if (this->hasOwnProductionTarget_(group, cmode)) {
+                // The slave's own value is the target an uncoupled group would get,
+                // which includes a gas target set by GCONSALE.
+                return this->getEffectiveProductionLimit_(
+                    group.name(), cmode, this->getProductionGroupTargetForMode_(group, cmode));
+            }
+            const auto limit = this->getProductionGroupRateLimit(group, cmode);
+            if (!limit.has_value()) {
+                OPM_DEFLOG_THROW(std::logic_error,
+                    fmt::format("Slave group {} is controlled on {}, but has no limit "
+                                "for that rate type, neither from the master nor from "
+                                "its own GCONPROD. The target from the master is on {}.",
+                                group.name(),
+                                Group::ProductionCMode2String(cmode),
+                                Group::ProductionCMode2String(master_cmode)),
+                    this->deferredLogger());
+            }
+            return *limit;
         }
+        // The group is controlled on the rate type of the master's target, see
+        // updateSlaveGroupCmodesFromMaster()
         auto filter = this->getProductionFilterFlag_(group.name(), master_cmode);
         using FilterFlag = ReservoirCoupling::GrupSlav::FilterFlag;
         if (filter == FilterFlag::MAST) {
             return master_target;
         }
         if (filter == FilterFlag::BOTH) {
+            // Without an active limit of its own for this rate type, nor a gas
+            // target set by GCONSALE, the slave's GCONPROD item must not take part
+            // in the minimum: it is zero when defaulted.
+            if (!this->hasOwnProductionTarget_(group, cmode)) {
+                return master_target;
+            }
             Scalar slave_target = this->getProductionGroupTargetForMode_(group, cmode);
             return std::min(master_target, slave_target);
         }
@@ -541,6 +670,39 @@ getProductionGroupTargetForMode(const Group& group,
                                 const Group::ProductionCMode cmode) const
 {
     return this->getProductionGroupTargetForMode_(group, cmode);
+}
+
+template<typename Scalar, typename IndexTraits>
+std::optional<Scalar>
+GroupStateHelper<Scalar, IndexTraits>::
+getProductionGroupRateLimit(const Group& group,
+                            const Group::ProductionCMode rate_type) const
+{
+    std::optional<Scalar> limit;
+    if (group.has_control(rate_type)) {
+        const auto controls = group.productionControls(this->summaryState());
+        switch (rate_type) {
+        case Group::ProductionCMode::ORAT: limit = controls.oil_target; break;
+        case Group::ProductionCMode::WRAT: limit = controls.water_target; break;
+        case Group::ProductionCMode::GRAT: limit = controls.gas_target; break;
+        case Group::ProductionCMode::LRAT: limit = controls.liquid_target; break;
+        case Group::ProductionCMode::RESV: limit = controls.resv_target; break;
+        default: break;
+        }
+    }
+#ifdef RESERVOIR_COUPLING_ENABLED
+    if (this->isReservoirCouplingSlave()
+        && this->isReservoirCouplingSlaveGroup(group))
+    {
+        // Use "no limit" as the slave-local target when the slave deck has none, so
+        // that the master limit is taken as is for both MAST and BOTH.
+        constexpr Scalar no_limit = std::numeric_limits<Scalar>::max();
+        const Scalar effective = this->getEffectiveProductionLimit_(
+            group.name(), rate_type, limit.value_or(no_limit));
+        limit = (effective < no_limit) ? std::optional<Scalar>{effective} : std::nullopt;
+    }
+#endif
+    return limit;
 }
 
 template<typename Scalar, typename IndexTraits>
@@ -667,6 +829,41 @@ getAutoChokeGroupProductionTargetRate(const Group& bottom_group,
     const Scalar target_rate = std::max(Scalar(0.0), target / efficiencyFactor);
 
     return std::make_pair(target_rate, currentGroupControl);
+}
+
+template <typename Scalar, typename IndexTraits>
+std::pair<std::optional<Scalar>, std::optional<Scalar>>
+GroupStateHelper<Scalar, IndexTraits>::
+getGasLiftGroupLimits(const Group& group) const
+{
+    std::optional<Scalar> max_lift_gas, max_total_gas;
+    const auto& glo = this->schedule_.glo(this->report_step_);
+    if (glo.has_group(group.name())) {
+        const auto& gl_group = glo.group(group.name());
+        // The smaller of the GLIFTOPT and GLIFTLIM limits
+        if (const auto limit = gl_group.lift_gas_limit(); limit.has_value()) {
+            max_lift_gas = static_cast<Scalar>(*limit);
+        }
+        if (gl_group.max_total_gas().has_value()) {
+            max_total_gas = static_cast<Scalar>(*gl_group.max_total_gas());
+        }
+    }
+#ifdef RESERVOIR_COUPLING_ENABLED
+    if (this->isReservoirCouplingSlave() && this->isReservoirCouplingSlaveGroup(group)) {
+        // GLIFTOPT has no GRUPSLAV filter flag, so both the slave's own limit and the
+        // master's apply.
+        if (const auto* limits = this->reservoirCouplingSlave().masterGasLiftLimits(group.name())) {
+            const auto combine = [](std::optional<Scalar>& local, const Scalar master) {
+                if (master >= 0) {
+                    local = local.has_value() ? std::min(*local, master) : master;
+                }
+            };
+            combine(max_lift_gas, limits->max_lift_gas);
+            combine(max_total_gas, limits->max_total_gas);
+        }
+    }
+#endif
+    return {max_lift_gas, max_total_gas};
 }
 
 template <typename Scalar, typename IndexTraits>
@@ -870,7 +1067,8 @@ GroupStateHelper<Scalar, IndexTraits>::getWellGroupTargetProducer(const std::str
     // getProductionGroupTarget() returns the master-imposed target directly from
     // hasMasterProductionTarget() (received via MPI), not from
     // group.productionControls() which reads GCONPROD properties (which will be empty
-    // for such groups). This is correct since the group only has one mode imposed by the master.
+    // for such groups). This is correct since such a group only has one mode, imposed by the
+    // master. A slave group that has switched to a limit of its own gets that limit.
     Scalar orig_target = this->getProductionGroupTarget(group); // current cmode target
     if (target_group_cmode != current_group_cmode) {
         // translate orig_target to target_cmode using "previous" group rate fractions
@@ -1029,6 +1227,20 @@ GroupStateHelper<Scalar, IndexTraits>::phaseToActivePhaseIdx(const Phase phase) 
 }
 
 template <typename Scalar, typename IndexTraits>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::
+reservoirCouplingMasterGroupGasLiftRate([[maybe_unused]] const Group& group,
+                                        [[maybe_unused]] const bool network) const
+{
+#ifdef RESERVOIR_COUPLING_ENABLED
+    if (this->isReservoirCouplingMaster() && this->isReservoirCouplingMasterGroup(group)) {
+        return this->reservoirCouplingMaster().getMasterGroupGasLiftRate(group.name(), network);
+    }
+#endif
+    return 0.0;
+}
+
+template <typename Scalar, typename IndexTraits>
 void
 GroupStateHelper<Scalar, IndexTraits>::setCmodeGroup(const Group& group)
 {
@@ -1125,6 +1337,87 @@ GroupStateHelper<Scalar, IndexTraits>::sumSolventRates(const Group& group, const
             rate += factor * ws.sum_solvent_rates();
         else
             rate -= factor * ws.sum_solvent_rates();
+    }
+    return rate;
+}
+
+template <typename Scalar, typename IndexTraits>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::sumWellGasLiftHeadroom(const Group& group) const
+{
+    const auto& sched_state = this->schedule_[this->report_step_];
+    const auto& glo = this->schedule_.glo(this->report_step_);
+    return this->sumOverGasLiftWells_(
+        group, /*network=*/false,
+        // value: how much more lift gas a well can take
+        /*value=*/[this, &sched_state, &glo](const Well& well_ecl,
+                                             const SingleWellState<Scalar, IndexTraits>& ws) -> Scalar {
+            // A stopped well cannot take more lift gas, and should not attract any share of
+            // the slack of a group limit.
+            if (ws.status != Well::Status::OPEN
+                || !glo.has_well(well_ecl.name()) || !glo.well(well_ecl.name()).use_glo())
+            {
+                return 0.0;
+            }
+            Scalar max_rate = 0.0;
+            if (const auto& rate = glo.well(well_ecl.name()).max_rate(); rate.has_value()) {
+                max_rate = *rate;
+            }
+            else {
+                const int vfp_table = well_ecl.productionControls(this->summary_state_).vfp_table_number;
+                if (sched_state.vfpprod.has(vfp_table)) {
+                    max_rate = sched_state.vfpprod(vfp_table).getALQAxis().back();
+                }
+            }
+            return std::max(max_rate - wellALQInSI(this->schedule_, sched_state, this->summary_state_, well_ecl, ws),
+                            Scalar{0});
+        },
+        // master_value: the headroom the slave reported for a master group
+        /*master_value=*/[this]([[maybe_unused]] const Group& master_group) -> Scalar {
+#ifdef RESERVOIR_COUPLING_ENABLED
+            if (this->isReservoirCouplingMaster()) {
+                return this->reservoirCouplingMaster().getMasterGroupGasLiftHeadroom(master_group.name());
+            }
+#endif
+            return 0.0;
+        });
+}
+
+template <typename Scalar, typename IndexTraits>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::sumWellGasLiftRates(const Group& group,
+                                                          const bool network) const
+{
+    const auto& sched_state = this->schedule_[this->report_step_];
+    Scalar rate = this->sumOverGasLiftWells_(
+        group, network,
+        // value: the lift gas rate of a well
+        /*value=*/[this, &sched_state](const Well& well_ecl,
+                                       const SingleWellState<Scalar, IndexTraits>& ws) {
+            return wellALQInSI(this->schedule_, sched_state, this->summary_state_, well_ecl, ws);
+        },
+        // master_value: the lift gas rate the slave reported for a master group
+        /*master_value=*/[this, network](const Group& master_group) {
+            return this->reservoirCouplingMasterGroupGasLiftRate(master_group, network);
+        });
+    // The lift gas supply of satellite groups (GSATPROD), as in the group ALQ of the gas lift
+    // optimization and in GGLIR.  The network (NODEPROP item 4) counts it too, see
+    // NetworkPressureComputation::addGasLiftGas().  Only obtained once (on rank 0), see
+    // sumOverGasLiftWells_().
+    if (this->isRank0()) {
+        std::function<Scalar(const Group&)> satellite_lift_gas = [&](const Group& g) -> Scalar {
+            if (this->isReservoirCouplingMasterGroup(g)) {
+                return Scalar{0};
+            }
+            Scalar sum = this->satelliteProductionRate_(sched_state, g, GSatProd::Rate::GLift,
+                                                        /*res_rates=*/false);
+            for (const std::string& group_name : g.groups()) {
+                const auto& child = this->schedule_.getGroup(group_name, this->report_step_);
+                sum += child.getGroupEfficiencyFactor(network) * satellite_lift_gas(child);
+            }
+            return sum;
+        };
+        rate += satellite_lift_gas(group);
     }
     return rate;
 }
@@ -1398,14 +1691,16 @@ GroupStateHelper<Scalar, IndexTraits>::updateREINForGroups(const Group& group,
             /*res_rates=*/false, group, phase, /*injector=*/false, /*network=*/false);
     }
 
-    // add import rate and subtract consumption rate for group for gas
+    // Add the gas import rate.  The consumption rate is taken out later, by
+    // GroupState::take_gconsump_out_of_rein_rates(), once the rates have been
+    // summed over the ranks: it is limited to the production plus import of the
+    // group, which only then is known.
     if (sum_rank) {
         const auto& pu = this->phaseUsage();
         if (pu.phaseIsActive(IndexTraits::gasPhaseIdx)) {
-            const auto& [consumption_rate, import_rate] = this->groupState().gconsump_rates(group.name());
+            const auto import_rate = this->groupState().gconsump_rates(group.name()).second;
             const auto ig = pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
             rein[ig] += import_rate;
-            rein[ig] -= consumption_rate;
         }
     }
 
@@ -1440,21 +1735,63 @@ updateSlaveGroupCmodesFromMaster()
     auto& slave = this->reservoirCouplingSlave();
     for (std::size_t i = 0; i < slave.numSlaveGroups(); ++i) {
         const auto& gname = slave.slaveGroupIdxToGroupName(i);
+        const auto& group = this->schedule_.getGroup(gname, this->report_step_);
         // Production cmode
+        bool use_master_cmode = false;
         if (slave.hasMasterProductionTarget(gname)) {
             auto [master_target, master_cmode] = slave.masterProductionTarget(gname);
             auto filter = this->getProductionFilterFlag_(gname, master_cmode);
             if (filter != FilterFlag::SLAV) {
                 this->groupState().production_control(gname, master_cmode);
+                use_master_cmode = true;
+            }
+        }
+        if (!use_master_cmode) {
+            // The master has no target for the group, or its target is not used,
+            // so the group is controlled by its own GCONPROD. A rate type that
+            // the group has no target of its own for is then left over from an
+            // earlier target from the master: one the master has withdrawn, or one
+            // on a rate type with another flag. Give the group back its own control
+            // mode.
+            const auto cmode = this->groupState().production_control(gname);
+            const bool is_rate_mode = cmode != Group::ProductionCMode::NONE
+                && cmode != Group::ProductionCMode::FLD;
+            if (is_rate_mode && !this->hasOwnProductionTarget_(group, cmode)) {
+                this->groupState().production_control(gname, group.prod_cmode());
             }
         }
         // Injection cmode — check each phase
         for (const auto phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
-            if (slave.hasMasterInjectionTarget(gname, phase)) {
+            if (slave.hasMasterInjectionTarget(gname, phase)
+                && this->getInjectionFilterFlag_(gname, phase) != FilterFlag::SLAV)
+            {
                 auto [master_target, master_cmode] = slave.masterInjectionTarget(gname, phase);
-                auto filter = this->getInjectionFilterFlag_(gname, phase);
-                if (filter != FilterFlag::SLAV) {
-                    this->groupState().injection_control(gname, phase, master_cmode);
+                this->groupState().injection_control(gname, phase, master_cmode);
+            }
+            else if (this->groupState().has_injection_control(gname, phase)) {
+                // As for production: a control mode that the group's own GCONINJE
+                // has no control for, and that is not the gas injection mode SALE
+                // set for a group with GCONSALE, is left over from an earlier target
+                // from the master. Give the group back the control mode of its own
+                // GCONINJE.
+                const auto cmode = this->groupState().injection_control(gname, phase);
+                const bool is_sale_mode = phase == Phase::GAS
+                    && cmode == Group::InjectionCMode::SALE
+                    && this->schedule_[this->report_step_].gconsale().has(gname);
+                const bool is_own_mode = cmode == Group::InjectionCMode::NONE
+                    || cmode == Group::InjectionCMode::FLD
+                    || is_sale_mode
+                    || group.has_control(phase, cmode);
+                if (!is_own_mode) {
+                    // A group with GCONSALE gets the gas injection mode SALE, as in
+                    // setCmodeGroup().
+                    const bool has_gconsale = phase == Phase::GAS
+                        && this->schedule_[this->report_step_].gconsale().has(gname);
+                    const auto own_cmode = has_gconsale ? Group::InjectionCMode::SALE
+                        : group.hasInjectionControl(phase)
+                            ? group.injectionControls(phase, this->summary_state_).cmode
+                            : Group::InjectionCMode::NONE;
+                    this->groupState().injection_control(gname, phase, own_cmode);
                 }
             }
         }
@@ -1548,19 +1885,14 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
     const Scalar scale,
     const Group& group,
     bool is_injector,
-    WellState<Scalar, IndexTraits>& well_state) const
+    WellState<Scalar, IndexTraits>& well_state,
+    std::optional<Phase> injection_phase) const
 {
     OPM_TIMEFUNCTION();
     for (const std::string& group_name : group.groups()) {
         bool individual_control = false;
         if (is_injector) {
-            for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
-                const Group::InjectionCMode& current_group_control
-                    = this->groupState().injection_control(group_name, phase);
-                individual_control = individual_control
-                    || (current_group_control != Group::InjectionCMode::FLD
-                        && current_group_control != Group::InjectionCMode::NONE);
-            }
+            individual_control = this->hasIndividualInjectionControl_(group_name, injection_phase);
         } else {
             const Group::ProductionCMode& current_group_control
                 = this->groupState().production_control(group_name);
@@ -1569,42 +1901,87 @@ GroupStateHelper<Scalar, IndexTraits>::updateWellRatesFromGroupTargetScale(
         }
         if (!individual_control) {
             const Group& group_tmp = this->schedule_.getGroup(group_name, this->report_step_);
-            this->updateWellRatesFromGroupTargetScale(scale, group_tmp, is_injector, well_state);
+            this->updateWellRatesFromGroupTargetScale(scale, group_tmp, is_injector,
+                                                      well_state, injection_phase);
         }
     }
 
     const int np = this->numPhases();
     for (const std::string& well_name : group.wells()) {
-        const auto& well_tmp = this->schedule_.getWell(well_name, this->report_step_);
-
-        if (well_tmp.isProducer() && is_injector)
-            continue;
-
-        if (well_tmp.isInjector() && !is_injector)
-            continue;
-
         const auto well_index = well_state.index(well_name);
         if (!well_index.has_value())
             continue;
 
         auto& ws = well_state.well(well_index.value());
-        if (ws.status == Well::Status::SHUT)
+        const auto& well_tmp = this->schedule_.getWell(well_name, this->report_step_);
+        if (!scaledByGroupTarget(well_tmp, ws, is_injector, injection_phase))
             continue;
 
-        // scale rates
-        if (is_injector) {
-            if (ws.injection_cmode == Well::InjectorCMode::GRUP)
-                for (int phase = 0; phase < np; phase++) {
-                    ws.surface_rates[phase] *= scale;
-                }
-        } else {
-            if (ws.production_cmode == Well::ProducerCMode::GRUP) {
-                for (int phase = 0; phase < np; phase++) {
-                    ws.surface_rates[phase] *= scale;
-                }
-            }
+        // For injectors, scale the reservoir rates too: the RESV and VREP
+        // injection checks read them.
+        for (int phase = 0; phase < np; phase++) {
+            ws.surface_rates[phase] *= scale;
+            if (is_injector)
+                ws.reservoir_rates[phase] *= scale;
         }
     }
+}
+
+template <typename Scalar, typename IndexTraits>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::sumGrupControlledInjectionRates(const Group& group,
+                                                                       const Phase injection_phase,
+                                                                       const bool res_rates) const
+{
+    const int phase_pos = this->phaseToActivePhaseIdx(injection_phase);
+    if (phase_pos < 0)
+        return 0.0;
+
+    // The same subgroups and wells as updateWellRatesFromGroupTargetScale()
+    // scales for this phase, weighted as in sumWellPhaseRates().
+    Scalar rate = 0.0;
+    for (const std::string& group_name : group.groups()) {
+        if (this->hasIndividualInjectionControl_(group_name, injection_phase))
+            continue;
+        const Group& sub_group = this->schedule_.getGroup(group_name, this->report_step_);
+        rate += sub_group.getGroupEfficiencyFactor()
+            * this->sumGrupControlledInjectionRates(sub_group, injection_phase, res_rates);
+    }
+
+    for (const std::string& well_name : group.wells()) {
+        const auto well_index = this->wellState().index(well_name);
+        if (!well_index.has_value())
+            continue;
+
+        const auto& well_ecl = this->schedule_.getWell(well_name, this->report_step_);
+        if (!scaledByGroupTarget(well_ecl, this->wellState().well(well_index.value()),
+                                 /*is_injector=*/true, std::optional<Phase>(injection_phase)))
+            continue;
+
+        rate += this->wellRateContributionToGroup(
+            well_name, phase_pos, res_rates, /*is_injector=*/true, /*network=*/false);
+    }
+    return rate;
+}
+
+template <typename Scalar, typename IndexTraits>
+bool
+GroupStateHelper<Scalar, IndexTraits>::hasIndividualInjectionControl_(
+    const std::string& group_name,
+    std::optional<Phase> injection_phase) const
+{
+    for (const Phase phase : {Phase::WATER, Phase::OIL, Phase::GAS}) {
+        if (injection_phase.has_value() && phase != *injection_phase) {
+            continue;
+        }
+        const Group::InjectionCMode current_group_control
+            = this->groupState().injection_control(group_name, phase);
+        if (current_group_control != Group::InjectionCMode::FLD
+            && current_group_control != Group::InjectionCMode::NONE) {
+            return true;
+        }
+    }
+    return false;
 }
 
 template <typename Scalar, typename IndexTraits>
@@ -2066,17 +2443,7 @@ getInjectionGroupTargetForMode_(
     }
     case Group::InjectionCMode::SALE: {
         assert(pos == this->phaseUsage().canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx) );
-        Scalar sales_target = 0;
-        if (this->schedule_[this->report_step_].gconsale().has(group.name())) {
-            const auto& gconsale
-                = this->schedule_[this->report_step_].gconsale().get(group.name(), this->summary_state_);
-            sales_target = gconsale.sales_target;
-        }
-        // Gas injection rate = Total gas production rate + gas import rate - gas consumption rate - sales rate;
-        // Gas import and consumption is already included in the REIN rates
-        Scalar inj_rate = this->groupState().injection_rein_rates(group.name())[pos];
-        inj_rate -= sales_target;
-        return inj_rate;
+        return this->getSalesInjectionTarget(group);
     }
     default:
         OPM_DEFLOG_THROW(std::logic_error,
@@ -2198,6 +2565,54 @@ subtractOtherPhaseResvInjection_(
             pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx)];
     }
     return base_reservoir_rate;
+}
+
+template <typename Scalar, typename IndexTraits>
+template <class WellValue, class MasterValue>
+Scalar
+GroupStateHelper<Scalar, IndexTraits>::sumOverGasLiftWells_(const Group& group,
+                                                           const bool network,
+                                                           const WellValue& value,
+                                                           const MasterValue& master_value) const
+{
+    if (this->isReservoirCouplingMasterGroup(group)) {
+        // Only obtain the slave's value once (on rank 0); see sumWellPhaseRates()
+        return this->isRank0() ? master_value(group) : Scalar{0};
+    }
+    Scalar rate = 0.0;
+    for (const std::string& group_name : group.groups()) {
+        const auto& group_tmp = this->schedule_.getGroup(group_name, this->report_step_);
+        rate += group_tmp.getGroupEfficiencyFactor(network)
+            * this->sumOverGasLiftWells_(group_tmp, network, value, master_value);
+    }
+
+    const auto& sched_state = this->schedule_[this->report_step_];
+    for (const std::string& well_name : group.wells()) {
+        const auto well_index = this->wellState().index(well_name);
+        if (!well_index.has_value()
+            || !this->wellState().wellIsOwned(well_index.value(), well_name))
+        {
+            continue;
+        }
+        const auto& well_ecl = this->schedule_.getWell(well_name, this->report_step_);
+        const auto& ws = this->wellState().well(well_index.value());
+        // A stopped well keeps its ALQ.  The lift gas of the network is that of the open wells,
+        // as in NetworkPressureComputation; GGLIR counts all wells that are not shut.
+        if (!well_ecl.isProducer()
+            || (network ? ws.status != Well::Status::OPEN : ws.status == Well::Status::SHUT))
+        {
+            continue;
+        }
+        const int vfp_table = well_ecl.productionControls(this->summary_state_).vfp_table_number;
+        if (sched_state.vfpprod.has(vfp_table)
+            && sched_state.vfpprod(vfp_table).getALQType() != VFPProdTable::ALQ_TYPE::ALQ_GRAT)
+        {
+            continue;
+        }
+        rate += well_ecl.getEfficiencyFactor(network) * ws.efficiency_scaling_factor
+            * value(well_ecl, ws);
+    }
+    return rate;
 }
 
 // Called from checkGroupProductionConstraints().
@@ -2556,6 +2971,24 @@ getReservoirCouplingMasterGroupRate_(const Group& group,
     else {
         return 0.0;
     }
+}
+
+// Called from getProductionGroupTarget() and updateSlaveGroupCmodesFromMaster(), for a
+// reservoir coupling slave only.
+// - Returns whether a slave group has a production target of its own for the rate type.
+template <typename Scalar, typename IndexTraits>
+bool
+GroupStateHelper<Scalar, IndexTraits>::
+hasOwnProductionTarget_(const Group& group, const Group::ProductionCMode cmode) const
+{
+    if (group.has_control(cmode)) {
+        return true;
+    }
+    // GCONSALE can put a group on GRAT with a sales target, without a gas limit
+    // in GCONPROD, see BlackoilWellModelGeneric::checkGconsaleLimits().
+    return cmode == Group::ProductionCMode::GRAT
+        && this->groupState().has_grat_sales_target(group.name())
+        && this->groupState().grat_sales_target(group.name()) > 0;
 }
 #endif // RESERVOIR_COUPLING_ENABLED
 

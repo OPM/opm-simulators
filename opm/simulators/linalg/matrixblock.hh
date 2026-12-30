@@ -26,6 +26,11 @@
 #include <dune/common/dynmatrix.hh>
 #include <dune/common/fmatrix.hh>
 #include <dune/common/typetraits.hh>
+#include <dune/common/version.hh>
+
+#if DUNE_ISTL_HAVE_CONFIG_HH
+#include <dune-istl-config.hh>
+#endif
 
 #include <dune/istl/superlu.hh>
 #include <dune/istl/umfpack.hh>
@@ -33,6 +38,8 @@
 #include <dune/istl/matrixutils.hh>
 
 #include <opm/common/Exceptions.hpp>
+
+#include <opm/simulators/linalg/BCRSMatrix.hpp>
 
 #include <limits>
 
@@ -298,19 +305,19 @@ struct MatrixDimension<Opm::MatrixBlock<Scalar, n, m> >
 { };
 
 
-#if HAVE_SUITESPARSE_UMFPACK
+#if HAVE_SUITESPARSE_UMFPACK && DUNE_VERSION_LTE(DUNE_ISTL, 2, 11)
 /// \brief UMFPack specialization for Opm::MatrixBlock to make AMG happy
 ///
 /// Without this the empty default implementation would be used.
 template <typename T, typename A, int n, int m>
-class UMFPack<BCRSMatrix<Opm::MatrixBlock<T, n, m>, A> >
-    : public UMFPack<BCRSMatrix<FieldMatrix<T, n, m>, A> >
+class UMFPack<Opm::BCRSMatrix<Opm::MatrixBlock<T, n, m>, A>>
+    : public UMFPack<Opm::BCRSMatrix<FieldMatrix<T, n, m>, A>>
 {
-    using Base = UMFPack<BCRSMatrix<FieldMatrix<T, n, m>, A> >;
-    using Matrix = BCRSMatrix<FieldMatrix<T, n, m>, A>;
+    using Base = UMFPack<Opm::BCRSMatrix<FieldMatrix<T, n, m>, A>>;
+    using Matrix = Opm::BCRSMatrix<FieldMatrix<T, n, m>, A>;
 
 public:
-    using RealMatrix = BCRSMatrix<Opm::MatrixBlock<T, n, m>, A>;
+    using RealMatrix = Opm::BCRSMatrix<Opm::MatrixBlock<T, n, m>, A>;
 
     UMFPack(const RealMatrix& matrix, int verbose, bool)
         : Base(reinterpret_cast<const Matrix&>(matrix), verbose)
@@ -318,19 +325,19 @@ public:
 };
 #endif
 
-#if HAVE_SUPERLU
+#if HAVE_SUPERLU && DUNE_VERSION_LTE(DUNE_ISTL, 2, 11)
 /// \brief SuperLU specialization for Opm::MatrixBlock to make AMG happy
 ///
 /// Without this the empty default implementation would be used.
 template <typename T, typename A, int n, int m>
-class SuperLU<BCRSMatrix<Opm::MatrixBlock<T, n, m>, A> >
-    : public SuperLU<BCRSMatrix<FieldMatrix<T, n, m>, A> >
+class SuperLU<Opm::BCRSMatrix<Opm::MatrixBlock<T, n, m>, A> >
+    : public SuperLU<Opm::BCRSMatrix<FieldMatrix<T, n, m>, A> >
 {
-    using Base = SuperLU<BCRSMatrix<FieldMatrix<T, n, m>, A> >;
-    using Matrix = BCRSMatrix<FieldMatrix<T, n, m>, A>;
+    using Base = SuperLU<Opm::BCRSMatrix<FieldMatrix<T, n, m>, A> >;
+    using Matrix = Opm::BCRSMatrix<FieldMatrix<T, n, m>, A>;
 
 public:
-    using RealMatrix = BCRSMatrix<Opm::MatrixBlock<T, n, m>, A>;
+    using RealMatrix = Opm::BCRSMatrix<Opm::MatrixBlock<T, n, m>, A>;
 
     SuperLU(const RealMatrix& matrix, int verb, bool reuse=true)
         : Base(reinterpret_cast<const Matrix&>(matrix), verb, reuse)

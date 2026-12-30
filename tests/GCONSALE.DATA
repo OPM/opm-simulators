@@ -1,0 +1,176 @@
+-- This reservoir simulation deck is made available under the Open Database
+-- License: http://opendatacommons.org/licenses/odbl/1.0/. Any rights in
+-- individual contents of the database are licensed under the Database Contents
+-- License: http://opendatacommons.org/licenses/dbcl/1.0/
+
+-- Test case for the gas injection of a group with a sales target (GCONSALE)
+--
+-- Group hierarchy:
+--                       FIELD
+--                         |
+--                         G   (GCONINJE gas: target REIN, rate limit 3000,
+--                        / \   reinjection fraction 0.5; GCONSALE 500)
+--                     PROD  GINJ
+--
+-- The unit test sets the rates by hand. The reinjection fraction is below
+-- one, so a check of the REIN limit would switch the group to REIN.
+
+RUNSPEC
+
+TITLE
+GCONSALE_TEST
+
+DIMENS
+   3 3 2 /
+
+OIL
+WATER
+GAS
+DISGAS
+
+METRIC
+
+START
+ 1 'JAN' 2020 /
+
+WELLDIMS
+-- max wells, max cons/well, max groups, max wells/group
+   2 2 2 2 /
+
+EQLDIMS
+ 1 1*  25 1* 1 /
+
+TABDIMS
+-- NTSFUN NTPVT NSSFUN NPPVT NTFIP NRPVT NTEND NKRH
+     1     1     50    60     1     60    1   1 /
+
+UNIFOUT
+
+GRID
+
+INIT
+
+DXV
+1000 1000 1000 /
+
+DYV
+1000 1000 1000 /
+
+DZV
+50 50 /
+
+BOX
+1 3 1 3 1 1 /
+
+TOPS
+9*7000 /
+
+ENDBOX
+
+PORO
+18*0.2 /
+
+PERMX
+18*200 /
+
+PERMY
+18*200 /
+
+PERMZ
+18*20 /
+
+PROPS
+
+SWOF
+-- Sw     Krw   Krow  Pcow
+   0.2    0     1     0
+   0.3    0.07  0.8   0
+   1.0    1     0     0 /
+
+SGOF
+-- Sg     Krg   Krog  Pcog
+   0      0     1     0
+   0.05   0     0.8   0
+   0.79   1     0     0 /
+
+DENSITY
+  800 1000 1 /
+
+PVTW
+  1 1.0 4.0E-5 0.5 0.0 /
+
+PVDG
+  1   1.0    0.01
+100   0.1    0.015
+300   0.033  0.02 /
+
+PVTO
+  1    50  1.2  1.0
+      150  1.15 1.1
+      300  1.10 1.2 /
+  10  150  1.25 0.9
+      250  1.20 1.0
+      350  1.15 1.1 /
+/
+
+REGIONS
+
+EQLNUM
+18*1 /
+
+SOLUTION
+
+EQUIL
+-- depth  press  woc    pcow  goc    pcog  rsvd  rvvd  N
+  7000   270     7050   0     7000   0     1*    0     0 /
+
+SUMMARY
+FOPR
+FGPR
+FWPR
+GGIR 'G' /
+GGSR 'G' /
+
+SCHEDULE
+
+GRUPTREE
+-- Child  Parent
+  'G'     'FIELD' /
+/
+
+WELSPECS
+-- Well    Group  I  J  Ref_depth  Phase
+  'PROD'   'G'    1  1  7000       'OIL' /
+  'GINJ'   'G'    3  3  7000       'GAS' /
+/
+
+COMPDAT
+-- Well    I  J  K1  K2  Status  Satnum  CF  Diam
+  'PROD'   1  1  1   2   'OPEN'  1*      1*  0.2 /
+  'GINJ'   3  3  1   2   'OPEN'  1*      1*  0.2 /
+/
+
+WCONPROD
+-- Well    Status  Target  ORAT  WRAT  GRAT  LRAT  RESV  BHP
+  'PROD'   'OPEN'  'ORAT'  1000  1*    1*    1*    1*    200 /
+/
+
+WCONINJE
+-- Well    Type   Status  Target  Rate   Resv  BHP
+  'GINJ'   'GAS'  'OPEN'  'GRUP'  10000  1*    400 /
+/
+
+GCONINJE
+-- Group  Type   Target  Rate  Resv  Rein
+  'G'     'GAS'  'REIN'  3000  1*    0.5 /
+/
+
+GCONSALE
+-- Group  Gsale  Gsalemax  Gsalemin
+  'G'     500    600       400 /
+/
+
+TSTEP
+1 /
+
+END

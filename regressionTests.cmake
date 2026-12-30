@@ -59,6 +59,25 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    source_compositional
+  FILENAME
+    1D_COMP_SOURCE
+  SIMULATOR
+    flow_comp
+  DEV_SIMULATOR
+    flow_comp3_2p
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional
+)
+
+add_test_compareECLFiles(
+  CASENAME
     oil_into_water_zone_compositional
   FILENAME
     OIL_INTO_WATER_ZONE
@@ -92,6 +111,94 @@ add_test_compareECLFiles(
   DIR
     compositional
 )
+
+add_test_compareECLFiles(
+  CASENAME
+    comp_numerical_aquifer
+  FILENAME
+    COMP_NUMERICAL_AQUIFER
+  SIMULATOR
+    flow_comp
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/aquifers
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    diffusion_compositional
+  FILENAME
+    COMP_DIFFUSE
+  SIMULATOR
+    flow_comp
+  DEV_SIMULATOR
+    flow_comp3_2p
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/diffusion
+)
+
+# Cover oil-, water-, gas- and liquid-rate controls, and switching an open injector
+# between gas and water while its wellbore still contains the previous fluid.
+# The default absolute tolerance exceeds the 0.1-0.4 sm3/day rates checked.
+foreach(case IN ITEMS
+    SIMPLE_COMP_WATER_WRAT
+    SIMPLE_COMP_WATER_LRAT
+    SIMPLE_COMP_WATER_ORAT
+    SIMPLE_COMP_WATER_GRAT
+    SIMPLE_COMP_WATER_TO_GAS
+    SIMPLE_COMP_GAS_TO_WATER)
+  add_test_compareECLFiles(
+    CASENAME
+      ${case}
+    FILENAME
+      ${case}
+    SIMULATOR
+      flow_comp
+    REFERENCE_SIMULATOR
+      flow_comp
+    ABS_TOL
+      1e-3
+    REL_TOL
+      ${rel_tol}
+    DIR
+      compositional/single_connection_wells
+  )
+endforeach()
+
+# Exercise wells connected across layers, across rows, and along a deviated
+# path. The layered and deviated cases also vary connection depth.
+foreach(case IN ITEMS
+    SIMPLE_COMP_WATER_MOBILE_LAYERS
+    SIMPLE_COMP_WATER_MOBILE_ROWS
+    SIMPLE_COMP_WATER_MOBILE_DEVIATED)
+  add_test_compareECLFiles(
+    CASENAME
+      ${case}
+    FILENAME
+      ${case}
+    SIMULATOR
+      flow_comp
+    REFERENCE_SIMULATOR
+      flow_comp
+    ABS_TOL
+      1e-3
+    REL_TOL
+      ${rel_tol}
+    DIR
+      compositional/multi_connection_wells
+  )
+endforeach()
 
 add_test_compareECLFiles(
   CASENAME
@@ -218,6 +325,23 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    equil_1d_compvd_water_contacts_in_cell
+  FILENAME
+    EQUIL_1D_COMPVD_WATER_CONTACTS_IN_CELL
+  SIMULATOR
+    flow_comp
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/equilibration
+)
+
+add_test_compareECLFiles(
+  CASENAME
     equil_1d_compvd_water_gascap
   FILENAME
     EQUIL_1D_COMPVD_WATER_GASCAP
@@ -238,6 +362,125 @@ add_test_compareECLFiles(
     equil_1d_compvd_water_gascap_contact_mismatch
   FILENAME
     EQUIL_1D_COMPVD_WATER_GASCAP_CONTACT_MISMATCH
+  SIMULATOR
+    flow_comp
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/equilibration
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    equil_1d_compvd_water_gascap_row_gap
+  FILENAME
+    EQUIL_1D_COMPVD_WATER_GASCAP_ROW_GAP
+  SIMULATOR
+    flow_comp
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/equilibration
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    equil_1d_compvd_water_gascap_swatinit
+  FILENAME
+    EQUIL_1D_COMPVD_WATER_GASCAP_SWATINIT
+  SIMULATOR
+    flow_comp
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/equilibration
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    equil_1d_compvd_water_gascap_swatinit_ppcwmax
+  FILENAME
+    EQUIL_1D_COMPVD_WATER_GASCAP_SWATINIT_PPCWMAX
+  SIMULATOR
+    flow_comp
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/equilibration
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    equil_1d_compvd_water_gascap_swatinit_ppcwmax_swl
+  FILENAME
+    EQUIL_1D_COMPVD_WATER_GASCAP_SWATINIT_PPCWMAX_SWL
+  SIMULATOR
+    flow_comp
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/equilibration
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    swatinit_endscale_column
+  FILENAME
+    SWATINIT_ENDSCALE_COLUMN
+  SIMULATOR
+    flow_comp
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/equilibration
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    swatinit_endscale_xsection
+  FILENAME
+    SWATINIT_ENDSCALE_XSECTION
+  SIMULATOR
+    flow_comp
+  REFERENCE_SIMULATOR
+    flow_comp
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    compositional/equilibration
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    swatinit_fault_tranmult
+  FILENAME
+    SWATINIT_FAULT_TRANMULT
   SIMULATOR
     flow_comp
   REFERENCE_SIMULATOR
@@ -424,6 +667,59 @@ add_test_compareECLFiles(
     spe1
 )
 
+add_test_compareECLFiles(
+  CASENAME
+    swatinit_gaswater
+  FILENAME
+    SWATINIT_GASWATER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    swatinit
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    swatinit_pc_at_connate
+  FILENAME
+    SWATINIT_PC_AT_CONNATE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    swatinit
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    swatinit_pc_at_connate_scale_up
+  FILENAME
+    SWATINIT_PC_AT_CONNATE_SCALE_UP
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    swatinit
+  TEST_ARGS
+    --swatinit-pc-scale-up-at-connate=true
+)
+
 set(_spe1_tests_energy
   SPE1CASE2_THERMAL
   SPE1CASE2_THERMAL_WATVISC
@@ -448,6 +744,11 @@ add_multiple_tests(
 set(_spe1_tests
   SPE1CASE1
   SPE1CASE1_IMPORT
+  SPE1CASE1_SHUT_CONTROLS
+  SPE1CASE1_STOP_WITHOUT_CONTROL
+  SPE1CASE2_GASCAP_RESV
+  SPE1CASE2_GASCAP_VAPOIL_RESV
+  SPE1CASE2_GASCAP_VAPOIL_VREP
   SPE1CASE2_KRNUM
   SPE1CASE2_NOWELLS
   SPE1CASE2_ROCK2DTR
@@ -466,6 +767,25 @@ add_multiple_tests(
     ${rel_tol}
   DIR
     spe1
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    spe1case2_gascap_vapoil_vrep_satwdens
+  FILENAME
+    SPE1CASE2_GASCAP_VAPOIL_VREP_SATWDENS
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    spe1
+  TEST_ARGS
+    --saturation-weighted-density=true
 )
 
 add_test_compareECLFiles(
@@ -607,6 +927,56 @@ add_test_compareECLFiles(
     spe1_precsalt
   TEST_ARGS
     --solver-max-time-step-in-days=0.05
+)
+
+# Gas lift optimization. GASLIFT-01 is left out, and GASLIFT-15 restarts from
+# GASLIFT-14.
+set(_gaslift_tests
+  GASLIFT-03
+  GASLIFT-04
+  GASLIFT-05
+  GASLIFT-06
+  GASLIFT-07
+  GASLIFT-08
+  GASLIFT-09
+  GASLIFT-10
+  GASLIFT-11
+  GASLIFT-12
+  GASLIFT-13
+  GASLIFT-14
+)
+
+add_multiple_tests(
+  _gaslift_tests
+  ""
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    gaslift
+)
+
+# Two-phase (oil-water) deck
+add_test_compareECLFiles(
+  CASENAME
+    gaslift_02
+  FILENAME
+    GASLIFT-02
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    gaslift
 )
 
 set(_network_tuning_tests
@@ -1214,6 +1584,23 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    rockc_gaswater
+  FILENAME
+    ROCKC_GASWATER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    rock
+)
+
+add_test_compareECLFiles(
+  CASENAME
     rocktabh
   FILENAME
     ROCKTABH
@@ -1432,6 +1819,25 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    waghyst3
+  FILENAME
+    WAGHYSTR-03
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    waghystr
+  TEST_ARGS
+    --solver-max-time-step-in-days=1.0
+)
+
+add_test_compareECLFiles(
+  CASENAME
     gpmaint11
   FILENAME
     GPMAINT-11
@@ -1598,6 +2004,57 @@ add_test_compareECLFiles(
     gconinje_resv2
   FILENAME
     GCONINJE-02
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    gconinje
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    gconinje_subgroup_latch
+  FILENAME
+    GCONINJE-03
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    gconinje
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    gconinje_subgroup_latch_guide_rates
+  FILENAME
+    GCONINJE-04
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    gconinje
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    gconinje_subgroup_latch_gas
+  FILENAME
+    GCONINJE-05
   SIMULATOR
     flow
   DEV_SIMULATOR
@@ -1964,6 +2421,25 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    co2store_gw_tpsa
+  FILENAME
+    CO2STORE_GW_TPSA
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater_dissolution_tpsa
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    co2store
+  TEST_ARGS
+    --enable-opm-rst-file=1
+)
+
+add_test_compareECLFiles(
+  CASENAME
     co2store_energy
   FILENAME
     CO2STORE_ENERGY
@@ -2142,6 +2618,57 @@ add_test_compareECLFiles(
     ppcwmax
   FILENAME
     PPCWMAX-01
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ppcwmax
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    ppcwmax_modify_swl_production
+  FILENAME
+    PPCWMAX-02
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ppcwmax
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    ppcwmax_modify_swl
+  FILENAME
+    PPCWMAX-03
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ppcwmax
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    ppcwmax_modify_swl_gascap
+  FILENAME
+    PPCWMAX-04
   SIMULATOR
     flow
   DEV_SIMULATOR
@@ -2581,6 +3108,61 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    spe1_gaswater_h2sol_diffuse
+  FILENAME
+    SPE1CASE2_GASWATER_H2SOL_DIFFUSE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater_solvent
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    spe1_solvent
+  TEST_ARGS
+    --enable-opm-rst-file=1
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    spe1_gaswater_co2sol_diffuse
+  FILENAME
+    SPE1CASE2_GASWATER_CO2SOL_DIFFUSE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater_solvent
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    spe1_solvent
+  TEST_ARGS
+    --enable-opm-rst-file=1
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    spe1_solvent_vapoil
+  FILENAME
+    SPE1CASE2_SOLVENT_VAPOIL
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_solvent
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    spe1_solvent
+)
+
+add_test_compareECLFiles(
+  CASENAME
     bc_lab
   FILENAME
     BC_LAB
@@ -2759,6 +3341,227 @@ add_test_compareECLFiles(
     tracer
   RESTART_STEP
     1,3,7
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    bc_wt_tracer
+  FILENAME
+    BC_WT_TRACER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_onephase
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    diff_wt_tracer
+  FILENAME
+    DIFF_WT_TRACER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_onephase
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    disp_wt_tracer
+  FILENAME
+    DISP_WT_TRACER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_onephase
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    diff_2wt_tracer
+  FILENAME
+    DIFF_2WT_TRACER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_onephase
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    bc_ot_tracer_rate
+  FILENAME
+    BC_OT_TRACER_RATE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    bc_ot_tracer_free
+  FILENAME
+    BC_OT_TRACER_FREE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    bc_gt_tracer_rate
+  FILENAME
+    BC_GT_TRACER_RATE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    bc_gt_tracer_free
+  FILENAME
+    BC_GT_TRACER_FREE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    diff_gt_tracer_twophase
+  FILENAME
+    DIFF_GT_TRACER_TWOPHASE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gasoildiffuse
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    disp_gt_tracer_twophase
+  FILENAME
+    DISP_GT_TRACER_TWOPHASE
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gasoildiffuse
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    bc_gt_tracer_solution
+  FILENAME
+    BC_GT_TRACER_SOLUTION
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    diff_gt_tracer_solution
+  FILENAME
+    DIFF_GT_TRACER_SOLUTION
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gasoildiffuse
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    diff2_gt_tracer_solution
+  FILENAME
+    DIFF2_GT_TRACER_SOLUTION
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gasoildiffuse
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    tracer
 )
 
 add_test_compareECLFiles(
@@ -3131,6 +3934,8 @@ add_multiple_tests(
 )
 
 set(_winjdam_cases
+  WINJDAM_GAS
+  WINJDAM_GAS_MSW
   WINJDAM_MSW
   WINJDAM_STDW
 )
@@ -3439,6 +4244,42 @@ add_test_compareECLFiles(
     wconprod
   TEST_ARGS
     --enable-tuning=true
+)
+
+# Gravity drainage (GRAVDR) between one matrix block and its fracture twin, closed: the
+# water-oil and the gas-oil exchange.
+add_test_compareECLFiles(
+  CASENAME
+    dualporo_gravdr_oilwater
+  FILENAME
+    DP_GRAVDR_OW
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    dualporo
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    dualporo_gravdr_gasoil
+  FILENAME
+    DP_GRAVDR_GO
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gasoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    dualporo
 )
 
 if(BUILD_FLOW_POLY_GRID)

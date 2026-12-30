@@ -30,6 +30,8 @@
 
 #include <cassert>
 #include <numeric>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace Opm {
@@ -45,6 +47,10 @@ public:
     using BlackoilIndices = GetPropType<TypeTag, Properties::Indices>;
     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
 
+    static_assert(Concepts::HasBlackoilComponents<FluidSystem>,
+                  "Constant-flux aquifers need the black-oil components");
+
+    static constexpr EnergyModules energyModuleType = getPropValue<TypeTag, Properties::EnergyModuleType>();
     static constexpr int numEq = BlackoilIndices::numEq;
     using Eval = GetPropType<TypeTag, Properties::Evaluation>;
     AquiferConstantFlux(const std::vector<Aquancon::AquancCell>& connections,
@@ -142,6 +148,13 @@ public:
 
         rates[BlackoilIndices::conti0EqIdx + this->activeCompIdx_]
                 += this->connection_flux_[idx] / model.dofTotalVolume(cellIdx);
+
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            rates[BlackoilIndices::contiEnergyEqIdx]
+                += this->heatRate_(this->connection_flux_[idx],
+                                   model.intensiveQuantities(cellIdx, timeIdx),
+                                   this->aquifer_data_.temperature) / model.dofTotalVolume(cellIdx);
+        }
     }
 
     template<class Serializer>
@@ -156,7 +169,28 @@ public:
     }
 
 private:
+    /// Surface volume rate that addToSource() stored in the last flow Newton
+    /// iteration, positive into the cell, and the temperature of the aquifer if it
+    /// has one.
+    ///
+    /// \param[in] cellIdx Cell.
+    /// \return Rate and temperature.
+    std::pair<Scalar, std::optional<Scalar>>
+    cachedConnectionInflow_(const unsigned cellIdx) const override
+    {
+        const int idx = this->cellToConnectionIdx_[cellIdx];
+        if (idx < 0) {
+            return {Scalar{0}, std::nullopt};
+        }
+
+        return {getValue(this->connection_flux_[idx]), this->aquifer_data_.temperature};
+    }
+
     const std::vector<Aquancon::AquancCell>& connections_;
+
+    // Active component index of the aquifer's phase, for offsetting conti0EqIdx.
+    const int activeCompIdx_{FluidSystem::canonicalToActiveCompIdx(
+        FluidSystem::solventComponentIndex(this->phaseIdx_()))};
 
     SingleAquiferFlux aquifer_data_;
     std::vector<Eval> connection_flux_{};

@@ -83,6 +83,7 @@ GasLiftSingleWell(WellInterface<TypeTag>& well,
     //   default value is used.
     this->orig_alq_ = this->well_state_.well(this->well_name_).alq_state.get();
     if (this->optimize_) {
+        this->limitAlqToMax_();
         this->setAlqMinRate_(gl_well);
         // NOTE: According to item 4 in WLIFTOPT, this value does not
         //    have to be positive.
@@ -146,6 +147,15 @@ GasLiftSingleWell<TypeTag>::
 computeBhpAtThpLimit_(Scalar alq, Scalar current_bhp, bool debug_output) const
 {
     OPM_TIMEFUNCTION();
+    // the well could not operate with this much lift gas earlier in the time step
+    if (const auto inoperable_alq = this->well_.maxInoperableAlq();
+        inoperable_alq && alq <= *inoperable_alq) {
+        if (debug_output && this->debug) {
+            this->displayDebugMessage_(fmt::format(
+                "The well could not operate with ALQ {} (ALQ = {})", *inoperable_alq, alq));
+        }
+        return std::nullopt;
+    }
     // we compute new bhp value based on the alq rate by finding the intersection
     // between the vfp curve and the IPR. The IPR is computed using the current bhp
     // value

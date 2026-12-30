@@ -67,6 +67,7 @@ namespace Opm {
     template<typename Scalar, typename IndexTraits> class GasLiftGroupInfo;
     template<typename Scalar, typename IndexTraits> class GasLiftSingleWellGeneric;
     template<class Scalar> class GasLiftWellState;
+    class Events;
     class Group;
     class GuideRateConfig;
     class RegionVariableCollection;
@@ -286,6 +287,12 @@ public:
     }
     bool wasDynamicallyShutThisTimeStep(const std::string& well_name) const;
 
+    /// A closure imposed to retry a failed timestep must survive OPEN requests.
+    bool wasClosedForRetry(const std::string& well_name) const
+    {
+        return this->retry_shut_wells_.count(well_name) != 0;
+    }
+
     void logPrimaryVars() const;
 
     template<class Serializer>
@@ -362,6 +369,15 @@ public:
     ///   instead, e.g. for a reservoir coupling slave to send to its master at
     ///   the end of a sync step.  Must be called on all ranks.
     void updateGroupRatesFromWellState(const int reportStepIdx);
+
+    /// @brief Recompute the limited gas consumption of each group from the
+    ///   current well state.
+    /// @details updateAndCommunicateGroupData() limits the consumption to the
+    ///   gas production of the NUPCOL well state.  Once the step has converged,
+    ///   this limits it to the converged production, which is what the sales
+    ///   check and the summary output use.  The other group rates, including
+    ///   the reinjection rates, are not changed.  Must be called on all ranks.
+    void updateGasConsumptionFromWellState(const int reportStepIdx);
 
     const NewtonIterationContext& iterationContext() const
     { return iter_ctx_; }
@@ -569,8 +585,13 @@ protected:
     void updateInjMult(DeferredLogger& deferred_logger);
     void updateInjFCMult(DeferredLogger& deferred_logger);
 
+    //! \brief Inverse formation volume factor of a canonical phase in a
+    //! (local) cell, used to convert filtration concentrations given on a
+    //! reservoir volume basis (WINJFCNC item 3 = RES).
+    using InvBFunction = std::function<Scalar(int cell_index, unsigned canonical_phase)>;
+
     void updateFiltrationModelsPostStep(const double dt,
-                                        const std::size_t water_index,
+                                        const InvBFunction& inv_b,
                                         DeferredLogger& deferred_logger);
 
     void updateFiltrationModelsPreStep(DeferredLogger& deferred_logger);
@@ -655,6 +676,21 @@ protected:
 
     mutable std::unordered_set<std::string> closed_this_step_;
 
+    // Wells force-shut between attempts of the current timestep. Deliberately
+    // retained across rollback, and cleared on timestep success. Unlike a
+    // timestamp, this distinguishes retry closures from restored closures and
+    // closures made at the end of the previous accepted timestep. Checkpoints
+    // are written after success, so this transient marker is not serialized.
+    std::unordered_set<std::string> retry_shut_wells_;
+
+    void closeWellForRetry(const std::string& well_name, double simulation_time);
+
+    /// Consume an OPEN request for a closed well. Reopen the well and its
+    /// completions unless the closure was imposed to retry the current timestep.
+    void honorOpenRequest(const std::string& well_name,
+                          Events& well_events,
+                          double simulation_time);
+
     WellPerformanceEventTracker well_performance_event_tracker_;
 
     GuideRate guideRate_;
@@ -721,6 +757,25 @@ private:
     ///   the group state helper currently uses.  Rank-local; the caller sums
     ///   them over the ranks with GroupState::communicate_rates().
     void updateGroupRates_(const Group& fieldGroup);
+
+    /// @brief Limit the gas consumption of each group to its production plus
+    ///   import, and take it out of the reinjection rates.  Call after
+    ///   GroupState::communicate_rates(), which makes those rates global.
+    void updateGasConsumption_(const int reportStepIdx);
+
+    /// @brief After NUPCOL, refresh the NUPCOL well state when the production
+    ///   of a group whose injection target follows it has changed by more than
+    ///   the NUPCOL group rate tolerance.
+    /// @param reportStepIdx The current report step.
+    /// @param nupcol The number of Newton iterations that update the group
+    ///   targets (NUPCOL).
+    void updateNupcolWGStateOnGroupRateChange_(const int reportStepIdx, const int nupcol);
+
+    /// @brief The group's production rate, summed over the phases and the ranks.
+    /// @param group The producing group.
+    /// @param res_rates Sum reservoir rates if true, surface rates if false.
+    /// @return The rate in SI units.
+    Scalar groupProductionRate_(const Group& group, const bool res_rates);
 
     template <typename Iter, typename Body>
     void wellUpdateLoop(Iter first, Iter last, const int timeStepIdx, Body&& body);

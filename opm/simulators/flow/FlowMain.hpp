@@ -35,6 +35,8 @@
 #include <opm/simulators/flow/NlddReporting.hpp>
 #include <opm/simulators/flow/SimulatorFullyImplicit.hpp>
 #include <opm/simulators/flow/rescoup/ReservoirCouplingEnabled.hpp>
+#include <opm/simulators/utils/ParallelExceptionSync.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 
 #if HAVE_DUNE_FEM
 #include <dune/fem/misc/mpimanager.hh>
@@ -57,6 +59,8 @@ struct EnableLoggingFalloutWarning { static constexpr bool value = false; };
 struct OutputInterval { static constexpr int value = 1; };
 // Stop after this report step; negative means run to the end of the schedule
 struct EndStep { static constexpr int value = -1; };
+// Seconds an MPI process with an exception waits for the others before it aborts
+struct ParallelExceptionTimeout { static constexpr int value = 120; };
 // Set global debug verbosity level
 struct DebugVerbosityLevel { static constexpr int value = 1; };
 } // namespace Opm::Parameters
@@ -126,6 +130,12 @@ namespace Opm {
             Parameters::Register<Parameters::EndStep>
                 ("Stop the simulation after this report step. "
                  "A negative value runs to the end of the schedule");
+            Parameters::Register<Parameters::ParallelExceptionTimeout>
+                ("Seconds an MPI process with an exception waits for the "
+                 "other processes of the run to reach the same point, before "
+                 "it aborts the run. Raise it if the work is very unevenly "
+                 "spread over the processes. 0 or a negative value turns the "
+                 "limit off, and the run may then hang instead");
 
             // register the base parameters
             registerAllParameters_<TypeTag>(/*finalizeRegistration=*/false);
@@ -219,6 +229,7 @@ namespace Opm {
         {
             SimulatorReport report = simulator_->finalize();
             runSimulatorAfterSim_(report);
+            detail::disableParallelExceptionSync(FlowGenericVanguard::comm());
             return report.success.exit_status;
         }
 
@@ -265,7 +276,7 @@ namespace Opm {
                         std::cout << message.str() << "\n";
                     }
                 }
-                detail::checkAllMPIProcesses();
+                detail::checkAllMPIProcesses(message.str());
                 return EXIT_FAILURE;
             };
 
@@ -281,6 +292,8 @@ namespace Opm {
                 }
 
                 setupParallelism();
+                // The timings are process-wide; start this run from zero.
+                PrePostTimings::reset();
                 setupModelSimulator();
                 createSimulator();
 
@@ -308,6 +321,7 @@ namespace Opm {
 
         void executeCleanup_() {
             // clean up
+            detail::disableParallelExceptionSync(FlowGenericVanguard::comm());
             mergeParallelLogFiles();
         }
 
@@ -320,6 +334,10 @@ namespace Opm {
             auto comm = FlowGenericVanguard::comm();
             mpi_rank_ = comm.rank();
             mpi_size_ = comm.size();
+
+            // All ranks are in step here, which the call below requires.
+            detail::enableParallelExceptionSync
+                (comm, Parameters::Get<Parameters::ParallelExceptionTimeout>());
 
             setMaxThreads();
         }
@@ -448,6 +466,9 @@ namespace Opm {
                                      FlowGenericVanguard::comm());
             }
 
+            // Collective, so before the non-output ranks leave.
+            const std::string pre_post_breakdown = PrePostTimings::report(FlowGenericVanguard::comm());
+
             if (! this->output_cout_) {
                 return;
             }
@@ -463,10 +484,15 @@ namespace Opm {
                 Parameters::Get<Parameters::OutputExtraConvergenceInfo>(),
                 R"(OutputExtraConvergenceInfo (--output-extra-convergence-info))"
             };
+            const bool performance =
+                extraConvOutput.want(ConvergenceOutputConfiguration::Option::Performance);
 
+            std::string trailer_summary = simulator_->model().simulator().problem().extraTrailerSummary();
+            if (performance) {
+                trailer_summary += (trailer_summary.empty() ? "" : "\n") + pre_post_breakdown;
+            }
             printFlowTrailer(mpi_size_, threads, total_setup_time_, deck_read_time_, report,
-                             simulator_->model().simulator().problem().extraTrailerSummary(),
-                             extraConvOutput.want(ConvergenceOutputConfiguration::Option::Performance));
+                             trailer_summary, performance);
 
             detail::handleExtraConvergenceOutput(report,
                                                  Parameters::Get<Parameters::OutputExtraConvergenceInfo>(),

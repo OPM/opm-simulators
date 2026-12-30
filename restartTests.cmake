@@ -211,6 +211,25 @@ add_test_compare_restarted_simulation(
 
 add_test_compare_restarted_simulation(
   CASENAME
+    swatinit_gaswater
+  FILENAME
+    SWATINIT_GASWATER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_gaswater
+  ABS_TOL
+    ${abs_tol_restart}
+  REL_TOL
+    ${rel_tol_restart}
+  RESTART_STEP
+    4
+  DIR
+    swatinit
+)
+
+add_test_compare_restarted_simulation(
+  CASENAME
     network_01_restart
   FILENAME
     NETWORK-01-RESTART
@@ -272,6 +291,31 @@ add_test_compare_restarted_simulation(
     spe1
 )
 
+# Restart runs with a well which has not been given a control mode.  The
+# well is shut at report step 2, and stopped from report step 3.
+foreach(step 2 3)
+  add_test_compare_restarted_simulation(
+    CASENAME
+      spe1_stop_without_control_${step}
+    FILENAME
+      SPE1CASE1_STOP_WITHOUT_CONTROL
+    SIMULATOR
+      flow
+    DEV_SIMULATOR
+      flow_blackoil
+    TEST_NAME
+      compareRestartedSim_${RESTART_SIM}+SPE1CASE1_STOP_WITHOUT_CONTROL_${step}
+    ABS_TOL
+      ${abs_tol_restart}
+    REL_TOL
+      ${rel_tol_restart}
+    RESTART_STEP
+      ${step}
+    DIR
+      spe1
+  )
+endforeach()
+
 # Restart run in which a UDQ defining expression has exactly 128
 # characters.  Verifies that we don't overflow the ZUDL character
 # limit in restart files.
@@ -292,6 +336,32 @@ add_test_compare_restarted_simulation(
     2
   DIR
     udq_actionx
+  TEST_ARGS
+    --enable-tuning=true
+)
+
+# Restart in the middle of a guide rate update interval (GUIDERAT item 1 is
+# 30 days).  The restarted run must recompute the guide rates at the same
+# times as the continuous run.  The first time step after the restart differs
+# by up to about 5e-3 in the well rates of this model, hence the larger
+# relative tolerance.
+add_test_compare_restarted_simulation(
+  CASENAME
+    guiderat_restart
+  FILENAME
+    0A1_GRCTRL_LRAT_ORAT_GUIDERAT_RST_MODEL2_STW
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_restart}
+  REL_TOL
+    1e-2
+  RESTART_STEP
+    8
+  DIR
+    model2
   TEST_ARGS
     --enable-tuning=true
 )

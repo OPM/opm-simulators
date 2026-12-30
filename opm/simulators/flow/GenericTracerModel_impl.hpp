@@ -32,7 +32,6 @@
 #include <dune/istl/solvers.hh>
 #include <dune/istl/schwarz.hh>
 #include <dune/istl/preconditioners.hh>
-#include <dune/istl/schwarz.hh>
 
 #include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/common/TimingMacros.hpp>
@@ -44,21 +43,23 @@
 #include <opm/input/eclipse/Schedule/Well/Well.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellTracerProperties.hpp>
 
-#include <opm/models/discretization/ecfv/ecfvstencil.hh>
-
 #include <opm/simulators/flow/GenericTracerModel.hpp>
 #include <opm/simulators/linalg/ilufirstelement.hh>
 #include <opm/simulators/linalg/PropertyTree.hpp>
 #include <opm/simulators/linalg/FlexibleSolver.hpp>
+#include <opm/simulators/utils/UpwindTransportSolver.hpp>
+#include <opm/simulators/utils/VectorVectorDataHandle.hpp>
 
 #include <fmt/format.h>
 
 #include <array>
 #include <functional>
 #include <memory>
-#include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 namespace Opm {
 
@@ -346,42 +347,8 @@ doInit(bool rst, std::size_t numGridDof,
         }
     }
 
-    // allocate matrix for storing the Jacobian of the tracer residual
-    tracerMatrix_ = std::make_unique<TracerMatrix>(numGridDof, numGridDof, TracerMatrix::random);
-
-    // find the sparsity pattern of the tracer matrix
-    using NeighborSet = std::set<unsigned>;
-    std::vector<NeighborSet> neighbors(numGridDof);
-
-    Stencil stencil(gridView_, dofMapper_);
-    for (const auto& elem : elements(gridView_)) {
-        stencil.update(elem);
-
-        for (unsigned primaryDofIdx = 0; primaryDofIdx < stencil.numPrimaryDof(); ++primaryDofIdx) {
-            unsigned myIdx = stencil.globalSpaceIndex(primaryDofIdx);
-
-            for (unsigned dofIdx = 0; dofIdx < stencil.numDof(); ++dofIdx) {
-                unsigned neighborIdx = stencil.globalSpaceIndex(dofIdx);
-                neighbors[myIdx].insert(neighborIdx);
-            }
-        }
-    }
-
-    // allocate space for the rows of the matrix
-    for (unsigned dofIdx = 0; dofIdx < numGridDof; ++ dofIdx) {
-        tracerMatrix_->setrowsize(dofIdx, neighbors[dofIdx].size());
-    }
-    tracerMatrix_->endrowsizes();
-
-    // fill the rows with indices. each degree of freedom talks to
-    // all of its neighbors. (it also talks to itself since
-    // degrees of freedom are sometimes quite egocentric.)
-    for (unsigned dofIdx = 0; dofIdx < numGridDof; ++ dofIdx) {
-        for (const auto& index : neighbors[dofIdx]) {
-            tracerMatrix_->addindex(dofIdx, index);
-        }
-    }
-    tracerMatrix_->endindices();
+    // find the sparsity pattern and the face neighbors of the tracer matrices
+    tracerConnectivity_ = buildCellConnectivity<Stencil>(gridView_, dofMapper_, numGridDof);
 }
 
 template<class Grid, class GridView, class DofMapper, class Stencil, class FluidSystem, class Scalar>
@@ -501,6 +468,44 @@ linearSolveBatchwise_(const TracerMatrix& M, std::vector<TracerVector>& x, std::
         // return the result of the solver
         return converged;
     }
+}
+
+template<class Grid, class GridView, class DofMapper, class Stencil, class FluidSystem, class Scalar>
+bool GenericTracerModel<Grid,GridView,DofMapper,Stencil,FluidSystem,Scalar>::
+linearSolveReorder_(const TracerMatrix& M, std::vector<TracerVector>& x, std::vector<TracerVector>& b)
+{
+    OPM_TIMEBLOCK(tracerSolveReorder);
+    for (auto& v : x) {
+        v = 0.0;
+    }
+
+    // A fallback to the ISTL solver communicates, so all ranks must agree on the result
+    bool solved = true;
+    try {
+        const auto statistics = solveReordered(M, b, x);
+        OpmLog::debug(fmt::format("Tracer reorder solver: {} components, {} loops, "
+                                  "largest component {} cells, {} Gauss-Seidel sweeps",
+                                  statistics.numComponents,
+                                  statistics.numLoops,
+                                  statistics.largestComponent,
+                                  statistics.maxIterations));
+    }
+    catch (const std::runtime_error& e) {
+        OpmLog::warning(fmt::format("Tracer reorder solver failed: {}", e.what()));
+        solved = false;
+    }
+    const auto& comm = gridView_.comm();
+    if (comm.min(static_cast<int>(solved)) == 0) {
+        return false;
+    }
+
+    // The overlap cells get the solution of the rank that owns them
+    if (comm.size() > 1) {
+        auto handle = VectorVectorDataHandle<GridView, std::vector<TracerVector>>(x, gridView_);
+        gridView_.communicate(handle, Dune::InteriorBorder_All_Interface,
+                              Dune::ForwardCommunication);
+    }
+    return true;
 }
 
 } // namespace Opm

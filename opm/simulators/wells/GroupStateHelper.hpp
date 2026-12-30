@@ -41,12 +41,14 @@
 #include <opm/simulators/utils/ParallelCommunication.hpp>
 
 #include <algorithm>
+#include <exception>
 #include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace Opm
@@ -144,7 +146,10 @@ public:
         ~ScopedLoggerGuard()
         {
             if (helper_) {
-                if (do_mpi_gather_) {
+                // While unwinding, the other ranks may never join the gather.
+                // Log locally; only a rank with terminal output prints, so the
+                // other ranks' messages are lost unless a region end gathered them.
+                if (do_mpi_gather_ && std::uncaught_exceptions() == 0) {
                     // 1. Gather messages across MPI ranks
                     DeferredLogger global = gatherDeferredLogger(logger_, helper_->comm());
 
@@ -206,6 +211,29 @@ public:
 
     void accumulateGroupEfficiencyFactor(const Group& group, Scalar& factor) const;
 
+    /// @brief Check whether a well or group violates an injection constraint of an ancestor group.
+    /// @details Starting at @p group, the group tree is traversed upwards while the groups are
+    ///          under FLD or NONE control and available for higher level control. The rate of
+    ///          @p name is then checked against its guide rate share of the target of the first
+    ///          group found with a control of its own.
+    /// @param name Name of the well or group to check.
+    /// @param parent Name of the group @p name belongs to. Unchanged in the recursion.
+    /// @param group Group to check; the parent of @p name in the initial call, and an ancestor
+    ///        further up in the recursion.
+    /// @param rates Surface injection rates of @p name for all active phases. For a group, the
+    ///        rates available for higher level control, i.e. the group rates minus its reduction
+    ///        rates, or the full group rates if @p assume_fld_control is true.
+    /// @param injection_phase Injection phase to check.
+    /// @param efficiency_factor Efficiency factor of @p name, accumulated with the efficiency
+    ///        factors of the groups between @p name and @p group.
+    /// @param resv_coeff Coefficients converting surface rates to reservoir rates.
+    /// @param check_guide_rate Whether to also check if @p name exceeds the guide rate fraction
+    ///        of any group between it and the controlling group.
+    /// @param assume_fld_control If true, @p name is a group on individual control without
+    ///        group controlled wells, and its guide rate share is computed as if it was under FLD
+    ///        control with all its wells under group control.
+    /// @return Whether a constraint is violated, and the factor by which the rate of @p name
+    ///         must be scaled to honour it.
     std::pair<bool, Scalar> checkGroupConstraintsInj(const std::string& name,
                                                      const std::string& parent,
                                                      const Group& group,
@@ -213,7 +241,8 @@ public:
                                                      const Phase injection_phase,
                                                      const Scalar efficiency_factor,
                                                      const std::vector<Scalar>& resv_coeff,
-                                                     const bool check_guide_rate) const;
+                                                     const bool check_guide_rate,
+                                                     const bool assume_fld_control = false) const;
 
     std::pair<bool, Scalar> checkGroupConstraintsProd(const std::string& name,
                                                       const std::string& parent,
@@ -238,11 +267,33 @@ public:
         return *this->deferred_logger_;
     }
 
+    /// @brief Gas lift limits of a group: maximum lift gas and maximum total gas.
+    /// @details The group's GLIFTOPT and GLIFTLIM records, and for a reservoir coupling
+    ///          slave group the limits the master imposes; the smallest value applies.
+    /// @return (max lift gas, max total gas), each nullopt if there is no limit
+    std::pair<std::optional<Scalar>, std::optional<Scalar>>
+    getGasLiftGroupLimits(const Group& group) const;
+
     std::vector<Scalar> getGroupRatesAvailableForHigherLevelControl(const Group& group, const bool is_injector) const;
 
     Scalar getInjectionGroupTarget(const Group& group,
                                    const Phase& injection_phase,
                                    const std::vector<Scalar>& resv_coeff) const;
+
+    /// @brief Gas injection target of a group in mode SALE: its REIN gas rate
+    ///        minus its GCONSALE sales target.
+    /// @param group The group with the GCONSALE sales target.
+    /// @return The target in SI units (surface m3/s), never negative; zero
+    ///         when gas is not an active phase.
+    Scalar getSalesInjectionTarget(const Group& group) const;
+
+    /// @brief Whether a reservoir coupling slave group injects a phase at the
+    ///        master's target alone (GRUPSLAV filter MAST), ignoring its own limits.
+    /// @param group The group to check.
+    /// @param injection_phase The injected phase.
+    /// @return True if the master's target alone sets the group's injection
+    ///         of the phase; always false without reservoir coupling.
+    bool injectsAtMasterTargetOnly(const Group& group, Phase injection_phase) const;
 
     /// @brief Get the guide rate target mode for an injection phase
     /// @param injection_phase The injection phase (WATER, OIL, or GAS)
@@ -254,6 +305,18 @@ public:
     /// Get the production target for a specific control mode (not necessarily the active one).
     Scalar getProductionGroupTargetForMode(const Group& group,
                                            const Group::ProductionCMode cmode) const;
+
+    /// @brief Get the limit on one production rate type of a group, if any.
+    /// @details Returns the group's own GCONPROD limit for rate_type (ORAT, WRAT, GRAT,
+    ///          LRAT or RESV) when the group has that control. For a reservoir coupling slave
+    ///          group, the limit imposed by the master for that rate type is combined
+    ///          with it according to the GRUPSLAV filter flag, so a slave group without
+    ///          GCONPROD still gets the master's limits.
+    /// @param group The production group
+    /// @param rate_type The production rate type
+    /// @return The limit, or std::nullopt if the group has no limit for rate_type
+    std::optional<Scalar> getProductionGroupRateLimit(const Group& group,
+                                                      const Group::ProductionCMode rate_type) const;
 
     /// @brief Get the guide rate target mode for a production group
     /// @param group The production group
@@ -349,6 +412,11 @@ public:
     }
 
     int phaseToActivePhaseIdx(const Phase phase) const;
+
+    /// @brief Lift gas rate the slave reported for a reservoir coupling master group.
+    /// @return The rate, or 0 if the group is not a master group (or in a non-MPI build).
+    ///         The value is the same on all ranks.
+    Scalar reservoirCouplingMasterGroupGasLiftRate(const Group& group, const bool network) const;
 
     const PhaseUsageInfo<IndexTraits>& phaseUsage() const {
         return this->phase_usage_info_;
@@ -449,11 +517,29 @@ public:
 
     Scalar sumWellSurfaceRates(const Group& group, const int phase_pos, const bool injector) const;
 
+    /// @brief Sum how much more lift gas the gas lift wells below a group can take.
+    /// @details For each open producer with WLIFTOPT item 2 = YES: its maximum lift gas rate
+    ///          (WLIFTOPT item 3, or else the largest ALQ of its VFP table) minus its
+    ///          current lift gas rate.  A stopped well adds nothing, as it cannot take more
+    ///          lift gas.  Wells and efficiency factors are counted as in
+    ///          sumWellGasLiftRates(), and the sum is rank-local in the same way.
+    Scalar sumWellGasLiftHeadroom(const Group& group) const;
+
     Scalar sumWellPhaseRates(bool res_rates,
                              const Group& group,
                              const int phase_pos,
                              const bool injector,
                              const bool network = false) const;
+
+    /// @brief Sum the lift gas rates (ALQ) of the open producers below a group.
+    /// @details Like the GGLIR summary vector, a well counts if its VFP table has ALQ
+    ///          type GRAT or if it has no VFP table.  Efficiency factors are applied as in
+    ///          sumWellPhaseRates().  The sum is rank-local: only owned wells count, and,
+    ///          as in sumWellPhaseRates(), a reservoir coupling master group contributes
+    ///          its slave's lift gas on rank 0 only.  The lift gas supply of satellite
+    ///          groups (GSATPROD) is added on rank 0 too, with the network efficiency
+    ///          factors of the groups if @p network is true.
+    Scalar sumWellGasLiftRates(const Group& group, const bool network = false) const;
 
     bool terminalOutput() const
     {
@@ -505,7 +591,13 @@ public:
     /// well equation assembly) evaluate the correct rate type.
     ///
     /// The update is skipped when the GRUPSLAV filter flag is SLAV, meaning
-    /// the slave ignores the master's control for that rate type.
+    /// the slave ignores the master's control for that rate type. A group
+    /// without a master target that applies, which is still on a control mode
+    /// from an earlier master target, gets the control mode of its own GCONPROD
+    /// or GCONINJE back. A mode counts as the group's own when its GCONPROD or
+    /// GCONINJE has a limit for it, or when GCONSALE set it: GRAT with a gas
+    /// target from the sales rate, or the gas injection mode SALE. This is how a
+    /// target that the master withdraws is taken off the group.
     void updateSlaveGroupCmodesFromMaster();
 #endif
 
@@ -524,10 +616,37 @@ public:
         return *this->well_state_;
     }
 
+    /// \brief Scale the rates of the wells under group control below a group.
+    ///
+    /// \param scale Scaling value
+    /// \param group Group to scale for
+    /// \param is_injector True to only scale injection wells in group
+    /// \param well_state Well state
+    /// \param injection_phase When set (with is_injector true), only the injectors
+    ///        of this phase are scaled, and a subgroup stops the recursion only if
+    ///        it has its own control for this phase.  When not set, injectors of
+    ///        all phases are scaled.
     void updateWellRatesFromGroupTargetScale(const Scalar scale,
                                              const Group& group,
                                              bool is_injector,
-                                             WellState<Scalar, IndexTraits>& well_state) const;
+                                             WellState<Scalar, IndexTraits>& well_state,
+                                             std::optional<Phase> injection_phase = std::nullopt) const;
+
+    /// \brief Sum the injection of a phase over the wells that
+    ///        updateWellRatesFromGroupTargetScale() scales for that phase.
+    ///
+    /// These are the open injectors of the phase under group control, in the
+    /// group and in its subgroups without their own control for the phase.
+    /// Wells under individual control and subgroups with their own control
+    /// keep their rates, so a scaling factor that is to bring the phase to a
+    /// target must leave their rates out of what it scales.  The efficiency
+    /// factors are applied as in sumWellPhaseRates(), and the sum is rank-local
+    /// in the same way.
+    ///
+    /// \param res_rates Use reservoir rates instead of surface rates
+    Scalar sumGrupControlledInjectionRates(const Group& group,
+                                           const Phase injection_phase,
+                                           const bool res_rates) const;
 
     /// \brief The contribution of a single well to a group rate sum.
     ///
@@ -664,6 +783,12 @@ private:
     /// check if well/group bottom is a sub well/group of the group top
     bool isInGroupChainTopBot_(const std::string& bottom, const std::string& top) const;
 
+    /// Whether a group has its own injection control (neither FLD nor NONE) for
+    /// the phase, or for any phase if no phase is given.  The rate scaling after
+    /// a control mode switch does not go into such a group.
+    bool hasIndividualInjectionControl_(const std::string& group_name,
+                                        std::optional<Phase> injection_phase) const;
+
     bool isSatelliteGroup_(const Group& group) const;
 
     Scalar satelliteInjectionRate_(const ScheduleState& sched,
@@ -692,6 +817,16 @@ private:
         Phase injection_phase,
         Scalar base_reservoir_rate,
         const std::vector<Scalar>& group_injection_reservoir_rates) const;
+
+    //! \brief Sum value(well, well_state) times the efficiency factor over the open
+    //!        producers below a group whose lift gas is a gas rate (ALQ type GRAT, or no
+    //!        VFP table).  A reservoir coupling master group contributes master_value()
+    //!        on rank 0 only.  Rank-local: only owned wells count.
+    template <class WellValue, class MasterValue>
+    Scalar sumOverGasLiftWells_(const Group& group,
+                                const bool network,
+                                const WellValue& value,
+                                const MasterValue& master_value) const;
 
     Scalar sumProductionRateForControlMode_(const Group& group, Group::ProductionCMode cmode) const;
 
@@ -785,6 +920,17 @@ private:
     Scalar getReservoirCouplingMasterGroupRate_(const Group& group,
                                                 const int phase_pos,
                                                 const ReservoirCoupling::RateKind kind) const;
+
+    /// @brief Whether a slave group has a production target of its own for a rate type.
+    ///
+    /// True when the group's GCONPROD has an active limit for the rate type, or
+    /// for GRAT when GCONSALE has given the group a gas target. Such a target
+    /// is what an uncoupled group would be controlled on.
+    ///
+    /// @param group The slave group
+    /// @param cmode The rate type
+    /// @return True if the group has a target of its own for @p cmode
+    bool hasOwnProductionTarget_(const Group& group, Group::ProductionCMode cmode) const;
 #endif  // RESERVOIR_COUPLING_ENABLED
 
     const WellState<Scalar, IndexTraits>* well_state_ {nullptr};

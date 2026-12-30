@@ -27,6 +27,7 @@
 #include <opm/input/eclipse/Schedule/ResCoup/Slaves.hpp>
 
 #include <opm/models/utils/parametersystem.hpp>
+#include <opm/simulators/flow/BlackoilModelParameters.hpp>
 #include <opm/simulators/timestepping/EclTimeSteppingParams.hpp>
 #include <opm/simulators/utils/ParallelCommunication.hpp>
 
@@ -158,7 +159,7 @@ createSlaveNameToMasterGroupsMap_()
 template <class Scalar>
 std::vector<char *> ReservoirCouplingSpawnSlaves<Scalar>::
 getSlaveArgv_(
-    const std::filesystem::path &data_file,
+    const std::string &data_file,
     const std::string &slave_name,
     std::string &log_filename) const
 {
@@ -473,13 +474,22 @@ spawnSlaveProcesses_()
         MPI_Comm master_slave_comm = MPI_COMM_NULL;
         const auto& data_file_name = slave.dataFilename();
         const auto& directory_path = slave.directoryPath();
-        // Concatenate the directory path and the data file name to get the full path
+        // Concatenate the directory path and the data file name to get the full path.
+        // A relative slave directory (SLAVES item 4) is relative to the directory of
+        // the master deck, not to the working directory the master was started from,
+        // so that the coupled case runs the same from any working directory.
         std::filesystem::path dir_path{directory_path};
+        if (dir_path.is_relative()) {
+            const std::filesystem::path master_deck{Parameters::Get<Parameters::EclDeckFileName>()};
+            dir_path = master_deck.parent_path() / dir_path;
+        }
         std::filesystem::path data_file{data_file_name};
         std::filesystem::path full_path = dir_path / data_file;
+        // Kept alive for as long as slave_argv, which points into it.
+        const std::string full_path_str = full_path.string();
         std::string log_filename; // the getSlaveArgv() function will set this
         std::vector<char *> slave_argv = this->getSlaveArgv_(
-            full_path, slave_name, log_filename
+            full_path_str, slave_name, log_filename
         );
         auto num_procs = slave.numprocs();
         std::vector<int> errcodes(num_procs);

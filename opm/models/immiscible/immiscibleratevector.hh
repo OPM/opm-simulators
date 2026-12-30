@@ -83,9 +83,7 @@ public:
      *
      * \param value The rate vector that will be duplicated.
      */
-    ImmiscibleRateVector(const ImmiscibleRateVector& value)
-        : ParentType(value)
-    {}
+    ImmiscibleRateVector(const ImmiscibleRateVector& value) = default;
 
     /*!
      * \brief Set a mass rate of the conservation quantities.

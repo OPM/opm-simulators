@@ -29,11 +29,17 @@
 
 #include <opm/material/common/MathToolbox.hpp>
 
+#include <opm/material/constraintsolvers/PTFlash.hpp>
+#include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 #include <opm/material/constraintsolvers/SaturationPressure.hpp>
+#include <opm/material/fluidmatrixinteractions/EclMaterialLawManager.hpp>
+#include <opm/material/fluidmatrixinteractions/MaterialTraits.hpp>
+#include <opm/material/fluidstates/CompositionalFluidState.hpp>
 #include <opm/material/fluidsystems/GenericOilGasWaterFluidSystem.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
 #include <opm/input/eclipse/Python/Python.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
@@ -46,6 +52,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -66,6 +74,37 @@ using CompVec = std::array<Scalar, 3>;
 
 constexpr Scalar barsa = 1.0e5;
 constexpr Scalar gravity = 9.80665;
+
+// The records of the single reservoir EOS region of deckString().
+const std::string eosRecords =
+    "EOS\nPR /\n"
+    "BIC\n0\n0\n0\n/\n"
+    "ACF\n0.22394\n0.01142\n0.4884\n/\n"
+    "PCRIT\n73.773\n45.992\n21.03\n/\n"
+    "TCRIT\n304.128\n190.564\n617.7\n/\n"
+    "MW\n44.00\n16.04\n142.28\n/\n"
+    "VCRIT\n0.09412\n0.09863\n0.60980\n/\n";
+
+// Two reservoir EOS regions: the first repeats eosRecords, the second uses SRK
+// and a higher critical temperature of decane.
+const std::string twoEosRegions =
+    "EOS\nPR /\nSRK /\n"
+    "BIC\n0 0 0 /\n0 0 0 /\n"
+    "ACF\n0.22394 0.01142 0.4884 /\n0.22394 0.01142 0.4884 /\n"
+    "PCRIT\n73.773 45.992 21.03 /\n73.773 45.992 21.03 /\n"
+    "TCRIT\n304.128 190.564 617.7 /\n304.128 190.564 640.0 /\n"
+    "MW\n44.00 16.04 142.28 /\n44.00 16.04 142.28 /\n"
+    "VCRIT\n0.09412 0.09863 0.60980 /\n0.09412 0.09863 0.60980 /\n";
+
+// The second EOS region of twoEosRegions on its own.
+const std::string secondEosRegion =
+    "EOS\nSRK /\n"
+    "BIC\n0 0 0 /\n"
+    "ACF\n0.22394 0.01142 0.4884 /\n"
+    "PCRIT\n73.773 45.992 21.03 /\n"
+    "TCRIT\n304.128 190.564 640.0 /\n"
+    "MW\n44.00 16.04 142.28 /\n"
+    "VCRIT\n0.09412 0.09863 0.60980 /\n";
 
 // A 1x1x20 vertical column from 2000 m to 2100 m in 5 m cells, filled with a
 // CO2/methane/decane mixture that grades from methane-rich at the top to
@@ -106,14 +145,8 @@ std::string deckString(const std::string& equil,
         "CNAMES\nCO2\nMETHANE\nDECANE\n/\n"
         "ROCK\n68.9476 0 /\n"
         + zmfvd
-        + rtemp +
-        "EOS\nPR /\n"
-        "BIC\n0\n0\n0\n/\n"
-        "ACF\n0.22394\n0.01142\n0.4884\n/\n"
-        "PCRIT\n73.773\n45.992\n21.03\n/\n"
-        "TCRIT\n304.128\n190.564\n617.7\n/\n"
-        "MW\n44.00\n16.04\n142.28\n/\n"
-        "VCRIT\n0.09412\n0.09863\n0.60980\n/\n"
+        + rtemp
+        + eosRecords +
         "STCOND\n15.0 1.0 /\n"
         + propsExtra
         + regions +
@@ -141,21 +174,31 @@ struct BasicEquilFixture
     /// \param connateWater, maxWater  Per-cell water saturation endpoints, as
     ///        the simulator reads them from the scaled saturation functions.
     /// \param pvtnum  Zero-based PVT region of each cell, empty for one region.
+    /// \param eosnum  Zero-based EOS region of each cell, empty for one region.
+    /// \param swatinit, materialLawManager  Per-cell SWATINIT water and the
+    ///        material law that scales the capillary pressure to hold it.
+    template <class MaterialLawManager = void>
     Computer compute(const std::vector<int>& eqlnum,
                      const std::vector<Scalar>& connateWater = {},
                      const std::vector<Scalar>& maxWater = {},
-                     const std::vector<int>& pvtnum = {}) const
+                     const std::vector<int>& pvtnum = {},
+                     const std::vector<int>& eosnum = {},
+                     const std::vector<Scalar>& swatinit = {},
+                     MaterialLawManager* materialLawManager = nullptr,
+                     const int numSamplePoints = 100) const
     {
         return Computer(eclState,
-                        eclState.compositionalConfig().eosType(0),
+                        eosnum,
                         {depths.begin(), depths.end()},
                         eqlnum,
                         pvtnum,
                         Opm::Parallel::Communication{},
                         gravity,
-                        /*numSamplePoints=*/100,
+                        numSamplePoints,
                         connateWater,
-                        maxWater);
+                        maxWater,
+                        swatinit,
+                        materialLawManager);
     }
 
     Opm::Deck deck;
@@ -182,6 +225,24 @@ struct WarningCapture
 
     std::ostringstream messages;
 };
+
+/// A deck from deckString() with other EOS records for \p numEosRegions regions.
+std::string withEosRecords(std::string deck,
+                           const std::string& records,
+                           const std::size_t numEosRegions)
+{
+    const std::array replacements{
+        std::pair{eosRecords, records},
+        std::pair{std::string{"TABDIMS\n/\n"},
+                  "TABDIMS\n8* " + std::to_string(numEosRegions) + " /\n"},
+    };
+    for (const auto& [from, to] : replacements) {
+        const auto pos = deck.find(from);
+        BOOST_REQUIRE(pos != std::string::npos);
+        deck.replace(pos, from.size(), to);
+    }
+    return deck;
+}
 
 // The mixture composition the ZMFVD table prescribes at a depth.
 CompVec tableComposition(const Scalar depth)
@@ -276,6 +337,175 @@ Scalar waterDensity(const Scalar surfaceDensity, const Scalar bw, const Scalar c
     return surfaceDensity * (1.0 + x + 0.5 * x * x) / bw;
 }
 
+// The depths of the cells whose bubble or dew point exceeds their pressure, so
+// that the flash splits them. The pressures here lie well above any lower dew
+// point.
+template <class FS>
+std::vector<Scalar> supersaturatedDepths(const BasicEquilFixture<FS>& fix,
+                                         const typename BasicEquilFixture<FS>::Computer& computer)
+{
+    using Saturation = Opm::SaturationPressure<Scalar, FS>;
+    constexpr unsigned eosRegionIdx = 0;
+    std::vector<Scalar> depths;
+    for (std::size_t c = 0; c < computer.fluidStates().size(); ++c) {
+        const auto& fs = computer.fluidStates()[c];
+        const CompVec z{fs.moleFraction(0), fs.moleFraction(1), fs.moleFraction(2)};
+        const Scalar pressure = computer.referencePressures()[c];
+        Scalar saturation{};
+        CompVec incipient{};
+        if ((Saturation::bubblePressure(z, fs.temperature(0), eosRegionIdx, saturation, incipient)
+             && (saturation > pressure))
+            || (Saturation::dewPressure(z, fs.temperature(0), eosRegionIdx, saturation, incipient)
+                && (saturation > pressure))) {
+            depths.push_back(fix.depths[c]);
+        }
+    }
+    return depths;
+}
+
+// Flash the cells marked for the two-phase check at their initial state, as
+// the model's first flash does with its default settings, and report those
+// that split.
+template <class FS>
+void reportFlashedCells(const BasicEquilFixture<FS>& fix,
+                        const typename BasicEquilFixture<FS>::Computer& computer)
+{
+    const auto liquidFraction = [&computer](const std::size_t c) {
+        const auto& initial = computer.fluidStates()[c];
+        Opm::CompositionalFluidState<Scalar, FS> fs;
+        fs.setTemperature(initial.temperature(0));
+        fs.setPressure(FS::oilPhaseIdx, computer.referencePressures()[c]);
+        fs.setPressure(FS::gasPhaseIdx, computer.referencePressures()[c]);
+        // The model raises every component to at least 1e-8 before its flash.
+        CompVec z{};
+        Scalar sum = 0.0;
+        for (int comp = 0; comp < 3; ++comp) {
+            z[comp] = std::max(initial.moleFraction(comp), Scalar{1.0e-8});
+            sum += z[comp];
+        }
+        for (int comp = 0; comp < 3; ++comp) {
+            fs.setMoleFraction(comp, z[comp] / sum);
+            fs.setKvalue(comp, fs.wilsonK_(comp));
+        }
+        fs.setLvalue(-1.0);
+        Opm::PTFlash<Scalar, FS>::flash_solve_scalar(fs, Opm::PTFlashMethod::SsiNewton, 1.0e-8);
+        return fs.L();
+    };
+    const std::vector<Scalar> depths(fix.depths.begin(), fix.depths.end());
+    Opm::EQUIL::Comp::reportTwoPhaseCells(computer.twoPhaseCheckRegions(),
+                                          depths,
+                                          liquidFraction,
+                                          fix.eclState.getInitConfig().getEquil().size(),
+                                          Opm::Parallel::Communication{});
+}
+
+// The least and most share of the smaller phase, in percent, that a two-phase
+// warning gives as "holding <least>% to <most>% of the hydrocarbon moles".
+std::pair<Scalar, Scalar> reportedShares(const std::string& messages)
+{
+    constexpr std::string_view holding = "holding ";
+    constexpr std::string_view to = "% to ";
+    constexpr std::string_view moles = "% of the hydrocarbon moles";
+    const auto start = messages.find(holding);
+    BOOST_REQUIRE(start != std::string::npos);
+    const char* const first = messages.c_str() + start + holding.size();
+    char* stop = nullptr;
+    const Scalar least = std::strtod(first, &stop);
+    BOOST_REQUIRE(stop != first);
+    BOOST_REQUIRE(std::string_view(stop).starts_with(to));
+    const char* const second = stop + to.size();
+    const Scalar most = std::strtod(second, &stop);
+    BOOST_REQUIRE(stop != second);
+    BOOST_CHECK(std::string_view(stop).starts_with(moles));
+    return {least, most};
+}
+
+// The connate water of the saturation functions below.
+constexpr Scalar swatinitConnateSw = 0.1;
+
+// A three-phase deck with the SWATINIT values \p swatinit. Its water-oil
+// capillary pressure falls from 2 bar at the connate water to zero at full
+// water saturation, or is zero throughout without \p capillaryPressure.
+// \p ppcwmax is an optional PPCWMAX keyword.
+std::string swatinitDeckString(const std::string& equil,
+                               const std::string& swatinit,
+                               const bool capillaryPressure = true,
+                               const std::string& ppcwmax = "")
+{
+    return deckString(equil, "EQLDIMS\n/\n", "",
+                      "ZMFVD\n"
+                      " 2000   0 0.7 0.3\n"
+                      " 2100   0 0.3 0.7  /\n",
+                      "RTEMP\n100\n/\n",
+                      "OIL\nGAS\nWATER\n",
+                      (capillaryPressure ? "SWFN\n 0.1 0.0 2.0\n 0.5 0.2 0.5\n 1.0 1.0 0.0 /\n"
+                                         : "SWFN\n 0.1 0.0 0.0\n 0.5 0.2 0.0\n 1.0 1.0 0.0 /\n")
+                      + std::string{"SGFN\n 0.0 0.0 0.0\n 0.9 1.0 0.0 /\n"
+                                    "SOF3\n 0.0 0.0 0.0\n 0.9 1.0 1.0 /\n"}
+                      + ppcwmax + "SWATINIT\n" + swatinit + " /\n");
+}
+
+using MaterialTraits = Opm::ThreePhaseMaterialTraits<Scalar,
+                                                     WaterFluidSystem::waterPhaseIdx,
+                                                     WaterFluidSystem::oilPhaseIdx,
+                                                     WaterFluidSystem::gasPhaseIdx,
+                                                     /*enableHysteresis=*/true,
+                                                     /*enableEndPointScaling=*/true>;
+using MaterialLawManager = Opm::EclMaterialLaw::Manager<MaterialTraits>;
+
+// Sets up the saturation functions of the cells as the simulator does.
+void initMaterialLaw(MaterialLawManager& manager,
+                     const Opm::EclipseState& eclState,
+                     const std::size_t numCells)
+{
+    manager.initFromState(eclState);
+    manager.initParamsForElements(
+        eclState, numCells,
+        [](const Opm::FieldPropsManager& fieldProps,
+           const std::string& keyword,
+           const bool needsTranslation)
+        {
+            auto values = fieldProps.get_int(keyword);
+            for (auto& value : values) {
+                value -= static_cast<int>(needsTranslation);
+            }
+            return values;
+        },
+        [](const unsigned cell) { return cell; });
+}
+
+// The water-oil capillary pressure of a cell at water saturation \p sw.
+Scalar waterOilPc(const MaterialLawManager& manager, const unsigned cell, const Scalar sw)
+{
+    WaterEquilFixture::Computer::FluidState fs;
+    fs.setSaturation(WaterFluidSystem::waterPhaseIdx, sw);
+    fs.setSaturation(WaterFluidSystem::oilPhaseIdx, 1.0 - sw);
+    fs.setSaturation(WaterFluidSystem::gasPhaseIdx, 0.0);
+    std::array<Scalar, WaterFluidSystem::numPhases> pc{};
+    MaterialLawManager::MaterialLaw::capillaryPressures(pc, manager.materialLawParams(cell), fs);
+    return pc[WaterFluidSystem::oilPhaseIdx] - pc[WaterFluidSystem::waterPhaseIdx];
+}
+
+// Checks that the water of a cell above the contact is where its capillary
+// pressure curve meets the hydrocarbon pressure less the water pressure, or the
+// connate water where the curve stays below that difference.
+void checkWaterOnCurve(const MaterialLawManager& manager,
+                       const unsigned cell,
+                       const WaterEquilFixture::Computer::FluidState& fs)
+{
+    const Scalar sw = fs.saturation(WaterFluidSystem::waterPhaseIdx);
+    const Scalar pcow = fs.pressure(WaterFluidSystem::oilPhaseIdx)
+                      - fs.pressure(WaterFluidSystem::waterPhaseIdx);
+    const Scalar connate = manager.oilWaterScaledEpsInfoDrainage(cell).Swl;
+    if (waterOilPc(manager, cell, connate) <= pcow) {
+        BOOST_CHECK_CLOSE(sw, connate, 1e-10);
+    }
+    else {
+        BOOST_CHECK_GT(sw, connate);
+        BOOST_CHECK_CLOSE(waterOilPc(manager, cell, sw), pcow, 1e-6);
+    }
+}
+
 } // Anonymous namespace
 
 BOOST_AUTO_TEST_CASE(Type1LiquidRootPressureIntegration)
@@ -365,9 +595,7 @@ BOOST_AUTO_TEST_CASE(GasCapAboveContact)
     const CompVec liquid = tableComposition(2050.0);
     Scalar psat = 0.0;
     CompVec vapor{};
-    BOOST_REQUIRE(SatP::bubblePressure(liquid, 373.15,
-                                       fix.eclState.compositionalConfig().eosType(0),
-                                       psat, vapor));
+    BOOST_REQUIRE(SatP::bubblePressure(liquid, 373.15, /*eosRegionIdx=*/0, psat, vapor));
     BOOST_CHECK_SMALL(std::abs(psat - 160.5601 * barsa), 0.05 * barsa);
 
     for (std::size_t c = 0; c < states.size(); ++c) {
@@ -515,27 +743,29 @@ BOOST_AUTO_TEST_CASE(CompvdTwoZoneContactOutsideTheCells)
     // The contact can lie below every cell with the datum beyond it. The
     // column carrying the datum is then integrated to the contact before the
     // other one starts, so the interval between the contact and the cells
-    // keeps the density of its own phase.
+    // keeps the EOS root of its own zone. All rows hold one mixture, whose two
+    // roots differ by an order of magnitude in density at 10 bar.
     const auto bottomCellPressure = [](const std::string& goc) {
         const EquilFixture fix(deckString(
-            "EQUIL\n 2300 300 2400 0 " + goc + " 0 /\n", "EQLDIMS\n/\n", "",
+            "EQUIL\n 2150 10 2400 0 " + goc + " 0 /\n", "EQLDIMS\n/\n", "",
             "COMPVD\n"
-            " 2000   0 0.95 0.05  0  150.0\n"
-            " 2100   0 0.95 0.05  0  150.0\n"
-            " 2250   0 0.60 0.40  1  150.0\n"
-            " 2400   0 0.40 0.60  1  150.0 /\n"));
+            " 2000   0 0.5 0.5  0  10.0\n"
+            " 2100   0 0.5 0.5  0  10.0\n"
+            " 2140   0 0.5 0.5  1  10.0\n"
+            " 2200   0 0.5 0.5  1  10.0 /\n"));
         const auto states = fix.compute(std::vector<int>(20, 0)).fluidStates();
         // Every cell lies above either contact, so the whole column is gas.
         BOOST_REQUIRE_EQUAL(states.size(), std::size_t{20});
         return states.back().pressure(FluidSystem::gasPhaseIdx);
     };
 
-    // Moving the contact down turns part of the path from the datum from
-    // liquid into gas, which is lighter, so the cells gain pressure. Pinning
-    // the contact onto the cells would make the two runs identical instead.
+    // Moving the contact down turns part of the path from the datum from the
+    // liquid root into the gas root, which is lighter, so the cells gain
+    // pressure. Pinning the contact onto the cells would make the two runs
+    // identical instead.
     const Scalar shallowContact = bottomCellPressure("2100");
-    const Scalar deepContact = bottomCellPressure("2250");
-    BOOST_CHECK_GT(deepContact - shallowContact, 3.0 * barsa);
+    const Scalar deepContact = bottomCellPressure("2140");
+    BOOST_CHECK_GT(deepContact - shallowContact, 1.0 * barsa);
 }
 
 BOOST_AUTO_TEST_CASE(NonzeroContactCapillaryPressureIsAnError)
@@ -656,6 +886,81 @@ BOOST_AUTO_TEST_CASE(MismatchedEqlnumSizeFailsOnAllRanks)
     }
 }
 
+BOOST_AUTO_TEST_CASE(EachRegionTakesTheEquationOfStateOfItsCells)
+{
+    // Two equilibration regions, each in its own EOS region. Each must
+    // equilibrate exactly as in a deck holding its EOS region alone.
+    const auto deck = [](const std::string& eosnum) {
+        return deckString("EQUIL\n"
+                          " 2010 150 2300 0 2000 0 /\n"
+                          " 2060 200 2300 0 2050 0 /\n",
+                          "EQLDIMS\n2 /\n"
+                          "REGDIMS\n2 1 0 0 /\n",
+                          "REGIONS\n"
+                          "EQLNUM\n10*1 10*2 /\n" + eosnum,
+                          "ZMFVD\n"
+                          " 2000   0 0.7 0.3\n"
+                          " 2100   0 0.3 0.7  /\n"
+                          " 2000   0 0.7 0.3\n"
+                          " 2100   0 0.3 0.7  /\n");
+    };
+    std::vector<int> regions(20, 0);
+    std::fill(regions.begin() + 10, regions.end(), 1);
+
+    // The fluid system is static, so each fixture computes before the next one
+    // initializes it.
+    const auto pressures = [&regions](const EquilFixture& fix, const std::vector<int>& eosnum) {
+        const auto states = fix.compute(regions, {}, {}, {}, eosnum).fluidStates();
+        std::vector<Scalar> result;
+        std::ranges::transform(states, std::back_inserter(result), [](const auto& fs) {
+            return Opm::getValue(fs.pressure(FluidSystem::oilPhaseIdx));
+        });
+        return result;
+    };
+    const auto both = pressures(
+        EquilFixture(withEosRecords(deck("EOSNUM\n10*1 10*2 /\n"), twoEosRegions, 2)), regions);
+    const auto first = pressures(EquilFixture(deck("")), {});
+    const auto second = pressures(EquilFixture(withEosRecords(deck(""), secondEosRegion, 1)), {});
+
+    for (std::size_t c = 0; c < both.size(); ++c) {
+        BOOST_TEST_CONTEXT("cell " << c) {
+            BOOST_CHECK_CLOSE(both[c], c < 10 ? first[c] : second[c], 1e-10);
+        }
+    }
+    // The second EOS region changes the column it holds.
+    BOOST_CHECK_GT(std::abs(second.back() - first.back()), 0.01 * barsa);
+}
+
+BOOST_AUTO_TEST_CASE(RegionAcrossEosRegionsIsRejected)
+{
+    const EquilFixture fix(withEosRecords(
+        deckString("EQUIL\n 2010 150 2300 0 2000 0 /\n", "EQLDIMS\n/\n",
+                   "REGIONS\nEOSNUM\n10*1 10*2 /\n"),
+        twoEosRegions, 2));
+    std::vector<int> eosnum(20, 0);
+    std::fill(eosnum.begin() + 10, eosnum.end(), 1);
+
+    BOOST_CHECK_EXCEPTION(fix.compute(std::vector<int>(20, 0), {}, {}, {}, eosnum),
+                          std::runtime_error,
+                          [](const std::runtime_error& error) {
+                              return std::string_view{error.what()}.find(
+                                  "Equilibration region 1 holds cells of EOS regions 1 and 2")
+                                  != std::string_view::npos;
+                          });
+}
+
+BOOST_AUTO_TEST_CASE(InvalidEosnumFailsOnAllRanks)
+{
+    const EquilFixture fix(deckString("EQUIL\n 2010 150 2300 0 2000 0 /\n"));
+    std::vector<int> eosnum(20, 0);
+    const Opm::Parallel::Communication comm;
+    if (comm.rank() == 0) {
+        eosnum.back() = 1;
+    }
+
+    BOOST_CHECK_THROW(fix.compute(std::vector<int>(20, 0), {}, {}, {}, eosnum), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(ConstantTemperatureFromRtempvd)
 {
     // A depth-independent reservoir temperature is a single-row RTEMPVD
@@ -753,8 +1058,7 @@ BOOST_AUTO_TEST_CASE(GasOilContactOutsideDepthTables)
             const Scalar temperature = aboveTable ? 373.15 : 393.15;
             Scalar psat{};
             CompVec vapor{};
-            BOOST_REQUIRE(SatP::bubblePressure(liquid, temperature,
-                                               fix.eclState.compositionalConfig().eosType(0),
+            BOOST_REQUIRE(SatP::bubblePressure(liquid, temperature, /*eosRegionIdx=*/0,
                                                psat, vapor));
 
             const auto states = fix.compute(std::vector<int>(20, 0)).fluidStates();
@@ -837,7 +1141,8 @@ BOOST_AUTO_TEST_CASE(CompvdStatedPhaseSelectsEosRoot)
 BOOST_AUTO_TEST_CASE(CompvdTwoZoneGasOverLiquid)
 {
     // COMPVD naming both phases describes a gas zone over a liquid one meeting
-    // at the gas-oil contact. Each zone takes the composition of its own rows.
+    // at the gas-oil contact. No cell lies between the last vapour row and the
+    // first liquid row, so each zone takes the composition of its own rows.
     // Here the liquid column is anchored at the datum and the gas column at the
     // contact, making pressure continuous while the gradient changes there.
     const EquilFixture fix(deckString(
@@ -915,23 +1220,91 @@ BOOST_AUTO_TEST_CASE(CompvdTwoZoneDatumInGasZone)
 
 BOOST_AUTO_TEST_CASE(CompvdTwoZoneClampsCompositionOutsideRows)
 {
-    // The vapour rows cover 2020 m to 2040 m only. Gas cells outside that band
-    // take the endpoint composition rather than a continued slope, as the
-    // ZMFVD tables do.
+    // The rows cover 2020 m to 2080 m only. Cells outside that band take the
+    // endpoint composition rather than a continued slope, as the ZMFVD tables
+    // do. Cells inside it interpolate the rows, also across the gap from the
+    // last vapour row at 2040 m to the first liquid row at 2051 m.
     const EquilFixture fix(deckString(
         "EQUIL\n 2062.5 200 2300 0 2050 0 /\n", "EQLDIMS\n/\n", "",
         "COMPVD\n"
         " 2020   0 0.99 0.01  0  150.0\n"
         " 2040   0 0.90 0.10  0  150.0\n"
         " 2051   0 0.60 0.40  1  150.0\n"
-        " 2100   0 0.40 0.60  1  150.0 /\n"));
+        " 2080   0 0.40 0.60  1  150.0 /\n"));
     const auto states = fix.compute(std::vector<int>(20, 0)).fluidStates();
 
-    for (std::size_t c = 0; c < 10; ++c) {
+    for (std::size_t c = 0; c < states.size(); ++c) {
         BOOST_TEST_CONTEXT("Cell " << c << " at " << fix.depths[c] << " m") {
-            const Scalar t = std::clamp((fix.depths[c] - 2020.0) / 20.0, 0.0, 1.0);
-            BOOST_CHECK_SMALL(states[c].moleFraction(1) - (0.99 - 0.09 * t), 1e-10);
-            BOOST_CHECK_SMALL(states[c].moleFraction(2) - (0.01 + 0.09 * t), 1e-10);
+            if (fix.depths[c] < 2040.0) {
+                const Scalar t = std::clamp((fix.depths[c] - 2020.0) / 20.0, 0.0, 1.0);
+                BOOST_CHECK_SMALL(states[c].moleFraction(1) - (0.99 - 0.09 * t), 1e-10);
+                BOOST_CHECK_SMALL(states[c].moleFraction(2) - (0.01 + 0.09 * t), 1e-10);
+            }
+            else if (fix.depths[c] > 2080.0) {
+                BOOST_CHECK_SMALL(states[c].moleFraction(1) - 0.40, 1e-10);
+                BOOST_CHECK_SMALL(states[c].moleFraction(2) - 0.60, 1e-10);
+            }
+            else {
+                const Scalar methane = (fix.depths[c] < 2051.0)
+                    ? 0.90 - 0.30 * (fix.depths[c] - 2040.0) / 11.0
+                    : 0.60 - 0.20 * (fix.depths[c] - 2051.0) / 29.0;
+                BOOST_CHECK_SMALL(states[c].moleFraction(1) - methane, 1e-10);
+                BOOST_CHECK_SMALL(states[c].moleFraction(2) - (1.0 - methane), 1e-10);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(CompvdTwoZoneInterpolatesAcrossTheRowGap)
+{
+    // With EQUIL item 10 = 1 the rows give the total composition also between
+    // the last vapour row (2030 m) and the first liquid row (2070 m). The
+    // downstream flash may split cells in this gap. The contact at 2050 m
+    // selects the EOS root and nominal phase on either side of it.
+    const auto states = [](const std::string& datum,
+                           const std::string& vaporFlag,
+                           const std::string& liquidFlag) {
+        const EquilFixture fix(deckString(
+            "EQUIL\n " + datum + " 200 2300 0 2050 0 /\n", "EQLDIMS\n/\n", "",
+            "COMPVD\n"
+            " 2000   0 0.95 0.05  " + vaporFlag + "  150.0\n"
+            " 2030   0 0.95 0.05  " + vaporFlag + "  150.0\n"
+            " 2070   0 0.60 0.40  " + liquidFlag + "  150.0\n"
+            " 2100   0 0.40 0.60  " + liquidFlag + "  150.0 /\n"));
+        return fix.compute(std::vector<int>(20, 0)).fluidStates();
+    };
+    const auto depth = [](const std::size_t c) { return 2002.5 + 5.0 * static_cast<Scalar>(c); };
+
+    const auto twoZone = states("2072.5", "0", "1");
+    BOOST_REQUIRE_EQUAL(twoZone.size(), std::size_t{20});
+    for (std::size_t c = 0; c < twoZone.size(); ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c << " at " << depth(c) << " m") {
+            const Scalar d = depth(c);
+            const Scalar methane = (d < 2070.0)
+                ? 0.95 - 0.35 * std::clamp((d - 2030.0) / 40.0, 0.0, 1.0)
+                : 0.60 - 0.20 * (d - 2070.0) / 30.0;
+            BOOST_CHECK_SMALL(twoZone[c].moleFraction(1) - methane, 1e-10);
+            BOOST_CHECK_SMALL(twoZone[c].moleFraction(2) - (1.0 - methane), 1e-10);
+            BOOST_CHECK_CLOSE(twoZone[c].saturation(d < 2050.0 ? FluidSystem::gasPhaseIdx
+                                                               : FluidSystem::oilPhaseIdx),
+                              1.0, 1e-10);
+        }
+    }
+
+    // The zone holding the datum therefore matches a region whose rows all
+    // name its phase.
+    for (const auto& [datum, flag, phaseIdx] :
+         {std::tuple{"2072.5", "1", FluidSystem::oilPhaseIdx},
+          std::tuple{"2012.5", "0", FluidSystem::gasPhaseIdx}}) {
+        BOOST_TEST_CONTEXT("Datum at " << datum << " m") {
+            const auto zones = states(datum, "0", "1");
+            const auto onePhase = states(datum, flag, flag);
+            for (std::size_t c = 0; c < zones.size(); ++c) {
+                if ((depth(c) < 2050.0) == (phaseIdx == FluidSystem::gasPhaseIdx)) {
+                    BOOST_CHECK_CLOSE(zones[c].pressure(phaseIdx),
+                                      onePhase[c].pressure(phaseIdx), 1e-10);
+                }
+            }
         }
     }
 }
@@ -983,9 +1356,9 @@ BOOST_AUTO_TEST_CASE(CompvdTwoZoneContactOutsideRowGap)
 BOOST_AUTO_TEST_CASE(CompvdTwoZoneKeepsTheLastVapourRowGas)
 {
     // A cell on the gas-oil contact belongs to the liquid zone, but with EQUIL
-    // item 10 = 1 the rows decide the phase. The cell at 2032.5 m sits on the
-    // last vapour row, both when the contact lies on that row and when it moves
-    // there from above.
+    // item 10 = 1 the last vapour row keeps its label. The cell at 2032.5 m sits
+    // on that row, both when the contact lies on it and when it moves there
+    // from above.
     for (const std::string goc : {"2032.5", "2020"}) {
         BOOST_TEST_CONTEXT("Contact at " << goc << " m") {
             const EquilFixture fix(deckString(
@@ -1000,9 +1373,11 @@ BOOST_AUTO_TEST_CASE(CompvdTwoZoneKeepsTheLastVapourRowGas)
             BOOST_CHECK_CLOSE(states[6].saturation(FluidSystem::gasPhaseIdx), 1.0, 1e-10);
             BOOST_CHECK_SMALL(states[6].moleFraction(1) - 0.95, 1e-10);
 
-            // The cells below that row belong to the liquid zone.
+            // The cells below that row belong to the liquid zone, with the
+            // composition interpolated towards the first liquid row.
             BOOST_CHECK_CLOSE(states[7].saturation(FluidSystem::oilPhaseIdx), 1.0, 1e-10);
-            BOOST_CHECK_SMALL(states[7].moleFraction(1) - 0.60, 1e-10);
+            BOOST_CHECK_SMALL(states[7].moleFraction(1)
+                              - (0.95 - 0.35 * (2037.5 - 2032.5) / (2051.0 - 2032.5)), 1e-10);
         }
     }
 }
@@ -1414,6 +1789,25 @@ BOOST_AUTO_TEST_CASE(DatumOnCoincidentContactsKeepsTheGasRoot)
     BOOST_CHECK_CLOSE(inferred, stated, 1e-8);
 }
 
+BOOST_AUTO_TEST_CASE(CoincidentContactsNeedNoPhaseLabelling)
+{
+    // Below coinciding contacts there is only water, so a composition that does
+    // not vary across the gas-oil contact needs no warning. With the contact
+    // above the water the hydrocarbon spans it, and the warning remains.
+    const auto warnsAboutLabelling = [](const std::string& equil) {
+        const WaterEquilFixture fix(waterDeckString(equil, "COMPVD\n 2000 0 0.5 0.5 0 10.0 /\n"));
+        WarningCapture warnings;
+        const auto states = fix.compute(std::vector<int>(20, 0),
+                                        std::vector<Scalar>(20, connateSw),
+                                        std::vector<Scalar>(20, 1.0)).fluidStates();
+        BOOST_REQUIRE_EQUAL(states.size(), std::size_t{20});
+        return warnings.messages.str().find("phase labeling") != std::string::npos;
+    };
+
+    BOOST_CHECK(!warnsAboutLabelling("EQUIL\n 2060 10 2050 0 2050 0 /\n"));
+    BOOST_CHECK(warnsAboutLabelling("EQUIL\n 2060 10 2050 0 2030 0 /\n"));
+}
+
 BOOST_AUTO_TEST_CASE(WaterEndpointsAreReadPerCell)
 {
     // The endpoints come from the scaled saturation functions, so they may
@@ -1569,6 +1963,813 @@ BOOST_AUTO_TEST_CASE(WaterContactAboveCells)
                 BOOST_CHECK(std::isfinite(states[c].pressure(phase)));
                 BOOST_CHECK_CLOSE(states[c].pressure(phase),
                                   expected[c].pressure(phase), 1e-8);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Type1WarnsAboutTwoPhaseCells)
+{
+    // Type 1 integrates this column with the liquid root. At 200 bar the six
+    // methane-rich cells at the top lie below their bubble point, so the flash
+    // splits them. At 245 bar only the top cell does, and at 300 bar none.
+    for (const auto& [pressure, numSplit, report] :
+         {std::tuple{"200", std::size_t{6}, "cells between 2002.50 m and 2027.50 m split"},
+          std::tuple{"245", std::size_t{1}, "cells at 2002.50 m split"},
+          std::tuple{"300", std::size_t{0}, "split into gas and liquid"}}) {
+        BOOST_TEST_CONTEXT("Datum pressure " << pressure << " bar") {
+            const EquilFixture fix(deckString("EQUIL\n 2050 " + std::string{pressure}
+                                              + " 2300 0 2000 0 /\n"));
+            WarningCapture warnings;
+            const auto computer = fix.compute(std::vector<int>(20, 0));
+            reportFlashedCells(fix, computer);
+            BOOST_REQUIRE_EQUAL(supersaturatedDepths(fix, computer).size(), numSplit);
+            BOOST_CHECK_EQUAL(warnings.messages.str().find(report) != std::string::npos,
+                              numSplit > 0);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(SwatinitWaterIsHeldByTheScaledCapillaryPressure)
+{
+    // Above the water-oil contact at 2050 m each cell takes its SWATINIT water,
+    // and its capillary pressure curve is scaled to hold that water at the
+    // pressure difference between the hydrocarbon and the water. Below the
+    // contact the water pressure exceeds the hydrocarbon pressure, so the water
+    // fills the pore space and the curve keeps its input scale.
+    const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                   "20*0.3"));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+    const Scalar inputMaxPcow = manager.oilWaterScaledEpsInfoDrainage(0).maxPcow;
+    BOOST_REQUIRE_CLOSE(inputMaxPcow, 2.0 * barsa, 1e-10);
+
+    const auto states = fix.compute(std::vector<int>(20, 0),
+                                    std::vector<Scalar>(20, swatinitConnateSw),
+                                    std::vector<Scalar>(20, 1.0),
+                                    /*pvtnum=*/{},
+                                    /*eosnum=*/{},
+                                    std::vector<Scalar>(20, 0.3),
+                                    &manager).fluidStates();
+
+    for (unsigned c = 0; c < states.size(); ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            const auto& fs = states[c];
+            if (fix.depths[c] > 2050.0) {
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 1.0, 1e-10);
+                BOOST_CHECK_EQUAL(manager.oilWaterScaledEpsInfoDrainage(c).maxPcow,
+                                  inputMaxPcow);
+            }
+            else {
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 0.3, 1e-10);
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::oilPhaseIdx), 0.7, 1e-10);
+                BOOST_CHECK_CLOSE(waterOilPc(manager, c, 0.3),
+                                  fs.pressure(WaterFluidSystem::oilPhaseIdx)
+                                      - fs.pressure(WaterFluidSystem::waterPhaseIdx),
+                                  1e-8);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(CompvdTwoZoneWarnsAboutSplitGapCells)
+{
+    // At 300 bar the vapour and liquid rows are single-phase, but the blends
+    // between them above the contact at 2050 m are not. The deeper three of
+    // those gas-zone cells lie below their bubble point rather than a dew point.
+    // The upper two of them split mostly into vapour and the lower two mostly
+    // into liquid; the warning gives the share of the smaller phase.
+    const EquilFixture fix(deckString(
+        "EQUIL\n 2072.5 300 2300 0 2050 0 /\n", "EQLDIMS\n/\n", "",
+        "COMPVD\n"
+        " 2000   0 0.95 0.05  0  150.0\n"
+        " 2030   0 0.95 0.05  0  150.0\n"
+        " 2070   0 0.60 0.40  1  150.0\n"
+        " 2100   0 0.40 0.60  1  150.0 /\n"));
+    WarningCapture warnings;
+    const auto computer = fix.compute(std::vector<int>(20, 0));
+    reportFlashedCells(fix, computer);
+    const auto split = supersaturatedDepths(fix, computer);
+    BOOST_REQUIRE_EQUAL(split.size(), std::size_t{4});
+    BOOST_CHECK_EQUAL(split.front(), 2032.5);
+    BOOST_CHECK_EQUAL(split.back(), 2047.5);
+    const auto messages = warnings.messages.str();
+    BOOST_CHECK(messages.find("cells between 2032.50 m and 2047.50 m split into gas and liquid "
+                              "at their initial pressure, with the smaller phase holding ")
+                != std::string::npos);
+    // The shares follow the flash numerics, so they are checked to 1% rather
+    // than to their last printed digit.
+    const auto [least, most] = reportedShares(messages);
+    BOOST_CHECK_CLOSE(least, 7.72, 1.0);
+    BOOST_CHECK_CLOSE(most, 38.9, 1.0);
+}
+
+BOOST_AUTO_TEST_CASE(TwoPhaseWarningEndsAtTheWaterContact)
+{
+    // At 50 bar every cell lies below its bubble point, but below the
+    // water-oil contact at 2050 m the pore space holds water.
+    const WaterEquilFixture fix(waterDeckString("EQUIL\n 2010 50 2050 0 2000 0 /\n"));
+    WarningCapture warnings;
+    const auto computer = fix.compute(std::vector<int>(20, 0));
+    std::vector<int> checked(20, -1);
+    std::fill_n(checked.begin(), 10, 0);
+    BOOST_CHECK_EQUAL_COLLECTIONS(computer.twoPhaseCheckRegions().begin(),
+                                  computer.twoPhaseCheckRegions().end(),
+                                  checked.begin(), checked.end());
+    reportFlashedCells(fix, computer);
+    BOOST_REQUIRE_EQUAL(supersaturatedDepths(fix, computer).size(), std::size_t{20});
+    BOOST_CHECK(warnings.messages.str().find("cells between 2002.50 m and 2047.50 m split "
+                                             "into gas and liquid") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(Type3GasCapIsNotReportedAsTwoPhase)
+{
+    // Type 3 fills the gas cap with the vapour in equilibrium with the contact
+    // liquid. The pressure falls above the contact, taking that vapour just
+    // below its dew point, so every such gas cap splits slightly. Only type 1
+    // is reported.
+    const EquilFixture fix(deckString("EQUIL\n 2010 150 2300 0 2050 0 3* 3 /\n"));
+    WarningCapture warnings;
+    const auto computer = fix.compute(std::vector<int>(20, 0));
+    BOOST_CHECK(std::ranges::all_of(computer.twoPhaseCheckRegions(),
+                                    [](const int region) { return region < 0; }));
+    reportFlashedCells(fix, computer);
+    BOOST_REQUIRE(!supersaturatedDepths(fix, computer).empty());
+    BOOST_CHECK(warnings.messages.str().find("split into gas and liquid") == std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(SaturatedType1GasCapIsNotReportedAsTwoPhase)
+{
+    // Type 1 with the gas cap type 3 builds: the vapour rows hold the vapour in
+    // equilibrium with the contact liquid, and the datum at the contact holds
+    // the bubble point of that liquid. The pressure falls above the contact, so
+    // every gas cell condenses a liquid mole fraction of about 1e-4, too little
+    // to report.
+    const CompVec liquid{0.0, 0.5, 0.5};
+    Scalar psat{};
+    CompVec vapour{};
+    // A fixture sets up the fluid system that the bubble point needs.
+    const EquilFixture init(deckString("EQUIL\n 2050 150 2300 0 2050 0 /\n"));
+    BOOST_REQUIRE(SatP::bubblePressure(liquid, 373.15, /*eosRegionIdx=*/0, psat, vapour));
+
+    const std::string vapourRow = std::to_string(vapour[0]) + " " + std::to_string(vapour[1])
+                                  + " " + std::to_string(vapour[2]) + "  0  150.0\n";
+    const EquilFixture fix(deckString(
+        "EQUIL\n 2050 " + std::to_string(psat / barsa) + " 2300 0 2050 0 /\n",
+        "EQLDIMS\n/\n", "",
+        "COMPVD\n"
+        " 2000   " + vapourRow +
+        " 2049.5 " + vapourRow +
+        " 2050.5 0 0.5 0.5  1  150.0\n"
+        " 2100   0 0.3 0.7  1  150.0 /\n"));
+    WarningCapture warnings;
+    const auto computer = fix.compute(std::vector<int>(20, 0));
+    reportFlashedCells(fix, computer);
+    const auto split = supersaturatedDepths(fix, computer);
+    BOOST_REQUIRE_EQUAL(split.size(), std::size_t{10});
+    BOOST_CHECK_EQUAL(split.back(), 2047.5);
+    BOOST_CHECK(warnings.messages.str().find("split into gas and liquid") == std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(SwatinitBelowTheConnateWaterKeepsTheConnateWater)
+{
+    // No cell holds less than its connate water, so SWATINIT below it raises
+    // the water to the connate saturation. The scaled curve then reaches the
+    // pressure difference between the hydrocarbon and the water there, but
+    // never exceeds the input maximum of 2 bar.
+    const Scalar maxPc = 2.0 * barsa;
+    const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                   "20*0.05"));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+
+    const auto states = fix.compute(std::vector<int>(20, 0),
+                                    std::vector<Scalar>(20, swatinitConnateSw),
+                                    std::vector<Scalar>(20, 1.0),
+                                    /*pvtnum=*/{},
+                                    /*eosnum=*/{},
+                                    std::vector<Scalar>(20, 0.05),
+                                    &manager).fluidStates();
+
+    std::array<int, 2> numCells{}; // Cells below and above the input maximum.
+    for (unsigned c = 0; fix.depths[c] < 2050.0; ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            const auto& fs = states[c];
+            const Scalar pcow = fs.pressure(WaterFluidSystem::oilPhaseIdx)
+                              - fs.pressure(WaterFluidSystem::waterPhaseIdx);
+            ++numCells[pcow > maxPc];
+            BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx),
+                              swatinitConnateSw, 1e-10);
+            BOOST_CHECK_CLOSE(waterOilPc(manager, c, swatinitConnateSw),
+                              std::min(pcow, maxPc), 1e-8);
+        }
+    }
+    BOOST_CHECK_GT(numCells[0], 0);
+    BOOST_CHECK_GT(numCells[1], 0);
+}
+
+BOOST_AUTO_TEST_CASE(SwatinitNeedsCapillaryPressure)
+{
+    // Without capillary pressure no curve can hold the SWATINIT water, so each
+    // cell reads its water off the flat curve: the saturation end point on its
+    // side of the contact.
+    const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                   "20*0.3", /*capillaryPressure=*/false));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+
+    const auto states = fix.compute(std::vector<int>(20, 0),
+                                    std::vector<Scalar>(20, swatinitConnateSw),
+                                    std::vector<Scalar>(20, 1.0),
+                                    /*pvtnum=*/{},
+                                    /*eosnum=*/{},
+                                    std::vector<Scalar>(20, 0.3),
+                                    &manager).fluidStates();
+
+    for (std::size_t c = 0; c < states.size(); ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            BOOST_CHECK_CLOSE(states[c].saturation(WaterFluidSystem::waterPhaseIdx),
+                              (fix.depths[c] > 2050.0) ? 1.0 : swatinitConnateSw, 1e-10);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(SwatinitAtTheMaximumWaterIsReadOffTheCurve)
+{
+    // The curve has no capillary pressure at full water saturation, so no
+    // scaling holds it above the contact. The curve keeps its input scale and
+    // gives each cell its water, close to full saturation next to the contact.
+    const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                   "20*1.0"));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+
+    const auto states = fix.compute(std::vector<int>(20, 0),
+                                    std::vector<Scalar>(20, swatinitConnateSw),
+                                    std::vector<Scalar>(20, 1.0),
+                                    /*pvtnum=*/{},
+                                    /*eosnum=*/{},
+                                    std::vector<Scalar>(20, 1.0),
+                                    &manager).fluidStates();
+
+    for (unsigned c = 0; fix.depths[c] < 2050.0; ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(c).maxPcow,
+                              2.0 * barsa, 1e-10);
+            checkWaterOnCurve(manager, c, states[c]);
+        }
+    }
+    BOOST_CHECK_GT(states[9].saturation(WaterFluidSystem::waterPhaseIdx), 0.5);
+}
+
+BOOST_AUTO_TEST_CASE(PpcwmaxCapsTheScaledCapillaryPressure)
+{
+    // The input curve holds the SWATINIT water of 0.3 at 1.25 bar, so holding
+    // it at the hydrocarbon pressure less the water pressure scales the curve
+    // to a maximum of 1.6 times that difference. PPCWMAX caps the maximum at
+    // 2.5 bar, above the 2 bar input maximum as the keyword requires, and the
+    // capped cells take the water their capped curve gives.
+    const Scalar ppcwmax = 2.5 * barsa;
+    const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                   "20*0.3", /*capillaryPressure=*/true,
+                                                   "PPCWMAX\n 2.5 NO /\n"));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+
+    const auto states = fix.compute(std::vector<int>(20, 0),
+                                    std::vector<Scalar>(20, swatinitConnateSw),
+                                    std::vector<Scalar>(20, 1.0),
+                                    /*pvtnum=*/{},
+                                    /*eosnum=*/{},
+                                    std::vector<Scalar>(20, 0.3),
+                                    &manager).fluidStates();
+
+    std::array<int, 2> numCells{}; // Uncapped and capped cells.
+    for (unsigned c = 0; fix.depths[c] < 2050.0; ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            const auto& fs = states[c];
+            const Scalar pcow = fs.pressure(WaterFluidSystem::oilPhaseIdx)
+                              - fs.pressure(WaterFluidSystem::waterPhaseIdx);
+            const auto& eps = manager.oilWaterScaledEpsInfoDrainage(c);
+            const bool capped = 1.6 * pcow > ppcwmax;
+            ++numCells[capped];
+            BOOST_CHECK_CLOSE(eps.Swl, swatinitConnateSw, 1e-10);
+            if (capped) {
+                BOOST_CHECK_CLOSE(eps.maxPcow, ppcwmax, 1e-10);
+                BOOST_CHECK_LT(fs.saturation(WaterFluidSystem::waterPhaseIdx), 0.3);
+                checkWaterOnCurve(manager, c, fs);
+            }
+            else {
+                BOOST_CHECK_CLOSE(eps.maxPcow, 1.6 * pcow, 1e-8);
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 0.3, 1e-10);
+            }
+        }
+    }
+    BOOST_CHECK_GT(numCells[0], 0);
+    BOOST_CHECK_GT(numCells[1], 0);
+}
+
+BOOST_AUTO_TEST_CASE(PpcwmaxCanRaiseTheConnateWaterInstead)
+{
+    // As above, but the capped cells take the SWATINIT water as their connate
+    // water instead and hold it there. Their maximum capillary pressure is
+    // lowered to the hydrocarbon pressure less the water pressure where that is
+    // below the input maximum of 2 bar.
+    const Scalar maxPc = 2.0 * barsa;
+    const Scalar ppcwmax = 2.5 * barsa;
+    const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                   "20*0.3", /*capillaryPressure=*/true,
+                                                   "PPCWMAX\n 2.5 YES /\n"));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+
+    const auto states = fix.compute(std::vector<int>(20, 0),
+                                    std::vector<Scalar>(20, swatinitConnateSw),
+                                    std::vector<Scalar>(20, 1.0),
+                                    /*pvtnum=*/{},
+                                    /*eosnum=*/{},
+                                    std::vector<Scalar>(20, 0.3),
+                                    &manager).fluidStates();
+
+    // Uncapped cells, and capped cells below and above the input maximum.
+    std::array<int, 3> numCells{};
+    for (unsigned c = 0; fix.depths[c] < 2050.0; ++c) {
+        BOOST_TEST_CONTEXT("Cell " << c) {
+            const auto& fs = states[c];
+            const Scalar pcow = fs.pressure(WaterFluidSystem::oilPhaseIdx)
+                              - fs.pressure(WaterFluidSystem::waterPhaseIdx);
+            const auto& eps = manager.oilWaterScaledEpsInfoDrainage(c);
+            const bool capped = 1.6 * pcow > ppcwmax;
+            ++numCells[capped ? 1 + (pcow > maxPc) : 0];
+            if (capped) {
+                BOOST_CHECK_CLOSE(eps.Swl, 0.3, 1e-10);
+                BOOST_CHECK_CLOSE(eps.maxPcow, std::min(pcow, maxPc), 1e-8);
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 0.3, 1e-10);
+            }
+            else {
+                BOOST_CHECK_CLOSE(eps.Swl, swatinitConnateSw, 1e-10);
+                BOOST_CHECK_CLOSE(eps.maxPcow, 1.6 * pcow, 1e-8);
+                BOOST_CHECK_CLOSE(fs.saturation(WaterFluidSystem::waterPhaseIdx), 0.3, 1e-10);
+            }
+        }
+    }
+    BOOST_CHECK_GT(numCells[0], 0);
+    BOOST_CHECK_GT(numCells[1], 0);
+    BOOST_CHECK_GT(numCells[2], 0);
+}
+
+BOOST_AUTO_TEST_CASE(SwatinitMustCoverEveryCellAndComeWithItsScaling)
+{
+    const WaterEquilFixture fix(swatinitDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n",
+                                                   "20*0.3"));
+    MaterialLawManager manager;
+    initMaterialLaw(manager, fix.eclState, fix.depths.size());
+    const std::vector<int> eqlnum(20, 0);
+    const std::vector<Scalar> connate(20, swatinitConnateSw);
+    const std::vector<Scalar> maximum(20, 1.0);
+
+    const auto mentions = [](const std::string& text) {
+        return [text](const std::runtime_error& error) {
+            return std::string{error.what()}.find(text) != std::string::npos;
+        };
+    };
+    BOOST_CHECK_EXCEPTION(fix.compute(eqlnum, connate, maximum, /*pvtnum=*/{}, /*eosnum=*/{},
+                                      std::vector<Scalar>(19, 0.3), &manager),
+                          std::runtime_error, mentions("SWATINIT water"));
+    BOOST_CHECK_EXCEPTION(fix.compute(eqlnum, connate, maximum, /*pvtnum=*/{}, /*eosnum=*/{},
+                                      std::vector<Scalar>(20, 0.3)),
+                          std::runtime_error, mentions("material law"));
+}
+
+namespace {
+
+using ReportRow = Opm::EQUIL::Comp::CompositionVersusDepthRow<Scalar, 3>;
+using ReportColumn = Scalar ReportRow::*;
+
+constexpr std::size_t numReportDepths = 50;
+
+// How closely a report column interpolated between rows meets a pressure of
+// the cells. The report integrates its columns over its own depths, which
+// moves them by up to 1.5e-4 bar from the cells' with the default sample
+// points.
+constexpr Scalar reportPressureTolerance = 2.0e-4 * barsa;
+
+// The composition versus depth report rows of a single region spanning the
+// column, with the given water end-points.
+template <class Computer>
+std::vector<ReportRow> solvdRows(const Computer& computer,
+                                 const Scalar swl = 0.0,
+                                 const Scalar swu = 1.0)
+{
+    using ReportRegion = typename Computer::ReportRegion;
+    const std::vector<ReportRegion> regions{ReportRegion{2000.0, 2100.0, swl, swu, 0}};
+    auto rows = computer.compositionVersusDepth(regions);
+    BOOST_REQUIRE_EQUAL(rows.size(), std::size_t{1});
+    BOOST_REQUIRE_EQUAL(rows.front().size(), numReportDepths);
+    return std::move(rows.front());
+}
+
+// The depth of report row i of a column from 2000 m to 2100 m.
+Scalar reportDepth(const std::size_t i)
+{
+    return 2000.0 + 100.0 * static_cast<Scalar>(i) / (numReportDepths - 1);
+}
+
+// A column of the rows interpolated linearly to a depth between two rows.
+Scalar atDepth(const std::vector<ReportRow>& rows,
+               const ReportColumn column,
+               const Scalar depth)
+{
+    const auto above = std::ranges::find_if(rows, [depth](const auto& row) {
+        return row.depth > depth;
+    }) - 1;
+    const auto& upper = *above;
+    const auto& lower = *(above + 1);
+    const Scalar t = (depth - upper.depth) / (lower.depth - upper.depth);
+    return (1.0 - t) * upper.*column + t * lower.*column;
+}
+
+// Check that the pressure of a column rises with depth as its density
+// implies, over every ten rows from row first up to row last. The density is
+// that of the column only where the column sets the pressure.
+void checkHydrostatic(const std::vector<ReportRow>& rows,
+                      const ReportColumn pressure,
+                      const ReportColumn density,
+                      const std::size_t first = 0,
+                      const std::size_t last = numReportDepths - 1)
+{
+    for (std::size_t i = first; i + 10 <= last; i += 10) {
+        Scalar meanDensity = 0.0;
+        for (std::size_t j = i; j < i + 10; ++j) {
+            meanDensity += 0.5 * (rows[j].*density + rows[j + 1].*density) / 10.0;
+        }
+        const Scalar implied = (rows[i + 10].*pressure - rows[i].*pressure)
+                             / (gravity * (rows[i + 10].depth - rows[i].depth));
+        BOOST_TEST_CONTEXT("Rows " << i << " to " << i + 10) {
+            BOOST_CHECK_CLOSE(implied, meanDensity, 0.01);
+        }
+    }
+}
+
+// The numbers on each line of a printed report that holds numbers only, in
+// order: the rows of the main table followed by those of the oil, gas and
+// total compositions.
+std::vector<std::vector<Scalar>> printedRows(const std::string& report)
+{
+    std::vector<std::vector<Scalar>> rows;
+    std::istringstream lines(report);
+    std::string line;
+    while (std::getline(lines, line)) {
+        std::istringstream fields(line);
+        std::vector<Scalar> row;
+        Scalar value{};
+        while (fields >> value) {
+            row.push_back(value);
+        }
+        // Headings, units and rules do not consist of numbers alone.
+        if (!row.empty() && fields.eof()) {
+            rows.push_back(std::move(row));
+        }
+    }
+    return rows;
+}
+
+// A printed value is the value rounded to the given number of decimals.
+void checkPrinted(const Scalar printed, const Scalar value, const int decimals)
+{
+    BOOST_CHECK_LE(std::abs(printed - value), 0.5 * std::pow(10.0, -decimals) + 1.0e-9);
+}
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(SolvdReportOfType1Column)
+{
+    // A single liquid column with the total composition of ZMFVD: the oil and
+    // gas columns coincide, and all three compositions are the total
+    // composition. Type 1 reports no bubble point, and ZMFVD states no
+    // saturation pressure.
+    const EquilFixture fix(deckString("EQUIL\n 2010 150 2300 0 2000 0 /\n"));
+    const auto computer = fix.compute(std::vector<int>(20, 0));
+    const auto rows = solvdRows(computer);
+
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_TEST_CONTEXT("Row " << i) {
+            const auto& row = rows[i];
+            BOOST_CHECK_CLOSE(row.depth, reportDepth(i), 1.0e-12);
+            BOOST_CHECK_EQUAL(row.poil, row.pgas);
+            BOOST_CHECK_EQUAL(row.deno, row.deng);
+            BOOST_CHECK_EQUAL(row.pwat, 0.0);
+            BOOST_CHECK_EQUAL(row.denw, 0.0);
+            BOOST_CHECK_EQUAL(row.soil, 1.0);
+            BOOST_CHECK_EQUAL(row.swat, 0.0);
+            BOOST_CHECK_EQUAL(row.sgas, 0.0);
+            BOOST_CHECK_EQUAL(row.psat, 0.0);
+            BOOST_CHECK_EQUAL(row.statedPsat, 0.0);
+            const CompVec z = tableComposition(reportDepth(i));
+            for (int comp = 0; comp < 3; ++comp) {
+                BOOST_CHECK_SMALL(row.oil[comp] - z[comp], 1.0e-12);
+                BOOST_CHECK_EQUAL(row.gas[comp], row.oil[comp]);
+                BOOST_CHECK_EQUAL(row.total[comp], row.oil[comp]);
+            }
+        }
+    }
+
+    // The report extends the column the cells hold, from the top to the bottom
+    // of the region.
+    for (std::size_t c = 0; c < fix.depths.size(); ++c) {
+        BOOST_CHECK_SMALL(atDepth(rows, &ReportRow::poil, fix.depths[c])
+                          - computer.referencePressures()[c], reportPressureTolerance);
+    }
+
+    // Its pressure gradient follows its density.
+    checkHydrostatic(rows, &ReportRow::poil, &ReportRow::deno);
+}
+
+BOOST_AUTO_TEST_CASE(SolvdReportOfType3GasCap)
+{
+    // The gas cap over the contact at 2050 m holds the vapour in equilibrium
+    // with the contact liquid. Above the contact the report gives that liquid
+    // and its bubble point; below it, the liquid of each depth with its own
+    // bubble point and incipient vapour. The oil and gas columns meet at the
+    // contact, so the lighter gas lies above the oil pressure over it and
+    // below it under it. Past the contact each column carries the composition
+    // reported for its phase: the oil column the contact liquid, and the gas
+    // column the incipient vapour.
+    const EquilFixture fix(deckString("EQUIL\n 2010 150 2300 0 2050 0 3* 3 /\n"));
+    const auto computer = fix.compute(std::vector<int>(20, 0));
+    const auto rows = solvdRows(computer);
+
+    constexpr unsigned eosRegionIdx = 0;
+    const CompVec contactLiquid = tableComposition(2050.0);
+    Scalar contactPsat{};
+    CompVec contactVapour{};
+    BOOST_REQUIRE(SatP::bubblePressure(contactLiquid, 373.15, eosRegionIdx,
+                                       contactPsat, contactVapour));
+
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_TEST_CONTEXT("Row " << i) {
+            const auto& row = rows[i];
+            const Scalar depth = reportDepth(i);
+            BOOST_CHECK_GT(row.deno, row.deng);
+            if (depth < 2050.0) {
+                BOOST_CHECK_EQUAL(row.sgas, 1.0);
+                BOOST_CHECK_LT(row.poil, row.pgas);
+                BOOST_CHECK_CLOSE(row.psat, contactPsat, 1.0e-8);
+                for (int comp = 0; comp < 3; ++comp) {
+                    BOOST_CHECK_SMALL(row.oil[comp] - contactLiquid[comp], 1.0e-12);
+                    BOOST_CHECK_SMALL(row.gas[comp] - contactVapour[comp], 1.0e-12);
+                    BOOST_CHECK_EQUAL(row.total[comp], row.gas[comp]);
+                }
+            }
+            else {
+                BOOST_CHECK_EQUAL(row.soil, 1.0);
+                BOOST_CHECK_GT(row.poil, row.pgas);
+                BOOST_CHECK_LT(row.psat, contactPsat);
+                const CompVec liquid = tableComposition(depth);
+                Scalar psat{};
+                CompVec vapour{};
+                BOOST_REQUIRE(SatP::bubblePressure(liquid, 373.15, eosRegionIdx, psat, vapour));
+                BOOST_CHECK_CLOSE(row.psat, psat, 1.0e-8);
+                for (int comp = 0; comp < 3; ++comp) {
+                    BOOST_CHECK_SMALL(row.oil[comp] - liquid[comp], 1.0e-12);
+                    BOOST_CHECK_SMALL(row.gas[comp] - vapour[comp], 1.0e-12);
+                    BOOST_CHECK_EQUAL(row.total[comp], row.oil[comp]);
+                }
+            }
+        }
+    }
+    BOOST_CHECK_SMALL(atDepth(rows, &ReportRow::poil, 2050.0) - contactPsat,
+                      reportPressureTolerance);
+    BOOST_CHECK_SMALL(atDepth(rows, &ReportRow::pgas, 2050.0) - contactPsat,
+                      reportPressureTolerance);
+    // Rows 0 to 24 lie in the gas zone, 25 to 49 in the oil zone.
+    checkHydrostatic(rows, &ReportRow::pgas, &ReportRow::deng, 0, 24);
+    checkHydrostatic(rows, &ReportRow::poil, &ReportRow::deno, 25, 49);
+
+    // Above the contact the oil density is that of the contact liquid at the
+    // gas pressure, not that of the much lighter gas-zone mixture.
+    BOOST_CHECK_CLOSE(rows.front().deno, atDepth(rows, &ReportRow::deno, 2049.0), 0.1);
+}
+
+BOOST_AUTO_TEST_CASE(SolvdReportOfType3GasCapWithTemperatureGradient)
+{
+    // The reservoir warms with depth, with the contact at the 100 C of the
+    // isothermal case. Above the contact the reported contact liquid takes
+    // the bubble point of each depth's temperature, as the liquid below it
+    // does.
+    const EquilFixture fix(deckString("EQUIL\n 2010 150 2300 0 2050 0 3* 3 /\n",
+                                      "EQLDIMS\n/\n", "",
+                                      "ZMFVD\n"
+                                      " 2000   0 0.7 0.3\n"
+                                      " 2100   0 0.3 0.7  /\n",
+                                      "RTEMPVD\n 2000 90\n 2100 110 /\n"));
+    const auto computer = fix.compute(std::vector<int>(20, 0));
+    const auto rows = solvdRows(computer);
+
+    constexpr unsigned eosRegionIdx = 0;
+    const CompVec contactLiquid = tableComposition(2050.0);
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_TEST_CONTEXT("Row " << i) {
+            const Scalar depth = reportDepth(i);
+            const CompVec liquid = (depth < 2050.0) ? contactLiquid : tableComposition(depth);
+            const Scalar temperature = 363.15 + 0.2 * (depth - 2000.0);
+            Scalar psat{};
+            CompVec vapour{};
+            BOOST_REQUIRE(SatP::bubblePressure(liquid, temperature, eosRegionIdx, psat, vapour));
+            BOOST_CHECK_CLOSE(rows[i].psat, psat, 1.0e-8);
+        }
+    }
+    BOOST_CHECK_GT(std::abs(rows.front().psat - atDepth(rows, &ReportRow::psat, 2049.0)),
+                   0.1 * barsa);
+}
+
+BOOST_AUTO_TEST_CASE(SolvdReportOfWaterZone)
+{
+    // Water fills the pore space below the water-oil contact at 2050 m and
+    // leaves the connate water above it. The water column meets the oil
+    // column at the contact and is the heavier of the two.
+    const WaterEquilFixture fix(waterDeckString("EQUIL\n 2010 150 2050 0 2000 0 /\n"));
+    const auto computer = fix.compute(std::vector<int>(20, 0),
+                                      std::vector<Scalar>(20, connateSw),
+                                      std::vector<Scalar>(20, 1.0));
+    const auto rows = solvdRows(computer, connateSw, 1.0);
+
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_TEST_CONTEXT("Row " << i) {
+            const auto& row = rows[i];
+            BOOST_CHECK_GT(row.denw, row.deno);
+            if (reportDepth(i) > 2050.0) {
+                BOOST_CHECK_EQUAL(row.swat, 1.0);
+                BOOST_CHECK_EQUAL(row.soil, 0.0);
+                BOOST_CHECK_GT(row.pwat, row.poil);
+            }
+            else {
+                BOOST_CHECK_EQUAL(row.swat, connateSw);
+                BOOST_CHECK_EQUAL(row.soil, 1.0 - connateSw);
+                BOOST_CHECK_LT(row.pwat, row.poil);
+            }
+            BOOST_CHECK_EQUAL(row.sgas, 0.0);
+        }
+    }
+    BOOST_CHECK_SMALL(atDepth(rows, &ReportRow::pwat, 2050.0)
+                      - atDepth(rows, &ReportRow::poil, 2050.0), reportPressureTolerance);
+    checkHydrostatic(rows, &ReportRow::pwat, &ReportRow::denw, 25, 49);
+
+    // Without a gas cap the rows below the contact give no total composition,
+    // while the oil and gas columns keep theirs.
+    for (std::size_t i = 25; i < numReportDepths; ++i) {
+        const auto& row = rows[i];
+        for (int comp = 0; comp < 3; ++comp) {
+            BOOST_CHECK_EQUAL(row.total[comp], 0.0);
+        }
+        BOOST_CHECK_CLOSE(row.oil[0] + row.oil[1] + row.oil[2], 1.0, 1.0e-10);
+        BOOST_CHECK_CLOSE(row.gas[0] + row.gas[1] + row.gas[2], 1.0, 1.0e-10);
+    }
+
+    // The water density is taken at the oil pressure above the contact and at
+    // the water pressure below it, so it changes with either at the same rate.
+    const auto compressibility = [&rows](const std::size_t from, const std::size_t to,
+                                         const ReportColumn pressure) {
+        return (rows[to].denw - rows[from].denw)
+             / (rows[to].*pressure - rows[from].*pressure);
+    };
+    BOOST_CHECK_CLOSE(compressibility(0, 24, &ReportRow::poil),
+                      compressibility(25, 49, &ReportRow::pwat), 0.1);
+}
+
+BOOST_AUTO_TEST_CASE(SolvdReportGivesTheWaterZoneCompositionUnderAGasCap)
+{
+    // A gas cap above 2020 m and water below 2050 m: only a datum in the oil
+    // zone between them gives the rows below the water the total composition.
+    for (const auto& [datum, expected] : {std::pair{2030.0, true},
+                                          std::pair{2010.0, false},
+                                          std::pair{2070.0, false}}) {
+        BOOST_TEST_CONTEXT("Datum at " << datum << " m") {
+            const WaterEquilFixture fix(waterDeckString(
+                "EQUIL\n " + std::to_string(datum) + " 150 2050 0 2020 0 /\n"));
+            const auto computer = fix.compute(std::vector<int>(20, 0),
+                                              std::vector<Scalar>(20, connateSw),
+                                              std::vector<Scalar>(20, 1.0));
+            const auto rows = solvdRows(computer, connateSw, 1.0);
+            for (std::size_t i = 25; i < numReportDepths; ++i) {
+                BOOST_REQUIRE_EQUAL(rows[i].swat, 1.0);
+                const CompVec z = tableComposition(reportDepth(i));
+                for (int comp = 0; comp < 3; ++comp) {
+                    BOOST_CHECK_SMALL(rows[i].total[comp] - (expected ? z[comp] : 0.0),
+                                      1.0e-12);
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(SolvdReportGivesTheCompvdSaturationPressure)
+{
+    // The last COMPVD column, interpolated between the rows.
+    const EquilFixture fix(deckString("EQUIL\n 2010 150 2300 0 2000 0 /\n",
+                                      "EQLDIMS\n/\n", "",
+                                      "COMPVD\n"
+                                      " 2000 0 0.7 0.3  1  140.0\n"
+                                      " 2100 0 0.3 0.7  1  160.0 /\n"));
+    const auto computer = fix.compute(std::vector<int>(20, 0));
+    const auto rows = solvdRows(computer);
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_CHECK_CLOSE(rows[i].statedPsat,
+                          (140.0 + 0.2 * (reportDepth(i) - 2000.0)) * barsa, 1.0e-10);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(SolvdReportFollowsTheCellsWithFewSamplePoints)
+{
+    // A gas zone over a liquid one, equilibrated with few sample points from a
+    // datum in the liquid. Each reported column starts where the
+    // equilibration anchored it, so its steps do not cross the composition
+    // change at the contact where the cells' own column does not either.
+    const CompVec liquid{0.0, 0.5, 0.5};
+    Scalar psat{};
+    CompVec vapour{};
+    // A fixture sets up the fluid system that the bubble point needs.
+    const EquilFixture init(deckString("EQUIL\n 2050 150 2300 0 2050 0 /\n"));
+    BOOST_REQUIRE(SatP::bubblePressure(liquid, 373.15, /*eosRegionIdx=*/0, psat, vapour));
+
+    const std::string vapourRow = std::to_string(vapour[0]) + " " + std::to_string(vapour[1])
+                                  + " " + std::to_string(vapour[2]) + "  0  150.0\n";
+    const EquilFixture fix(deckString(
+        "EQUIL\n 2075 " + std::to_string(psat / barsa + 2.0) + " 2300 0 2050 0 /\n",
+        "EQLDIMS\n/\n", "",
+        "COMPVD\n"
+        " 2000   " + vapourRow +
+        " 2049.5 " + vapourRow +
+        " 2050.5 0 0.5 0.5  1  150.0\n"
+        " 2100   0 0.5 0.5  1  150.0 /\n"));
+    const auto computer = fix.compute(std::vector<int>(20, 0), {}, {}, {}, {}, {}, {},
+                                      /*numSamplePoints=*/10);
+    const auto rows = solvdRows(computer);
+    for (std::size_t c = 0; c < fix.depths.size(); ++c) {
+        const auto column = (fix.depths[c] < 2050.0) ? &ReportRow::pgas : &ReportRow::poil;
+        BOOST_TEST_CONTEXT("Cell at " << fix.depths[c] << " m") {
+            // Ten sample points over its own depths move a column by up to
+            // 0.0015 bar, against 0.077 bar for one that crosses the contact.
+            BOOST_CHECK_SMALL(atDepth(rows, column, fix.depths[c])
+                              - computer.referencePressures()[c], 0.002 * barsa);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(SolvdReportPrintsTheRows)
+{
+    // The printed report names the region, its saturation table, the units
+    // and the components, and gives every row in the deck's units at the
+    // precision of its column: the main table, then the oil, gas and total
+    // compositions.
+    const WaterEquilFixture fix(waterDeckString("EQUIL\n 2030 150 2050 0 2020 0 /\n"));
+    const auto computer = fix.compute(std::vector<int>(20, 0),
+                                      std::vector<Scalar>(20, connateSw),
+                                      std::vector<Scalar>(20, 1.0));
+    const auto rows = solvdRows(computer, connateSw, 1.0);
+    std::array<std::string_view, 3> names{};
+    for (unsigned c = 0; c < names.size(); ++c) {
+        names[c] = WaterFluidSystem::componentName(c);
+    }
+    const auto report = Opm::EQUIL::Comp::formatCompositionVersusDepth(
+        2, 3, rows, names, fix.eclState.getDeckUnitSystem());
+
+    BOOST_CHECK(report.find("equilibration region 2 (saturation table 3)") != std::string::npos);
+    for (const auto unit : {"BARSA", "KG/M3"}) {
+        BOOST_CHECK(report.find(unit) != std::string::npos);
+    }
+    for (const auto name : names) {
+        BOOST_CHECK(report.find(name) != std::string::npos);
+    }
+
+    const auto printed = printedRows(report);
+    BOOST_REQUIRE_EQUAL(printed.size(), 4 * numReportDepths);
+    for (std::size_t i = 0; i < numReportDepths; ++i) {
+        BOOST_TEST_CONTEXT("Row " << i) {
+            const auto& row = rows[i];
+            const auto& main = printed[i];
+            BOOST_REQUIRE_EQUAL(main.size(), std::size_t{12});
+            checkPrinted(main[0], row.depth, 2);
+            checkPrinted(main[1], row.poil / barsa, 3);
+            checkPrinted(main[2], row.pwat / barsa, 3);
+            checkPrinted(main[3], row.pgas / barsa, 3);
+            checkPrinted(main[4], row.deno, 3);
+            checkPrinted(main[5], row.denw, 3);
+            checkPrinted(main[6], row.deng, 3);
+            checkPrinted(main[7], row.soil, 4);
+            checkPrinted(main[8], row.swat, 4);
+            checkPrinted(main[9], row.sgas, 4);
+            checkPrinted(main[10], row.psat / barsa, 2);
+            checkPrinted(main[11], row.statedPsat / barsa, 2);
+            for (const auto& [t, fractions] : {std::pair{1, &ReportRow::oil},
+                                               std::pair{2, &ReportRow::gas},
+                                               std::pair{3, &ReportRow::total}}) {
+                const auto& composition = printed[t * numReportDepths + i];
+                BOOST_REQUIRE_EQUAL(composition.size(), std::size_t{4});
+                checkPrinted(composition[0], row.depth, 2);
+                for (int comp = 0; comp < 3; ++comp) {
+                    checkPrinted(composition[comp + 1], (row.*fractions)[comp], 5);
+                }
             }
         }
     }

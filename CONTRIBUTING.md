@@ -94,6 +94,10 @@ Only format the lines you modify to avoid creating noisy diffs. Most editors can
 
 This ensures your functional changes aren't obscured by formatting changes elsewhere in the file.
 
+### Doxygen Comments
+
+A doxygen comment either documents every parameter of the function with `\param`, or none of them. A partial list gives a doxygen warning (`WARN_IF_INCOMPLETE_DOC`), and these warnings are collected by the weekly static analysis. When you add a parameter to a function whose comment has `\param` lines, add one for it as well.
+
 ### Include File Organization
 
 Organize `#include` directives in the following order, with blank lines between groups:

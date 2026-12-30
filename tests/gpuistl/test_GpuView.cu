@@ -32,6 +32,8 @@
 #include <algorithm>
 #include <type_traits>
 
+#include "GpuTestHelpers.hpp"
+
 using GpuViewDouble = ::Opm::gpuistl::GpuView<double>;
 using GpuBufferDouble = ::Opm::gpuistl::GpuBuffer<double>;
 
@@ -96,6 +98,7 @@ BOOST_AUTO_TEST_CASE(TestGpuViewOnGPU)
     auto gpuviewB = GpuViewDouble(cubufB.data(), cubufB.size());
 
     useGpuViewOnGPU<<<1,1>>>(gpuviewA, gpuviewB);
+    Opm::gpuistl::test::checkLaunchAndSynchronize();
 
     auto vecA = gpuviewA.asStdVector();
     auto vecB = gpuviewB.asStdVector();

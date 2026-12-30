@@ -20,6 +20,8 @@
 #define OPM_SYSTEMTYPES_HEADER_INCLUDED
 
 #include <opm/simulators/linalg/matrixblock.hh>
+#include <opm/simulators/linalg/BCRSMatrix.hpp>
+#include <opm/simulators/linalg/BlockVector.hpp>
 
 #include <opm/material/common/ConditionalStorage.hpp>
 
@@ -51,20 +53,30 @@ inline constexpr int numResDofs = 3;
 inline constexpr int numWellDofs = 4;
 
 template<typename Scalar>
-using RRMatrix = Dune::BCRSMatrix<Opm::MatrixBlock<Scalar, numResDofs, numResDofs>>;
+using RRMatrix = Opm::BCRSMatrix<Opm::MatrixBlock<Scalar, numResDofs, numResDofs>>;
 template<typename Scalar>
-using RWMatrix = Dune::BCRSMatrix<Dune::FieldMatrix<Scalar, numResDofs, numWellDofs>>;
+using RWMatrix = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar, numResDofs, numWellDofs>>;
 template<typename Scalar>
-using WRMatrix = Dune::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numResDofs>>;
+using WRMatrix = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numResDofs>>;
 template<typename Scalar>
-using WWMatrix = Dune::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numWellDofs>>;
+using WWMatrix = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numWellDofs>>;
 
 template<typename Scalar>
-using ResVector = Dune::BlockVector<Dune::FieldVector<Scalar, numResDofs>>;
+using ResVector = Opm::BlockVector<Dune::FieldVector<Scalar, numResDofs>>;
 template<typename Scalar>
-using WellVector = Dune::BlockVector<Dune::FieldVector<Scalar, numWellDofs>>;
+using WellVector = Opm::BlockVector<Dune::FieldVector<Scalar, numWellDofs>>;
 template<typename Scalar>
 using SystemVector = Dune::MultiTypeBlockVector<ResVector<Scalar>, WellVector<Scalar>>;
+
+// Reservoir operator/comm types used as template arguments.
+template<typename Scalar>
+using SeqResOperator = Dune::MatrixAdapter<RRMatrix<Scalar>, ResVector<Scalar>, ResVector<Scalar>>;
+
+#if HAVE_MPI
+using ParResComm = Dune::OwnerOverlapCopyCommunication<int, int>;
+template<typename Scalar>
+using ParResOperator = Dune::OverlappingSchwarzOperator<RRMatrix<Scalar>, ResVector<Scalar>, ResVector<Scalar>, ParResComm>;
+#endif
 
 // --------------------------------------------------------------------------
 // WellDofLayout: which block rows of the merged well matrices belong to which

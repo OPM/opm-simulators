@@ -82,6 +82,7 @@ struct NlddLocalLinearSolver { static constexpr auto value = "ilu0"; };
 struct LinearSolverPrintJsonDefinition { static constexpr auto value = true; };
 struct CprReuseSetup { static constexpr int value = 4; };
 struct CprReuseInterval { static constexpr int value = 30; };
+struct CprPreSmooth { static constexpr int value = 0; };
 struct AcceleratorMode { static constexpr auto value = "none"; };
 struct GpuDeviceId { static constexpr int value = 0; };
 struct OpenclPlatformId { static constexpr int value = 0; };
@@ -114,6 +115,7 @@ struct FlowLinearSolverParameters
     bool linear_solver_print_json_definition_;
     int cpr_reuse_setup_;
     int cpr_reuse_interval_;
+    int cpr_pre_smooth_;
     std::string accelerator_mode_;
     int gpu_device_id_;
     int opencl_platform_id_;
@@ -125,7 +127,11 @@ struct FlowLinearSolverParameters
 
     FlowLinearSolverParameters() { reset(); }
 
-    void init(bool cprRequestedInDataFile);
+    /// \param cprTrueImpesAnalyticInDataFile True if the CPRTIA keyword is
+    ///        present in RUNSPEC. Selects "cpr_trueimpesanalytic" and takes
+    ///        precedence over --linear-solver (not for NLDD local solvers).
+    void init(bool cprRequestedInDataFile,
+              bool cprTrueImpesAnalyticInDataFile = false);
 
     static void registerParameters();
 

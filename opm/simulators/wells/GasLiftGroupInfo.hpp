@@ -23,8 +23,10 @@
 #include <opm/simulators/flow/NewtonIterationContext.hpp>
 #include <opm/simulators/wells/GasLiftCommon.hpp>
 
+#include <array>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -35,6 +37,7 @@ class DeferredLogger;
 class GasLiftOpt;
 class Group;
 template<class Scalar> class GroupState;
+template<typename Scalar, typename IndexTraits> class GroupStateHelper;
 template<typename IndexTraits> class PhaseUsageInfo;
 class Schedule;
 class SummaryState;
@@ -72,7 +75,8 @@ public:
                      WellState<Scalar, IndexTraits>& well_state,
                      const GroupState<Scalar>& group_state,
                      const Parallel::Communication& comm,
-                     bool glift_debug);
+                     bool glift_debug,
+                     const GroupStateHelper<Scalar, IndexTraits>& group_state_helper);
 
     std::vector<std::pair<std::string,Scalar>>&
     getWellGroups(const std::string& well_name);
@@ -90,6 +94,7 @@ public:
     std::optional<Scalar> getTarget(Rate rate_type, const std::string& group_name) const;
     const std::string& groupIdxToName(int group_idx) const;
     bool hasAnyTarget(const std::string& group_name) const;
+    bool hasGroup(const std::string& group_name) const;
     bool hasWell(const std::string& well_name);
     void initialize();
     std::optional<Scalar> liquidTarget(const std::string& group_name) const;
@@ -98,6 +103,12 @@ public:
     Scalar oilRate(const std::string& group_name) const;
     std::optional<Scalar> oilTarget(const std::string& group_name) const;
     static const std::string rateToString(Rate rate);
+    //! Wells that were stopped at their current lift gas rate, optimized also after NUPCOL
+    //! iterations when LIFTOPT item 4 is YES. To be set before initialize().
+    void setStoppedWells(std::set<std::string> well_names)
+    {
+        stopped_wells_ = std::move(well_names);
+    }
     Scalar waterRate(const std::string& group_name) const;
     std::optional<Scalar> waterTarget(const std::string& group_name) const;
     void update(const std::string& well_name,
@@ -138,6 +149,12 @@ protected:
 
     std::tuple<Scalar, Scalar, Scalar, Scalar, Scalar, Scalar>
     getProducerWellRates_(const Well* well, const int index);
+
+    /// @brief Add the rates a slave reports for a reservoir coupling master group
+    /// @param group Master group
+    /// @param rates Rates of the group, as in initializeGroupRatesRecursive_(), which have been
+    ///   summed over the ranks already: the slave's rates are the same on all ranks.
+    void addSlaveRatesOfMasterGroup_(const Group& group, std::array<Scalar, 7>& rates) const;
 
     std::tuple<Scalar, Scalar, Scalar, Scalar, Scalar, Scalar, Scalar>
     initializeGroupRatesRecursive_(const Group &group);
@@ -238,12 +255,17 @@ protected:
     const NewtonIterationContext& iterCtx_;
     const PhaseUsageInfo<IndexTraits>& phase_usage_;
     const GasLiftOpt& glo_;
+    // Used for the group rate limits when available, so that the limits a reservoir
+    // coupling master imposes on a slave group are seen.  Without it, only the
+    // group's own GCONPROD limits are used.
+    const GroupStateHelper<Scalar, IndexTraits>& group_state_helper_;
     GroupRateMap group_rate_map_;
     Well2GroupMap well_group_map_;
     GroupIdxMap group_idx_;
     int next_group_idx_ = 0;
     // Optimize only wells under THP control
     bool optimize_only_thp_wells_ = false;
+    std::set<std::string> stopped_wells_;
 };
 
 } // namespace Opm

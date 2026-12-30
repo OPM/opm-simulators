@@ -29,6 +29,7 @@
 #include <opm/simulators/utils/gatherDeferredLogger.hpp>
 
 #include <opm/simulators/utils/ParallelCommunication.hpp>
+#include <opm/simulators/utils/ParallelExceptionSync.hpp>
 
 #include <string>
 #include <exception>
@@ -72,12 +73,23 @@
 
 namespace {
 
-void _throw(Opm::ExceptionType::ExcEnum exc_type,
-            const std::string& message,
-            Opm::Parallel::Communication comm)
+// The exception type all ranks throw at the end of a parallel try-catch
+// region. A rank that caught one waits for the others with a time limit.
+Opm::ExceptionType::ExcEnum _globalExceptionType(Opm::ExceptionType::ExcEnum exc_type,
+                                                 const std::string& message,
+                                                 Opm::Parallel::Communication comm)
 {
-    auto global_exc = comm.max(exc_type);
+    return static_cast<Opm::ExceptionType::ExcEnum>(
+        Opm::detail::maxOverRanksOrAbort(comm,
+                                         static_cast<int>(exc_type),
+                                         exc_type != Opm::ExceptionType::NONE,
+                                         message,
+                                         "at the end of a parallel try-catch region"));
+}
 
+void _throwGlobal(Opm::ExceptionType::ExcEnum global_exc,
+                  const std::string& message)
+{
     switch (global_exc) {
     case Opm::ExceptionType::NONE:
         break;
@@ -97,6 +109,13 @@ void _throw(Opm::ExceptionType::ExcEnum exc_type,
     default:
         throw std::logic_error(message);
     }
+}
+
+void _throw(Opm::ExceptionType::ExcEnum exc_type,
+            const std::string& message,
+            Opm::Parallel::Communication comm)
+{
+    _throwGlobal(_globalExceptionType(exc_type, message, comm), message);
 }
 
 } // anonymous namespace
@@ -120,6 +139,8 @@ inline void logAndCheckForExceptionsAndThrow(Opm::DeferredLogger& deferred_logge
     if (exc_type != Opm::ExceptionType::NONE && comm.size() > 1) {
         deferred_logger.error("[Exception on rank " + std::to_string(comm.rank()) + "]: " + message);
     }
+    // Before the blocking gather, so that a rank that failed alone aborts.
+    const auto global_exc = _globalExceptionType(exc_type, message, comm);
     Opm::DeferredLogger global_deferredLogger = gatherDeferredLogger(deferred_logger, comm);
 
     if (terminal_output) {
@@ -129,7 +150,7 @@ inline void logAndCheckForExceptionsAndThrow(Opm::DeferredLogger& deferred_logge
     // cleared from the global logger, but we must also clear them
     // from the local logger.
     deferred_logger.clearMessages();
-    _throw(exc_type, message, comm);
+    _throwGlobal(global_exc, message);
 }
 
 inline void logAndCheckForProblemsAndThrow(Opm::DeferredLogger& deferred_logger,
@@ -142,6 +163,8 @@ inline void logAndCheckForProblemsAndThrow(Opm::DeferredLogger& deferred_logger,
     if (exc_type != Opm::ExceptionType::NONE && comm.size() > 1) {
         deferred_logger.problem("[Exception on rank " + std::to_string(comm.rank()) + "]: " + message);
     }
+    // Before the blocking gather, so that a rank that failed alone aborts.
+    const auto global_exc = _globalExceptionType(exc_type, message, comm);
     Opm::DeferredLogger global_deferredLogger = gatherDeferredLogger(deferred_logger, comm);
 
     if (terminal_output) {
@@ -151,7 +174,7 @@ inline void logAndCheckForProblemsAndThrow(Opm::DeferredLogger& deferred_logger,
     // cleared from the global logger, but we must also clear them
     // from the local logger.
     deferred_logger.clearMessages();
-    _throw(exc_type, message, comm);
+    _throwGlobal(global_exc, message);
 }
 /// \brief Macro to setup the try of a parallel try-catch
 ///

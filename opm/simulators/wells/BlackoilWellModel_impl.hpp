@@ -51,6 +51,7 @@
 #include <opm/simulators/wells/GroupStateHelper.hpp>
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
+#include <opm/simulators/utils/PrePostTimings.hpp>
 #if HAVE_MPI
 #include <opm/simulators/utils/MPIPacker.hpp>
 #endif
@@ -383,6 +384,11 @@ namespace Opm {
         }
 
         this->resetWGState();
+#ifdef RESERVOIR_COUPLING_ENABLED
+        if (this->isReservoirCouplingSlave()) {
+            this->rescoupHelper_.updateSlaveGroupCmodesAfterStateReset();
+        }
+#endif
         const int reportStepIdx = simulator_.episodeIndex();
 
         this->wellState().updateWellsDefaultALQ(this->schedule(), reportStepIdx, this->summaryState());
@@ -396,7 +402,10 @@ namespace Opm {
         OPM_BEGIN_PARALLEL_TRY_CATCH();
         {
             // test wells
-            wellTesting(reportStepIdx, simulationTime, local_deferredLogger);
+            {
+                PrePostTimings::Scope test_scope(PrePostTimings::WellTesting);
+                wellTesting(reportStepIdx, simulationTime, local_deferredLogger);
+            }
 
             // Rebuilding the container discards the wells' solve statistics.
             stashWellSolveStats();
@@ -487,6 +496,7 @@ namespace Opm {
             }
         }
         try {
+            PrePostTimings::Scope potential_scope(PrePostTimings::WellPotentials);
             this->updateWellPotentials(reportStepIdx,
                                        /*onlyAfterEvent*/true,
                                        simulator_.vanguard().summaryConfig(),
@@ -629,6 +639,10 @@ namespace Opm {
                 continue;
 
             WellInterfacePtr well = createWellForWellTest(well_name, timeStepIdx, deferred_logger);
+            // A distributed well is tested on all its ranks; count it once.
+            if (well->parallelWellInfo().isOwner()) {
+                PrePostTimings::addCount(PrePostTimings::WellTesting);
+            }
             // some preparation before the well can be used
             well->init(depth_, gravity_, B_avg_, true);
 
@@ -709,6 +723,7 @@ namespace Opm {
     timeStepSucceeded(const double simulationTime, const double dt)
     {
         this->closed_this_step_.clear();
+        this->retry_shut_wells_.clear();
 
         // time step is finished and we are not any more at the beginning of an report step
         this->report_step_starts_ = false;
@@ -727,15 +742,26 @@ namespace Opm {
             well->updateConnectionDFactor(simulator_, this->wellState().well(well->indexOfWell()));
         }
 
-        if (Indices::waterEnabled) {
-            if constexpr (getPropValue<TypeTag, Properties::EnableMech>()) {
-                // Split injector connection flow between matrix and fracture
-                // for wells with registered fracture contributions.
-                updateWellFractureFlowSplit<FluidSystem, Scalar>(
-                    this->simulator_, this->well_container_,
-                    this->wellState(), this->nupcolWellState());
-            }
-            this->updateFiltrationModelsPostStep(dt, FluidSystem::waterPhaseIdx, local_deferredLogger);
+        if constexpr (getPropValue<TypeTag, Properties::EnableMech>()) {
+            // Split injector connection flow between matrix and fracture
+            // for wells with registered fracture contributions.
+            updateWellFractureFlowSplit<FluidSystem, Scalar>(
+                this->simulator_, this->well_container_,
+                this->wellState(), this->nupcolWellState());
+        }
+        {
+            // Filtration (WINJDAM/WINJFCNC) is carried by the injected phase of
+            // each injector (water, gas or oil).
+            const auto inv_b = [this](const int cell_index, const unsigned canonical_phase) -> Scalar
+            {
+                if (!FluidSystem::phaseIsActive(canonical_phase)) {
+                    return Scalar{1};
+                }
+                const auto& intQuants = this->simulator_.model()
+                    .intensiveQuantities(cell_index, /*timeIdx=*/0);
+                return getValue(intQuants.fluidState().invB(canonical_phase));
+            };
+            this->updateFiltrationModelsPostStep(dt, inv_b, local_deferredLogger);
         }
 
         // WINJMULT: At the end of the time step, update the inj_multiplier saved in WellState for later use
@@ -762,6 +788,7 @@ namespace Opm {
 
         // calculate the well potentials
         try {
+            PrePostTimings::Scope potential_scope(PrePostTimings::WellPotentials);
             this->updateWellPotentials(reportStepIdx,
                                        /*onlyAfterEvent*/false,
                                        simulator_.vanguard().summaryConfig(),
@@ -783,6 +810,9 @@ namespace Opm {
         const Group& fieldGroup = this->schedule_.getGroup("FIELD", reportStepIdx);
         this->checkGEconLimits(fieldGroup, closure_time,
                                simulator_.episodeIndex(), local_deferredLogger);
+        // The sales check, and the summary output after it, use the converged
+        // well rates, so limit the gas consumption to those.
+        this->updateGasConsumptionFromWellState(reportStepIdx);
         this->checkGconsaleLimits(fieldGroup, this->wellState(),
                                   simulator_.episodeIndex(), local_deferredLogger);
 
@@ -974,36 +1004,8 @@ namespace Opm {
                 }
 
                 // A new WCON keywords can re-open a well that was closed/shut due to Physical limit
-                if (this->wellTestState().well_is_closed(well_name)) {
-                    // The well was shut this timestep, we are most likely retrying
-                    // a timestep without the well in question, after it caused
-                    // repeated timestep cuts. It should therefore not be opened,
-                    // even if it was new or received new targets this report step.
-                    //
-                    // The time stamp alone cannot establish that, since a shut-in
-                    // decided at the *end* of the previous step carries that
-                    // step's end time, which coincides with the current step's
-                    // start time. Such shut-ins are the ones a new WCON keyword
-                    // may undo, and are exactly what wasDynamicallyShutThisTimeStep()
-                    // reports; mid-step ones from forceShutWellByName() are not
-                    // registered there, so they still block the re-open.
-                    const bool closed_this_step =
-                        (this->wellTestState().lastTestTime(well_name) == simulator_.time()) &&
-                        !this->wasDynamicallyShutThisTimeStep(well_name);
-                    // TODO: more checking here, to make sure this standard more specific and complete
-                    // maybe there is some WCON keywords will not open the well
-                    auto& events = this->wellState().well(w).events;
-                    if (events.hasEvent(ScheduleEvents::REQUEST_OPEN_WELL)) {
-                        if (!closed_this_step) {
-                            this->wellTestState().open_well(well_name);
-                            this->wellTestState().open_completions(well_name);
-                            this->well_open_times_.insert_or_assign(well_name,
-                                                                    this->simulator_.time());
-                            this->well_close_times_.erase(well_name);
-                        }
-                        events.clearEvent(ScheduleEvents::REQUEST_OPEN_WELL);
-                    }
-                }
+                this->honorOpenRequest(well_name, this->wellState().well(w).events,
+                                       this->simulator_.time());
 
                 // WELOPEN/COMPDAT can reopen individual connections shut at run
                 // time by physical/economic limits, without touching the rest
@@ -1773,7 +1775,8 @@ namespace Opm {
     BlackoilWellModel<TypeTag>::
     recoverWellSolutionAndUpdateWellState(const BVector& x)
     {
-        auto loggerGuard = this->groupStateHelper().pushLogger();
+        // The region end gathers the messages, also when all ranks throw.
+        auto loggerGuard = this->groupStateHelper().pushLogger(/*do_mpi_gather=*/false);
         OPM_BEGIN_PARALLEL_TRY_CATCH();
         {
             for (const auto& well : well_container_) {
@@ -1787,8 +1790,10 @@ namespace Opm {
                                                             this->groupStateHelper(), this->wellState());
             }
         }
-        OPM_END_PARALLEL_TRY_CATCH("recoverWellSolutionAndUpdateWellState() failed: ",
-                                   simulator_.vanguard().grid().comm());
+        OPM_END_PARALLEL_TRY_CATCH_LOG(this->groupStateHelper().deferredLogger(),
+                                       "recoverWellSolutionAndUpdateWellState() failed: ",
+                                       this->terminal_output_,
+                                       simulator_.vanguard().grid().comm());
     }
 
 

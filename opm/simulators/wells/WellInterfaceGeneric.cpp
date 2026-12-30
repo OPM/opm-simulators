@@ -135,10 +135,12 @@ WellInterfaceGeneric(const Well& well,
 
 // Currently the VFP calculations requires three-phase input data, see
 //  the documentation for keyword VFPPROD and its implementation in
-//  VFPProdProperties.cpp. However, by setting the gas flow rate to a dummy
-//  value in VFPPROD record 5 (GFR values) and supplying a dummy input value
-//  for the gas rate to the methods in VFPProdProperties.cpp, we can extend
-//  the VFP calculations to the two-phase oil-water case.
+//  VFPProdProperties.cpp. However, by supplying a zero rate for the
+//  missing phase to the methods in VFPProdProperties.cpp, we can extend
+//  the VFP calculations to the two-phase oil-water and gas-water cases.
+//  The table must then be defined in terms which do not depend on the
+//  missing phase, e.g. a dummy value in VFPPROD record 5 (GFR values) for
+//  oil-water, or gas rate, water-gas ratio and oil-gas ratio for gas-water.
 template<typename Scalar, typename IndexTraits>
 void WellInterfaceGeneric<Scalar, IndexTraits>::
 adaptRatesForVFP(std::vector<Scalar>& rates) const
@@ -152,9 +154,18 @@ adaptRatesForVFP(std::vector<Scalar>& rates) const
             assert(rates.size() == 2);
             rates.push_back(0.0);  // set gas rate to zero
         }
+        else if ( pu.phaseIsActive(IndexTraits::waterPhaseIdx)
+                  && pu.phaseIsActive(IndexTraits::gasPhaseIdx)
+                  && !pu.phaseIsActive(IndexTraits::oilPhaseIdx))
+        {
+            assert(rates.size() == 2);
+            // set oil rate to zero, between the water and the gas rate
+            rates.insert(rates.begin() + IndexTraits::oilPhaseIdx, 0.0);
+        }
         else {
             throw std::logic_error("Two-phase VFP calculation only "
-                                   "supported for oil and water");
+                                   "supported for oil and water or "
+                                   "gas and water");
         }
     }
 }
@@ -734,6 +745,35 @@ wellUnderGroupControl(const SingleWellState<Scalar, IndexTraits>& ws) const
     const bool isGroupControlled = (this->isInjector() && ws.injection_cmode == Well::InjectorCMode::GRUP) ||
         (this->isProducer() && ws.production_cmode == Well::ProducerCMode::GRUP);
     return isGroupControlled;
+}
+
+template<typename Scalar, typename IndexTraits>
+std::array<bool, 3>
+WellInterfaceGeneric<Scalar, IndexTraits>::
+rateControlledPhases(const SingleWellState<Scalar, IndexTraits>& ws) const
+{
+    using PhaseMask = std::array<bool, 3>;
+
+    if (!this->isProducer()) {
+        return PhaseMask{};
+    }
+
+    const auto phasesFor = [](auto mode) {
+        using Mode = decltype(mode);
+        PhaseMask phases{};
+        phases[IndexTraits::oilPhaseIdx] = mode == Mode::ORAT || mode == Mode::LRAT;
+        phases[IndexTraits::waterPhaseIdx] = mode == Mode::WRAT || mode == Mode::LRAT;
+        phases[IndexTraits::gasPhaseIdx] = mode == Mode::GRAT;
+        return phases;
+    };
+
+    if (ws.production_cmode != Well::ProducerCMode::GRUP) {
+        return phasesFor(ws.production_cmode);
+    }
+
+    const auto& target = ws.use_group_target_fallback ? ws.group_target_fallback
+                                                      : ws.group_target;
+    return target ? phasesFor(target->production_cmode) : PhaseMask{};
 }
 
 template<typename Scalar, typename IndexTraits>

@@ -328,6 +328,13 @@ template<typename GenericWellModel, typename VfpProperties, typename Communicati
 class NetworkPressureComputation
 {
 public:
+    /// @param well_model Well model to compute for
+    /// @param network Network to compute for
+    /// @param vfp_props VFP properties
+    /// @param unit_system Unit system to use
+    /// @param report_step_idx Report step index
+    /// @param comm Parallel communication helper
+    /// @param terminal_pressure_overrides Forced terminal pressure values
     /// @param node_gas_consumption Net gas rate (consumption minus import, SI
     ///        units) to remove from the flow at each node, see
     ///        networkGasConsumptionRates().  Applies to production networks.
@@ -477,14 +484,29 @@ private:
                 continue;
             }
 
-            node_inflows[node] = Calc::leafNodeRate(well_model_.groupStateHelper().groupState(),
-                                                    node);
+            node_inflows[node] = canonicalRates(Calc::leafNodeRate(well_model_.groupStateHelper().groupState(),
+                                                                   node));
             if (network_.node(node).add_gas_lift_gas()) {
                 addGasLiftGas(node, node_inflows[node]);
             }
         }
 
         return node_inflows;
+    }
+
+    /// Leaf node rates are stored with one entry per active phase, while the
+    /// rates in this class are addressed by canonical phase index (water,
+    /// oil, gas). Expand to three entries, with a zero rate for each phase
+    /// that is not active in the run.
+    std::vector<Scalar> canonicalRates(const std::vector<Scalar>& active_rates) const
+    {
+        const auto& pu = well_model_.groupStateHelper().phaseUsage();
+        assert(active_rates.size() == pu.numActivePhases());
+        std::vector<Scalar> rates(3, 0.0);
+        for (unsigned phase = 0; phase < pu.numActivePhases(); ++phase) {
+            rates[pu.activeToCanonicalPhaseIdx(phase)] = active_rates[phase];
+        }
+        return rates;
     }
 
     void addGasLiftGas(const std::string& node,
@@ -516,6 +538,13 @@ private:
         // However, all processes have all groups and their rates available,
         // so we do not need to communicate those.
         alq = comm_.sum(alq);
+        // A reservoir coupling master group has no wells here; its lift gas is
+        // the one reported by the slave.  It is the same on all ranks, so it is
+        // added after the communication.
+        const auto& helper = well_model_.groupStateHelper();
+        if constexpr (requires { helper.reservoirCouplingMasterGroupGasLiftRate(group, true); }) {
+            alq += helper.reservoirCouplingMasterGroupGasLiftRate(group, /*network=*/true);
+        }
         // Only add satellite production once for parallel runs
         // (i.e. add after communication)
         if (group.hasSatelliteProduction()) {

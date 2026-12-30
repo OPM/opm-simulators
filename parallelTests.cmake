@@ -27,6 +27,45 @@ add_test_compare_parallel_simulation(
 
 add_test_compare_parallel_simulation(
   CASENAME
+    equil_1d_compvd_water_gascap_row_gap
+  FILENAME
+    EQUIL_1D_COMPVD_WATER_GASCAP_ROW_GAP
+  SIMULATOR
+    flow_comp
+  # The cells in the COMPVD row gap start two-phase. The two-rank run must
+  # complete, which runSimulator/comp_equil_two_phase_warning_parallel does not
+  # check, and match the serial run within the compositional tolerances.
+  ABS_TOL
+    1e-3
+  REL_TOL
+    1e-5
+  DIR
+    compositional/equilibration
+  MPI_PROCS
+    2
+)
+
+add_test_compare_parallel_simulation(
+  CASENAME
+    equil_1d_compvd_water_gascap_swatinit_ppcwmax_swl
+  FILENAME
+    EQUIL_1D_COMPVD_WATER_GASCAP_SWATINIT_PPCWMAX_SWL
+  SIMULATOR
+    flow_comp
+  # The SWATINIT scaling of each cell, including the cells whose connate water
+  # PPCWMAX raises, must follow the cell across the partitioning.
+  ABS_TOL
+    1e-6
+  REL_TOL
+    1e-6
+  DIR
+    compositional/equilibration
+  MPI_PROCS
+    2
+)
+
+add_test_compare_parallel_simulation(
+  CASENAME
     sshift_compositional
   FILENAME
     SIMPLE_COMP_SSHIFT
@@ -35,19 +74,63 @@ add_test_compare_parallel_simulation(
   DEV_SIMULATOR
     flow_comp3_2p
   # Check explicit ZMF distribution and wells owned by different ranks.
-  # Use the compositional tolerances for summary and restart comparisons,
-  # and a linear reduction tight enough for the parallel run to take the
-  # same Newton iterations as the sequential one.
+  # The linear reduction is tight enough for the parallel run to take the
+  # same Newton iterations as the sequential one. The smoother works per
+  # rank, so CPR pre-smoothing moves the gas-oil ratio by about 2e-5.
   ABS_TOL
     1e-3
   REL_TOL
-    1e-5
+    1e-4
   DIR
     compositional
   MPI_PROCS
     2
   TEST_ARGS
     --linear-solver-reduction=1e-3
+)
+
+# The first aquifer cell and the reservoir are on rank 0 and the second
+# aquifer cell on rank 1, so the aquifer itself crosses the rank boundary.
+add_test_compare_parallel_simulation(
+  CASENAME
+    comp_numerical_aquifer
+  FILENAME
+    COMP_NUMERICAL_AQUIFER
+  SIMULATOR
+    flow_comp
+  ABS_TOL
+    1e-3
+  REL_TOL
+    1e-4
+  DIR
+    compositional/aquifers
+  MPI_PROCS
+    2
+  TEST_ARGS
+    --external-partition=${OPM_TESTS_ROOT}/compositional/aquifers/COMP_NUMERICAL_AQUIFER.partition
+)
+
+# The whole aquifer is on rank 1, so its connection to the reservoir
+# crosses the rank boundary.
+add_test_compare_parallel_simulation(
+  CASENAME
+    comp_numerical_aquifer_aqucon
+  FILENAME
+    COMP_NUMERICAL_AQUIFER
+  POSTFIX
+    aqucon
+  SIMULATOR
+    flow_comp
+  ABS_TOL
+    1e-3
+  REL_TOL
+    1e-4
+  DIR
+    compositional/aquifers
+  MPI_PROCS
+    2
+  TEST_ARGS
+    --external-partition=${OPM_TESTS_ROOT}/compositional/aquifers/COMP_NUMERICAL_AQUIFER_AQUCON.partition
 )
 
 add_test_compare_parallel_simulation(
@@ -291,9 +374,13 @@ add_test_compare_parallel_simulation(
     1e-5
   MPI_PROCS
     4
+  # Require two Newton iterations to reduce the risk of serial and parallel
+  # runs using different iteration counts, which changes the next time step
+  # size stored in OPMEXTRA.
   TEST_ARGS
     --solver-max-time-step-in-days=15
     --allow-distributed-wells=true
+    --newton-min-iterations=2
 )
 
 # A test for distributed multisegment wells.
@@ -885,6 +972,35 @@ add_test_compare_parallel_simulation(
     --relaxed-max-pv-fraction=0.0
 )
 
+# The first aquifer cell is on rank 0 and the other two on rank 1.
+add_test_compare_parallel_simulation(
+  CASENAME
+    numerical_aquifer_3d_1aqu_split
+  FILENAME
+    3D_1AQU_3CELLS
+  POSTFIX
+    split
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    0.05
+  DIR
+    aquifer-num
+  MPI_PROCS
+    2
+  TEST_ARGS
+    --enable-tuning=true
+    --tolerance-cnv=0.00003
+    --time-step-control=pid
+    --linear-solver=cpr_trueimpes
+    --relaxed-max-pv-fraction=0.0
+    --external-partition=${OPM_TESTS_ROOT}/aquifer-num/3D_1AQU_3CELLS_SPLIT.partition
+)
+
 add_test_compare_parallel_simulation(
   CASENAME
     6_uda_model5_stdw
@@ -940,6 +1056,10 @@ foreach(templ_case RANGE 1 6)
       ${rel_tol_parallel}
     DIR
       actionx
+    # Tighter mass balance tolerance so that serial and parallel runs do not
+    # end up on different sides of the convergence criterion.
+    TEST_ARGS
+      --tolerance-mb=1e-8
   )
 endforeach()
 
@@ -1029,6 +1149,26 @@ add_test_compare_parallel_simulation(
     winjdam_msw
   FILENAME
     WINJDAM_MSW
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${rel_tol_parallel}
+  DIR
+    winjdam
+  TEST_ARGS
+    --enable-tuning=true
+    --linear-solver-reduction=1e-7
+)
+
+add_test_compare_parallel_simulation(
+  CASENAME
+    winjdam_gas_msw
+  FILENAME
+    WINJDAM_GAS_MSW
   SIMULATOR
     flow
   DEV_SIMULATOR
@@ -1138,45 +1278,78 @@ add_test_compare_parallel_simulation(
 opm_set_test_driver(${PROJECT_SOURCE_DIR}/tests/run-comparison.sh "")
 
 add_test_compareSeparateECLFiles(
-  CASENAME actionx_compdat_1_proc
-  DIR1 actionx
-  FILENAME1 COMPDAT_SHORT
-  DIR2 actionx
-  FILENAME2 ACTIONX_COMPDAT_SHORT
-  SIMULATOR flow
-  DEV_SIMULATOR flow_blackoil
-  ABS_TOL ${abs_tol}
-  REL_TOL ${rel_tol}
-  IGNORE_EXTRA_KW BOTH
-  MPI_PROCS 1
+  CASENAME
+    actionx_compdat_1_proc
+  DIR1
+    actionx
+  FILENAME1
+    COMPDAT_SHORT
+  DIR2
+    actionx
+  FILENAME2
+    ACTIONX_COMPDAT_SHORT
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  IGNORE_EXTRA_KW
+    BOTH
+  MPI_PROCS
+    1
 )
 
 add_test_compareSeparateECLFiles(
-  CASENAME actionx_compdat_2_procs
-  DIR1 actionx
-  FILENAME1 COMPDAT_SHORT
-  DIR2 actionx
-  FILENAME2 ACTIONX_COMPDAT_SHORT
-  SIMULATOR flow
-  DEV_SIMULATOR flow_blackoil
-  ABS_TOL ${abs_tol}
-  REL_TOL ${rel_tol}
-  IGNORE_EXTRA_KW BOTH
-  MPI_PROCS 2
+  CASENAME
+    actionx_compdat_2_procs
+  DIR1
+    actionx
+  FILENAME1
+    COMPDAT_SHORT
+  DIR2
+    actionx
+  FILENAME2
+    ACTIONX_COMPDAT_SHORT
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  IGNORE_EXTRA_KW
+    BOTH
+  MPI_PROCS
+    2
 )
 
 add_test_compareSeparateECLFiles(
-  CASENAME actionx_compdat_nldd_1_proc
-  DIR1 actionx
-  FILENAME1 COMPDAT_SHORT
-  DIR2 actionx
-  FILENAME2 ACTIONX_COMPDAT_SHORT
-  SIMULATOR flow
-  DEV_SIMULATOR flow_blackoil
-  ABS_TOL ${abs_tol}
-  REL_TOL ${rel_tol}
-  IGNORE_EXTRA_KW BOTH
-  MPI_PROCS 1
+  CASENAME
+    actionx_compdat_nldd_1_proc
+  DIR1
+    actionx
+  FILENAME1
+    COMPDAT_SHORT
+  DIR2
+    actionx
+  FILENAME2
+    ACTIONX_COMPDAT_SHORT
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  IGNORE_EXTRA_KW
+    BOTH
+  MPI_PROCS
+    1
   TEST_ARGS
     --nonlinear-solver=nldd
     --matrix-add-well-contributions=true
@@ -1184,19 +1357,88 @@ add_test_compareSeparateECLFiles(
 )
 
 add_test_compareSeparateECLFiles(
-  CASENAME actionx_compdat_nldd_2_procs
-  DIR1 actionx
-  FILENAME1 COMPDAT_SHORT
-  DIR2 actionx
-  FILENAME2 ACTIONX_COMPDAT_SHORT
-  SIMULATOR flow
-  DEV_SIMULATOR flow_blackoil
-  ABS_TOL ${abs_tol}
-  REL_TOL ${rel_tol}
-  IGNORE_EXTRA_KW BOTH
-  MPI_PROCS 2
+  CASENAME
+    actionx_compdat_nldd_2_procs
+  DIR1
+    actionx
+  FILENAME1
+    COMPDAT_SHORT
+  DIR2
+    actionx
+  FILENAME2
+    ACTIONX_COMPDAT_SHORT
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  IGNORE_EXTRA_KW
+    BOTH
+  MPI_PROCS
+    2
   TEST_ARGS
     --nonlinear-solver=nldd
     --matrix-add-well-contributions=true
     --linear-solver=ilu0
 )
+
+# Dual-continuum runs: a matrix cell and its fracture twin are on the same process.
+# The tolerances of the nonlinear and linear solvers are tight, so that the runs agree
+# whatever the partitioning, and the tolerances of the comparison are tight as well.
+opm_set_test_driver(${PROJECT_SOURCE_DIR}/tests/run-parallel-regressionTest.sh "")
+set(dualporo_parallel_args
+  --tolerance-cnv=1e-9
+  --tolerance-cnv-relaxed=1e-9
+  --tolerance-mb=1e-12
+  --linear-solver-reduction=1e-12)
+foreach(model DP DK)
+  add_test_compare_parallel_simulation(
+    CASENAME
+      dualporo_basic_${model}
+    FILENAME
+      ${model}_BASIC
+    DIR
+      dualporo
+    SIMULATOR
+      flow
+    DEV_SIMULATOR
+      flow_oilwater
+    ABS_TOL
+      1e-4
+    REL_TOL
+      1e-6
+    MPI_PROCS
+      2
+    TEST_ARGS
+      ${dualporo_parallel_args}
+      --solver-max-time-step-in-days=10
+  )
+endforeach()
+
+# Inactive cells, MINPV and PINCH on a corner-point grid, with and without the coupling.
+foreach(case M1_DP M1_DKM_ALL M1_DP_SIG M1_DK_ALL_SIG)
+  add_test_compare_parallel_simulation(
+    CASENAME
+      dualporo_model1_${case}
+    FILENAME
+      ${case}
+    DIR
+      dualporo
+    SIMULATOR
+      flow
+    DEV_SIMULATOR
+      flow_blackoil
+    ABS_TOL
+      1e-4
+    REL_TOL
+      1e-6
+    MPI_PROCS
+      4
+    TEST_ARGS
+      ${dualporo_parallel_args}
+      --solver-max-time-step-in-days=1
+  )
+endforeach()

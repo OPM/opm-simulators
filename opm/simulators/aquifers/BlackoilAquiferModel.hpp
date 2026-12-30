@@ -67,6 +67,15 @@ public:
     void addToSource(RateVector& rates, const Context& context, unsigned spaceIdx, unsigned timeIdx) const;
     void addToSource(RateVector& rates, unsigned globalSpaceIdx, unsigned timeIdx) const;
     Scalar cachedConnectionInfluxRate(unsigned globalSpaceIdx) const;
+    /// Heat that the flow from all aquifers carries, for the sequential temperature
+    /// equation.  Must be called after addToSource() of the last flow Newton iteration.
+    ///
+    /// \param[in] globalSpaceIdx Cell.
+    /// \param[in] fs Fluid state of the cell.
+    /// \return Heat per unit time, positive into the cell.
+    template <class FluidState>
+    typename FluidState::ValueType
+    cachedConnectionHeatRate(unsigned globalSpaceIdx, const FluidState& fs) const;
     void endIteration();
     void endTimeStep();
     void endEpisode();

@@ -28,21 +28,20 @@
 #ifndef OPM_GENERIC_TRACER_MODEL_HPP
 #define OPM_GENERIC_TRACER_MODEL_HPP
 
-#include <dune/istl/bcrsmatrix.hh>
-
 #include <opm/grid/common/CartesianIndexMapper.hpp>
 
 #include <opm/input/eclipse/EclipseState/Phase.hpp>
 
-#include <opm/models/blackoil/blackoilmodel.hh>
+#include <opm/models/discretization/common/tpfasparsitypattern.hh>
 
+#include <opm/simulators/linalg/BlockVector.hpp>
+#include <opm/simulators/linalg/istlsparsematrixadapter.hh>
 #include <opm/simulators/linalg/matrixblock.hh>
 #include <opm/simulators/wells/WellTracerRate.hpp>
 
 #include <array>
 #include <cstddef>
 #include <functional>
-#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -50,14 +49,17 @@
 namespace Opm {
 
 class EclipseState;
+class SummaryState;
 class Well;
 
 template<class Grid, class GridView, class DofMapper, class Stencil, class FluidSystem, class Scalar>
 class GenericTracerModel {
 public:
-    using TracerVectorSingle = Dune::BlockVector<Dune::FieldVector<Scalar, 1>>;
-    using TracerMatrix = Dune::BCRSMatrix<Opm::MatrixBlock<Scalar, 2, 2>>;
-    using TracerVector = Dune::BlockVector<Dune::FieldVector<Scalar, 2>>;
+    using TracerVectorSingle = Opm::BlockVector<Dune::FieldVector<Scalar, 1>>;
+    using MatrixBlockTracer = Opm::MatrixBlock<Scalar, 2, 2>;
+    using TracerMatrixAdapter = Linear::IstlSparseMatrixAdapter<MatrixBlockTracer>;
+    using TracerMatrix = typename TracerMatrixAdapter::IstlMatrix;
+    using TracerVector = Opm::BlockVector<Dune::FieldVector<Scalar, 2>>;
     using CartesianIndexMapper = Dune::CartesianIndexMapper<Grid>;
     static constexpr int dimWorld = Grid::dimensionworld;
     /*!
@@ -138,6 +140,13 @@ protected:
                                std::vector<TracerVector>& x,
                                std::vector<TracerVector>& b);
 
+    /*!
+     * \brief Solve the tracer equations cell by cell in the order of the flow
+     */
+    bool linearSolveReorder_(const TracerMatrix& M,
+                             std::vector<TracerVector>& x,
+                             std::vector<TracerVector>& b);
+
     Scalar currentConcentration_(const Well& eclWell,
                                  const std::string& trName,
                                  const SummaryState& summaryState) const;
@@ -155,8 +164,10 @@ protected:
 
     std::vector<int> tracerPhaseIdx_;
     std::vector<bool> enableSolTracers_;
+    CellConnectivity tracerConnectivity_;
+    bool useReorderSolver_ = false;
+
     std::vector<TracerVector> tracerConcentration_;
-    std::unique_ptr<TracerMatrix> tracerMatrix_;
     std::vector<TracerVectorSingle> freeTracerConcentration_;
     std::vector<TracerVectorSingle> solTracerConcentration_;
 

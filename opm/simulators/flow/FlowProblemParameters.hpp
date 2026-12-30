@@ -46,6 +46,14 @@ struct ExplicitRockCompaction { static constexpr bool value = false; };
 // Whether or not to check saturation function consistency requirements.
 struct CheckSatfuncConsistency { static constexpr bool value = true; };
 
+// Allow numerical aquifers which connect cells of different equilibration
+// regions that are not in hydrostatic equilibrium with each other.
+struct AllowInconsistentAquiferEquilibration { static constexpr bool value = false; };
+
+// Whether SWATINIT may scale the maximum capillary pressure up in cells
+// where SWATINIT is at or below the connate water saturation.
+struct SwatinitPcScaleUpAtConnate { static constexpr bool value = false; };
+
 // Maximum number of reported failures for each saturation function
 // consistency check.
 struct NumSatfuncConsistencySamplePoints { static constexpr int value = 5; };
@@ -68,6 +76,16 @@ struct UseHybridNewton { static constexpr bool value = false; };
 
 // Conserve inner energy instead of enthalpy even if THERMAL is used
 struct ConserveInnerEnergyThermal { static constexpr bool value = false; };
+
+// Linear solver for the tracer equations: "istl" or "reorder"
+struct TracerSolver { static constexpr auto value = "istl"; };
+
+// Time steps that use the ISTL tracer solver after the reorder solver failed for a tracer batch
+struct TracerReorderRetrySteps { static constexpr int value = 10; };
+
+// Use saturation-weighted instead of arithmetic averages of the phase densities
+// in the gravity term of the phase potential across a face
+struct SaturationWeightedDensity { static constexpr bool value = false; };
 
 } // namespace Opm::Parameters
 

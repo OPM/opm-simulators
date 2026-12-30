@@ -53,6 +53,7 @@
 
 #include <opm/models/utils/signum.hh>
 
+#include <algorithm>
 #include <array>
 
 namespace Opm {
@@ -140,7 +141,8 @@ class NewTranExtensiveQuantities
     using DimMatrix = Dune::FieldMatrix<Scalar, dimWorld, dimWorld>;
 
     using ConvectiveMixingModule = BlackOilConvectiveMixingModule<TypeTag, enableConvectiveMixing>;
-    using ModuleParams = BlackoilModuleParams<ConvectiveMixingModuleParam<Scalar>>;
+    using ModuleParams = BlackoilModuleParams<ConvectiveMixingModuleParam<Scalar>,
+                                              DualPorosityGravityDrainageParam<Scalar>>;
 
 public:
     /*!
@@ -361,17 +363,43 @@ public:
         Scalar rhoEx = Toolbox::value(intQuantsEx.fluidState().density(phaseIdx));
         Evaluation rhoAvg = (rhoIn + rhoEx)/2;
 
+        if (moduleParams.saturationWeightedDensity) {
+            // weight by the saturations, so that a cell with (almost) none of the
+            // phase does not contribute its density. Fall back to the arithmetic
+            // average if neither cell has the phase. A cell without the phase
+            // gets a constant zero weight: keeping the derivative of the weight
+            // at S = 0 makes Newton cycle where the phase appears and disappears.
+            Evaluation satIn = intQuantsIn.fluidState().saturation(phaseIdx);
+            if (Toolbox::value(satIn) <= 0.0) {
+                satIn = 0.0;
+            }
+            const Scalar satEx =
+                std::max(Scalar{Toolbox::value(intQuantsEx.fluidState().saturation(phaseIdx))},
+                         Scalar{0.0});
+            constexpr Scalar minSatSum = 1e-10;
+            if (Toolbox::value(satIn) + satEx > minSatSum) {
+                rhoAvg = (satIn * rhoIn + satEx * rhoEx) / (satIn + satEx);
+            }
+        }
+
         if constexpr (enableConvectiveMixing) {
             ConvectiveMixingModule::modifyAvgDensity(rhoAvg, intQuantsIn, intQuantsEx, phaseIdx, moduleParams.convectiveMixingModuleParam);
         }
+
+        // the gravity drainage between a matrix cell and its fracture twin of a
+        // dual-porosity run; zero on every other connection
+        const Evaluation gravityDrainage =
+            gravityDrainagePressure<FluidSystem, Evaluation>(intQuantsIn, intQuantsEx, phaseIdx,
+                                                             globalIndexIn, globalIndexEx,
+                                                             moduleParams.dualPorosityGravityDrainageParam);
 
         const Evaluation& pressureInterior = intQuantsIn.fluidState().pressure(phaseIdx);
         Evaluation pressureExterior = Toolbox::value(intQuantsEx.fluidState().pressure(phaseIdx));
         if (enableExtbo) // added stability; particulary useful for solvent migrating in pure water
                          // where the solvent fraction displays a 0/1 behaviour ...
-            pressureExterior += Toolbox::value(rhoAvg)*(distZg);
+            pressureExterior += Toolbox::value(rhoAvg)*(distZg) + Toolbox::value(gravityDrainage);
         else
-            pressureExterior += rhoAvg*(distZg);
+            pressureExterior += rhoAvg*(distZg) + gravityDrainage;
 
         pressureDifference = pressureExterior - pressureInterior;
 

@@ -81,7 +81,6 @@ public:
         serializer(surface_rates);
         serializer(reservoir_rates);
         serializer(prev_surface_rates);
-        serializer(frac_rate);
         serializer(segments);
         serializer(events);
         serializer(injection_cmode);
@@ -99,6 +98,19 @@ public:
     }
 
     bool operator==(const SingleWellState&) const;
+
+    //! \brief Roll the state back to a snapshot if an inner well solve failed badly.
+    //!
+    //! The state is replaced by the snapshot if the solve threw, or if the BHP, THP,
+    //! surface rates, segment rates and pressures or primary variables are not finite
+    //! (whether or not the solve reported convergence). Other fields are not checked.
+    //! A state that is finite, such as the result of a solve that did not converge,
+    //! is kept as it is.
+    //!
+    //! \param snapshot The state from before the solve
+    //! \param solve_threw Whether the solve threw an exception
+    //! \return Whether the state was restored from the snapshot
+    bool restoreIfDiverged(const SingleWellState& snapshot, const bool solve_threw);
 
     std::string name;
     std::reference_wrapper<const ParallelWellInfo<Scalar>> parallel_info;
@@ -170,7 +182,6 @@ public:
     std::vector<Scalar> surface_rates;
     std::vector<Scalar> reservoir_rates;
     std::vector<Scalar> prev_surface_rates;
-    Scalar frac_rate{0.0};
     PerfData<Scalar> perf_data;
     std::optional<GroupTarget> group_target;
     std::optional<GroupTarget> group_target_fallback;
@@ -228,6 +239,10 @@ public:
 
     Scalar sum_filtrate_rate() const;
     Scalar sum_filtrate_total() const;
+
+    //! Surface rate of the injected phase routed into fractures, summed
+    //! over all connections of the well (all ranks of a distributed well).
+    Scalar sum_fracture_rate() const;
 
 private:
     Scalar sum_connection_rates(const std::vector<Scalar>& connection_rates) const;

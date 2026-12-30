@@ -29,6 +29,8 @@
 #endif
 #endif
 
+#include <opm/simulators/linalg/BCRSMatrix.hpp>
+
 #include <functional>
 #include <memory>
 #include <type_traits>
@@ -88,13 +90,11 @@ struct StandardPreconditioners<Operator, Dune::Amg::SequentialInformation, typen
             return std::make_shared<ParallelOverlappingILU0<M, V, V, C>>(
                 op.getmat(), n, w, MILU_VARIANT::ILU);
         });
-        F::addCreator("dilu", [](const O& op, const P& prm, const std::function<V()>&, std::size_t) {
-            DUNE_UNUSED_PARAMETER(prm);
+        F::addCreator("dilu", [](const O& op, const P& /*prm*/, const std::function<V()>&, std::size_t) {
             return std::make_shared<MultithreadDILU<M, V, V>>(op.getmat());
         });
 #if HAVE_AVX2_EXTENSION
-        F::addCreator("mixed-ilu0", [](const O& op, const P& prm, const std::function<V()>&, std::size_t) {
-            DUNE_UNUSED_PARAMETER(prm);
+        F::addCreator("mixed-ilu0", [](const O& op, const P& /*prm*/, const std::function<V()>&, std::size_t) {
             if  constexpr (std::is_same_v<typename V::field_type, float>) {
                 OPM_THROW(std::logic_error, "mixed-ilu0 is not available for floats");
                 return nullptr;
@@ -102,8 +102,7 @@ struct StandardPreconditioners<Operator, Dune::Amg::SequentialInformation, typen
                 return std::make_shared<MixedPreconditioner<M,V,V>>(op.getmat());
             }
         });
-        F::addCreator("mixed-dilu", [](const O& op, const P& prm, const std::function<V()>&, std::size_t) {
-            DUNE_UNUSED_PARAMETER(prm);
+        F::addCreator("mixed-dilu", [](const O& op, const P& /*prm*/, const std::function<V()>&, std::size_t) {
             if  constexpr (std::is_same_v<typename V::field_type, float>) {
                 OPM_THROW(std::logic_error, "mixed-dilu is not available for floats");
                 return nullptr;
@@ -112,14 +111,10 @@ struct StandardPreconditioners<Operator, Dune::Amg::SequentialInformation, typen
             }
         });
 #endif
-        F::addCreator("legacy-mixed-ilu0", [](const O& op, const P& prm, const std::function<V()>&, std::size_t) {
-            DUNE_UNUSED_PARAMETER(prm);
-            DUNE_UNUSED_PARAMETER(op);
+        F::addCreator("legacy-mixed-ilu0", [](const O& /*op*/, const P& /*prm*/, const std::function<V()>&, std::size_t) {
             return std::make_shared<TrivialPreconditioner<V,V>>();
         });
-        F::addCreator("legacy-mixed-dilu", [](const O& op, const P& prm, const std::function<V()>&, std::size_t) {
-            DUNE_UNUSED_PARAMETER(prm);
-            DUNE_UNUSED_PARAMETER(op);
+        F::addCreator("legacy-mixed-dilu", [](const O& /*op*/, const P& /*prm*/, const std::function<V()>&, std::size_t) {
             return std::make_shared<TrivialPreconditioner<V,V>>();
         });
         F::addCreator("jac", [](const O& op, const P& prm, const std::function<V()>&, std::size_t) {
@@ -313,8 +308,7 @@ struct StandardPreconditioners<Operator, Dune::Amg::SequentialInformation, typen
             const double w = prm.get<double>("relaxation", 1.0);
             using block_type = typename V::block_type;
             using VTo = Dune::BlockVector<Dune::FieldVector<float, block_type::dimension>>;
-            using matrix_type_to =
-                typename Dune::BCRSMatrix<Dune::FieldMatrix<float, block_type::dimension, block_type::dimension>>;
+            using matrix_type_to = Opm::BCRSMatrix<Dune::FieldMatrix<float, block_type::dimension, block_type::dimension>>;
             using GpuILU0 = typename gpuistl::
                 GpuSeqILU0<matrix_type_to, gpuistl::GpuVector<float>, gpuistl::GpuVector<float>>;
             using Adapter = typename gpuistl::PreconditionerAdapter<VTo, VTo, GpuILU0>;
@@ -377,7 +371,7 @@ struct StandardPreconditioners<Operator, Dune::Amg::SequentialInformation, typen
 
             using block_type = typename V::block_type;
             using VTo = Dune::BlockVector<Dune::FieldVector<float, block_type::dimension>>;
-            using matrix_type_to = typename Dune::BCRSMatrix<Dune::FieldMatrix<float, block_type::dimension, block_type::dimension>>;
+            using matrix_type_to = Opm::BCRSMatrix<Dune::FieldMatrix<float, block_type::dimension, block_type::dimension>>;
             using GpuDILU = typename gpuistl::GpuDILU<matrix_type_to, gpuistl::GpuVector<float>, gpuistl::GpuVector<float>>;
             using MatrixOwner = Opm::gpuistl::PreconditionerCPUMatrixToGPUMatrix<gpuistl::GpuVector<float>,
                 gpuistl::GpuVector<float>, GpuDILU, matrix_type_to>;

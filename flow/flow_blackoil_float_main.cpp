@@ -23,6 +23,7 @@
 #include <opm/models/blackoil/blackoilconvectivemixingmodule.hh>
 #include <opm/models/blackoil/blackoildiffusionmodule.hh>
 
+#include <opm/simulators/flow/DisabledTracerModel.hpp>
 #include <opm/simulators/flow/Main.hpp>
 
 namespace Opm::Properties {
@@ -31,6 +32,13 @@ template<class TypeTag>
 struct Scalar<TypeTag, TTag::FlowProblemTPFA>
 {
     using type = float;
+};
+
+// The tracer model needs the TpfaLinearizer
+template<class TypeTag>
+struct TracerModel<TypeTag, TTag::FlowProblemTPFA>
+{
+    using type = Opm::DisabledTracerModel<TypeTag>;
 };
 
 }

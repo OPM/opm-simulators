@@ -42,8 +42,6 @@
 #include <opm/models/utils/start.hh>
 #include <opm/simulators/flow/Main.hpp>
 #include <opm/simulators/linalg/gpuistl/MiniVector.hpp>
-#include <opm/simulators/linalg/gpuistl/detail/gpu_safe_call.hpp>
-#include <opm/simulators/linalg/gpuistl/gpu_smart_pointer.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
@@ -55,10 +53,11 @@
 #include <opm/material/fluidsystems/BlackOilFluidSystemNonStatic.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuBuffer.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuView.hpp>
-#include <opm/simulators/linalg/gpuistl/detail/gpu_safe_call.hpp>
-#include <opm/simulators/linalg/gpuistl/gpu_smart_pointer.hpp>
 
 #include <cuda_runtime.h>
+
+#include "GpuTestHelpers.hpp"
+
 static constexpr const char* deckString1 = "-- =============== RUNSPEC\n"
                                            "RUNSPEC\n"
                                            "DIMENS\n"
@@ -118,10 +117,9 @@ using ScalarToUse = Opm::GetPropType<Opm::Properties::TTag::FlowProblem, Opm::Pr
 
 using FluidSystem = Opm::BlackOilFluidSystem<Scalar>;
 using FluidState = Opm::BlackOilFluidState<Scalar, FluidSystem>;
-using Evaluation = Opm::DenseAd::Evaluation<double, 2>;
-// using Scalar = typename Opm::MathToolbox<Evaluation>::Scalar;
 using BlackOilFluidSystemView
-    = Opm::BlackOilFluidSystemNonStatic<Scalar, Opm::BlackOilDefaultFluidSystemIndices, Opm::gpuistl::GpuView>;
+    = Opm::BlackOilFluidSystemNonStatic<Scalar, Opm::BlackOilDefaultFluidSystemIndices, Opm::gpuistl::GpuView,
+                                        Opm::Co2StorePvtApproaches>;
 
 namespace Opm
 {
@@ -186,11 +184,10 @@ BOOST_AUTO_TEST_CASE(TestPrimaryVariablesCreationGPU)
 
     auto& dynamicFluidSystem = FluidSystem::getNonStaticInstance();
 
-    auto dynamicGpuFluidSystemBuffer = ::Opm::gpuistl::copy_to_gpu(dynamicFluidSystem);
+    auto dynamicGpuFluidSystemBuffer = ::Opm::gpuistl::copy_to_gpu<Opm::Co2StorePvtApproaches>(dynamicFluidSystem);
     auto dynamicGpuFluidSystemView = ::Opm::gpuistl::make_view(dynamicGpuFluidSystemBuffer);
     testCreationGPU<<<1, 1>>>(dynamicGpuFluidSystemView);
-    OPM_GPU_SAFE_CALL(cudaDeviceSynchronize());
-    OPM_GPU_SAFE_CALL(cudaGetLastError());
+    Opm::gpuistl::test::checkLaunchAndSynchronize();
 }
 
 BOOST_AUTO_TEST_CASE(TestPrimaryVariablesMakeEvaluationGPU)
@@ -213,22 +210,15 @@ BOOST_AUTO_TEST_CASE(TestPrimaryVariablesMakeEvaluationGPU)
     primaryVariablesCPU.assignNaive(fluidState);
 
     // Now we need the dynamic fluid system on the GPU
-    auto dynamicGpuFluidSystemBuffer = ::Opm::gpuistl::copy_to_gpu(dynamicFluidSystem);
+    auto dynamicGpuFluidSystemBuffer = ::Opm::gpuistl::copy_to_gpu<Opm::Co2StorePvtApproaches>(dynamicFluidSystem);
     auto dynamicGpuFluidSystemView = ::Opm::gpuistl::make_view(dynamicGpuFluidSystemBuffer);
 
     // Now we create teh primary variables object that we will pass to the GPU kernel
     Opm::BlackOilPrimaryVariables<TypeTagGPU, Opm::gpuistl::MiniVector> primaryVariablesGPU(primaryVariablesCPU);
-    // Allocate output array on the GPU
-    auto outputs
-        = Opm::gpuistl::make_gpu_unique_ptr<std::array<decltype(primaryVariablesGPU.makeEvaluation(0, 0)), NumEq>>();
-
-    // Launch the kernel
-    testMakeEvaluationGPU<<<1, 1>>>(primaryVariablesGPU, outputs.get());
-    OPM_GPU_SAFE_CALL(cudaDeviceSynchronize());
-    OPM_GPU_SAFE_CALL(cudaGetLastError());
-
-    // Copy the results back to the host
-    auto hostOutputs = Opm::gpuistl::copyFromGPU(outputs.get());
+    // Run the kernel and copy the results back to the host
+    using EvaluationType = decltype(primaryVariablesGPU.makeEvaluation(0, 0));
+    const auto hostOutputs = Opm::gpuistl::test::runSingleThreadKernel<std::array<EvaluationType, NumEq>>(
+        testMakeEvaluationGPU<EvaluationType>, primaryVariablesGPU);
 
     // Now compare with CPU results
     for (std::size_t i = 0u; i < std::size_t(NumEq); ++i) {

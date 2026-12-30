@@ -91,6 +91,14 @@ public:
                          const int numWellEq,
                          StandardWellEquationsType& eqns) const;
 
+    //! \brief Assemble the coupling of the reservoir energy equation to the well.
+    //! \details A standard well has no energy equation of its own, so only the
+    //! coupling matrix C gets a contribution.
+    void assembleEnergyEq(const EvalWell& energy_rate_effective,
+                          const int cell_idx,
+                          const int numWellEq,
+                          StandardWellEquationsType& eqns) const;
+
     //! \brief Assemble a source term.
     void assembleSourceEq(const EvalWell& resWell_loc,
                           const int componentIdx,

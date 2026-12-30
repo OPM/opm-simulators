@@ -304,7 +304,16 @@ public:
         if constexpr (enableSolvent) {
             if (priVars.primaryVarsMeaningSolvent() == PrimaryVariables::SolventMeaning::Ss) {
                 if (getFluidSystem().phaseIsActive(oilPhaseIdx)) {
-                    So -= priVars.makeEvaluation(Indices::solventSaturationIdx, timeIdx);
+                    if (priVars.primaryVarsMeaningGas() == PrimaryVariables::GasMeaning::Rv) {
+                        // The oil phase is absent (Sg was set to 1 - Sw above), so the
+                        // solvent shares the pore space with the hydrocarbon gas and
+                        // So stays zero. This matches adaptPrimaryVariables(), which
+                        // uses sg = 1 - sw - ss for GasMeaning::Rv.
+                        Sg -= priVars.makeEvaluation(Indices::solventSaturationIdx, timeIdx);
+                    }
+                    else {
+                        So -= priVars.makeEvaluation(Indices::solventSaturationIdx, timeIdx);
+                    }
                 }
                 else if (getFluidSystem().phaseIsActive(gasPhaseIdx)) {
                     Sg -= priVars.makeEvaluation(Indices::solventSaturationIdx, timeIdx);
@@ -804,10 +813,6 @@ public:
     {
         // This is the version of update() that does not use any ElementContext.
         // It is limited by some modules that are not yet adapted to that.
-        static_assert(!enableSolvent);
-        static_assert(!enableExtbo);
-        static_assert(!enablePolymer);
-        static_assert(!enableFoam);
         static_assert(!enableMICP);
         static_assert(!enableBrine);
         static_assert(!enableDiffusion);
@@ -818,7 +823,21 @@ public:
         // Porosity requires separate calls so this can be instantiated with ReservoirProblem from the examples/ directory.
         updatePorosity(problem, priVars, globalSpaceIdx, timeIdx);
 
-        // TODO: Here we should do the parts for solvent etc. at the bottom of the other update() function.
+        if constexpr (enableExtbo) {
+            asImp_().zPvtUpdate_();
+        }
+        if constexpr (enableSolvent) {
+            asImp_().solventPvtUpdate_(problem, globalSpaceIdx, timeIdx);
+        }
+        if constexpr (enablePolymer) {
+            asImp_().polymerPropertiesUpdate_(problem, priVars, globalSpaceIdx, timeIdx);
+        }
+        // must come after the solvent update, since the foam update scales the solvent mobility
+        if constexpr (enableFoam) {
+            asImp_().foamPropertiesUpdate_(problem, priVars, globalSpaceIdx, timeIdx);
+        }
+
+        // TODO: Here we should do the parts for other modules at the bottom of the other update() function.
     }
 
     // This function updated the parts that are common to the IntensiveQuantities regardless of extensions used.
@@ -881,6 +900,9 @@ public:
     }
 
 private:
+#if defined(__GNUC__) && !OPM_IS_COMPILING_WITH_GPU_COMPILER
+    [[gnu::noinline]]
+#endif
     OPM_HOST_DEVICE const Evaluation& directionalMobility_(unsigned phaseIdx, FaceDir::DirEnum facedir) const
     {
         using Dir = FaceDir::DirEnum;

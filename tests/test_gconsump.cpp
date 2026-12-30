@@ -41,6 +41,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <string>
+#include <vector>
+
 using namespace Opm;
 
 // Using shared ToleranceAndUnitFixture from ToleranceAndUnitFixture.hpp
@@ -232,6 +235,89 @@ BOOST_AUTO_TEST_CASE(TestGconsumpComplexHierarchy)
     // Test field-level accumulation (most complex)
     checkRate(field_consumption_metric, expected_field_consumption);
     checkRate(field_import_metric, expected_field_import);
+}
+
+//! Test that take_gconsump_out_of_rein_rates() and update_gconsump_limited()
+//! limit the consumption of each group to the gas it has (production plus
+//! import), child groups first, and that only the former takes it out of the
+//! reinjection rate.
+//!
+//! Same hierarchy as TestGconsumpComplexHierarchy.  GCONSUMP consumption:
+//! FIELD 20, PLAT-A 30, SUB-B 100.  The reinjection gas rates before the
+//! consumption (the gas each group has) are set by hand:
+//! SUB-B 60, SUB-D 0, PLAT-A 70, FIELD 100.
+BOOST_AUTO_TEST_CASE(TestGconsumpLimitedToAvailableGas)
+{
+    setup("GCONSUMP_COMPLEX.DATA");
+
+    // Nothing computed yet
+    BOOST_CHECK(!group_state().gconsump_limited_rate("SUB-B").has_value());
+
+    const int gas_pos = 2;
+    const auto set_available = [this, gas_pos](const std::string& gname, double metric)
+    {
+        std::vector<double> rein(3, 0.0);
+        rein[gas_pos] = si_rate(metric);
+        group_state().update_injection_rein_rates(gname, rein);
+    };
+    set_available("SUB-B", 60.0);
+    set_available("SUB-D", 0.0);
+    set_available("PLAT-A", 70.0);
+    set_available("FIELD", 100.0);
+
+    group_state().take_gconsump_out_of_rein_rates(
+        schedule(), report_step(), summary_state(), gas_pos);
+
+    const auto limited = [this](const std::string& gname)
+    {
+        const auto rate = group_state().gconsump_limited_rate(gname);
+        BOOST_REQUIRE(rate.has_value());
+        return metric_rate(*rate);
+    };
+    const auto rein_gas = [this, gas_pos](const std::string& gname)
+    {
+        return metric_rate(group_state().injection_rein_rates(gname)[gas_pos]);
+    };
+
+    // SUB-B: consumes 100, has 60
+    checkRate(limited("SUB-B"), 60.0);
+    checkRate(rein_gas("SUB-B"), 0.0);
+
+    // SUB-D: no GCONSUMP, no gas
+    checkRate(limited("SUB-D"), 0.0);
+    checkRate(rein_gas("SUB-D"), 0.0);
+
+    // PLAT-A: own 30 + 0.8 * 60 (limited SUB-B) = 78, has 70
+    checkRate(limited("PLAT-A"), 70.0);
+    checkRate(rein_gas("PLAT-A"), 0.0);
+
+    // FIELD: own 20 + 0.9 * 70 (limited PLAT-A) = 83, has 100: not limited
+    checkRate(limited("FIELD"), 83.0);
+    checkRate(rein_gas("FIELD"), 17.0);
+
+    // The input rates are unchanged
+    checkRate(metric_rate(group_state().gconsump_rates("SUB-B").first), 100.0);
+
+    // Limit again to other amounts of gas, as at the end of a time step: the
+    // limited rates follow, the reinjection rates do not change.
+    group_state().update_gconsump_limited(
+        schedule(), report_step(), summary_state(),
+        {
+            {"SUB-B", si_rate(40.0)},
+            {"SUB-D", si_rate(-5.0)},
+            {"PLAT-A", si_rate(70.0)},
+            {"FIELD", si_rate(50.0)},
+        });
+
+    checkRate(limited("SUB-B"), 40.0);
+    checkRate(limited("SUB-D"), 0.0);
+    // PLAT-A: own 30 + 0.8 * 40 = 62, has 70: not limited
+    checkRate(limited("PLAT-A"), 62.0);
+    // FIELD: own 20 + 0.9 * 62 = 75.8, has 50
+    checkRate(limited("FIELD"), 50.0);
+
+    checkRate(rein_gas("PLAT-A"), 0.0);
+    checkRate(rein_gas("FIELD"), 17.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

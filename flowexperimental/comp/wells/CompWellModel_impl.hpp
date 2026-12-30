@@ -33,6 +33,9 @@
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
+#include <opm/material/constraintsolvers/PTFlashMethod.hpp>
+
+#include <opm/models/ptflash/flashparameters.hh>
 #include <opm/models/utils/parametersystem.hpp>
 
 #include <opm/simulators/flow/BlackoilModelParameters.hpp>
@@ -52,8 +55,36 @@ CompWellModel<TypeTag>::CompWellModel(Simulator& simulator, const NewtonIteratio
     , comp_config_(ecl_state_.compositionalConfig())
     , comp_well_states_(comp_config_)
     , last_valid_comp_well_states_(comp_config_)
+    , dwell_fraction_max_(wellNewtonLimit_<Parameters::DwellFractionMax<Scalar>>())
+    , dbhp_max_rel_(wellNewtonLimit_<Parameters::DbhpMaxRel<Scalar>>())
+    , damp_section_densities_(Parameters::Get<Parameters::CompWellDampSectionDensities>())
+    , flash_method_(ptFlashMethodFromString(Parameters::Get<Parameters::FlashTwoPhaseMethod>()))
 {
     local_num_cells_ = simulator.gridView().size(0);
+}
+
+template <typename TypeTag>
+void
+CompWellModel<TypeTag>::
+registerParameters()
+{
+    Parameters::Register<Parameters::CompWellDampSectionDensities>(
+        "Damp the wellbore density of each section between two well "
+        "connections from one time step to the next, so that each section "
+        "follows a change of its own flow. When disabled (the default), the "
+        "hydrostatic pressure offset of each connection from the reference "
+        "depth is damped, and a deeper connection follows a change more "
+        "slowly than the ones above it.");
+}
+
+template <typename TypeTag>
+template <class Param>
+typename CompWellModel<TypeTag>::Scalar
+CompWellModel<TypeTag>::
+wellNewtonLimit_()
+{
+    return Parameters::IsSet<Param>(/*errorIfNotRegistered=*/false) ? Parameters::Get<Param>()
+                                                                    : Param::value;
 }
 
 template <typename TypeTag>
@@ -88,7 +119,7 @@ beginReportStep(unsigned report_step)
     }
 
     initWellConnectionData();
-    initWellState();
+    initWellState(report_step);
     // Save the initial accepted state for this report step.
     last_valid_comp_well_states_.copyDynamicStateFrom(comp_well_states_);
 }
@@ -134,6 +165,7 @@ CompWellModel<TypeTag>::
 createWellContainer()
 {
     const auto nw = wells_ecl_.size();
+    const auto& problem = simulator_.problem();
     well_container_.clear();
     for (auto w = 0 * nw; w < nw; ++w) {
         const auto& well_name = wells_ecl_[w].name();
@@ -142,8 +174,23 @@ createWellContainer()
             || well_connection_data_[w].empty()) {
             continue;
         }
+        // A stopped well without crossflow has no flow in any connection, as if shut.
+        if (comp_well_states_[well_name].status == WellStatus::STOP
+            && !wells_ecl_[w].getAllowCrossFlow()) {
+            continue;
+        }
 
-        well_container_.emplace_back(std::make_shared<CompWell<TypeTag>>(wells_ecl_[w], w, well_connection_data_[w]));
+        // as for the black-oil wells, the PVT region of the first connection cell
+        const unsigned pvt_region_idx
+            = simulator_.problem().pvtRegionIndex(well_connection_data_[w].front().cell_index);
+        // The wellbore takes the EOS region of the cell of its first open connection.
+        const auto eos_region = problem.eosRegionIndex(well_connection_data_[w].front().cell_index);
+        well_container_.emplace_back(std::make_shared<CompWell<TypeTag>>(wells_ecl_[w], w, well_connection_data_[w],
+                                                                          dwell_fraction_max_, dbhp_max_rel_,
+                                                                          pvt_region_idx,
+                                                                          eos_region,
+                                                                          damp_section_densities_,
+                                                                          flash_method_));
     }
 }
 
@@ -233,7 +280,7 @@ initWellConnectionData()
 template <typename TypeTag>
 void
 CompWellModel<TypeTag>::
-initWellState()
+initWellState(const unsigned report_step)
 {
     // TODO: the following might need to be adjusted based on understanding
     const auto pressIx = []()
@@ -289,16 +336,15 @@ initWellState()
         }
     }
 
-    // Start each report step from freshly initialized schedule state. Retry
-    // recovery still comes from last_valid_comp_well_states_ via
-    // restoreLastValidState()/endTimeStep(). Passing the last valid state as
-    // prev_well_state here would carry dynamic state across report steps, but
-    // that currently changes regression results, so we pass nullptr for now.
+    // Carry the wellbore inventory (pressure, water fraction and composition)
+    // across report steps, so that schedule-derived targets do not replace it.
     this->comp_well_states_.init(this->wells_ecl_,
                                  cell_pressure, well_temperatures, cell_mole_fractions, this->well_connection_data_,
+                                 this->schedule_[report_step],
                                  this->summary_state_,
                                  this->locally_owned_wells_,
-                                 /*prev_well_state=*/nullptr);
+                                 this->report_step_start_events_,
+                                 &this->last_valid_comp_well_states_);
 }
 
 
@@ -337,13 +383,19 @@ void
 CompWellModel<TypeTag>::
 beginIteration()
 {
-    // do we need to do every iteration here?
-    const auto& grid = simulator_.vanguard().grid();
-    const auto& gridView = grid.leafGridView();
-    ElementContext elemCtx(simulator_);
-    for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
-        elemCtx.updatePrimaryStencil(elem);
-        elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+    // The wells read the cached intensive quantities of their cells. flow_comp
+    // keeps the cache current, while the Newton method of flowexp_comp
+    // invalidates it after each update.
+    const auto& model = simulator_.model();
+    const bool cacheCurrent
+        = std::ranges::all_of(well_connection_data_, [&model](const auto& connections) {
+              return std::ranges::all_of(connections, [&model](const auto& connection) {
+                  return model.cachedIntensiveQuantities(connection.cell_index, /*timeIdx=*/0)
+                      != nullptr;
+              });
+          });
+    if (!cacheCurrent) {
+        model.invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
     }
 
     assemble(simulator_.timeStepSize());
@@ -389,6 +441,31 @@ computeTotalRatesForDof(RateVector& rate,
                         unsigned globalIdx) const {
     for (const auto& well: well_container_) {
         well->addCellRates(rate, globalIdx);
+    }
+}
+
+template <typename TypeTag>
+void
+CompWellModel<TypeTag>::
+addReservoirSourceTerms(GlobalEqVector& residual,
+                        const std::vector<typename SparseMatrixAdapter::MatrixBlock*>&
+                            diagMatAddress) const
+{
+    // Not parallelised with OpenMP: a cell perforated by several wells would be
+    // written by more than one thread.
+    for (const auto& well : well_container_) {
+        const auto& cells = well->cells();
+        const auto& rates = well->connectionRates();
+        for (std::size_t con = 0; con < rates.size(); ++con) {
+            const auto cellIdx = cells[con];
+            auto rate = rates[con];
+            rate *= -1.0;
+            VectorBlockType res(0.0);
+            typename SparseMatrixAdapter::MatrixBlock bMat(0.0);
+            simulator_.model().linearizer().setResAndJacobi(res, bMat, rate);
+            residual[cellIdx] += res;
+            *diagMatAddress[cellIdx] += bMat;
+        }
     }
 }
 
@@ -453,6 +530,21 @@ getWellConvergence() const
         converged = converged && well->getConvergence();
     }
     return comm_.min(converged) == 1;
+}
+
+template <typename TypeTag>
+bool
+CompWellModel<TypeTag>::
+updateWellStatusAtConvergence()
+{
+    const auto& summary_state = simulator_.vanguard().summaryState();
+    int changed = 0;
+    for (const auto& well : this->well_container_) {
+        if (well->updateWellStatusAtConvergence(summary_state, comp_well_states_[well->name()])) {
+            changed = 1;
+        }
+    }
+    return comm_.max(changed) == 1;
 }
 
 template <typename TypeTag>
