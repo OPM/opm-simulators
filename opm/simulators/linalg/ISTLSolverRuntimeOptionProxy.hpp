@@ -30,7 +30,6 @@
 #if USE_HIP
 #include <opm/simulators/linalg/gpuistl_hip/ISTLSolverGPUISTL.hpp>
 #include <opm/simulators/linalg/gpuistl_hip/ISTLSolverGPUSystem.hpp>
-#elif HAVE_CUDA
 #else
 #include <opm/simulators/linalg/gpuistl/ISTLSolverGPUISTL.hpp>
 #include <opm/simulators/linalg/gpuistl/ISTLSolverGPUSystem.hpp>

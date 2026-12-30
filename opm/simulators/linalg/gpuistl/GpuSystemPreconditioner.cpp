@@ -19,7 +19,7 @@
 #include <config.h>
 #include <opm/simulators/linalg/gpuistl/GpuSystemBackend.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuSystemPreconditionerFactory.hpp>
-#include <opm/simulators/linalg/system/SystemPreconditioner.hpp>
+#include <opm/simulators/linalg/system/SystemPreconditioner_impl.hpp>
 
 #include <functional>
 #include <memory>
