@@ -895,7 +895,7 @@ private:
     /// rate, would read zero on those ranks.
     void broadcastReservoirCouplingSlaveUdqState_()
     {
-#if defined(RESERVOIR_COUPLING_ENABLED) && HAVE_MPI
+#if defined(RESERVOIR_COUPLING_ENABLED)
         if (! this->collectOnIORank_.isParallel()) {
             return;
         }

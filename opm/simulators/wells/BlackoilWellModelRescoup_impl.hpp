@@ -905,7 +905,7 @@ udqInputsAvailable_(const UDQDefine& def) const
         return false;
     }
 
-    // A table lookup, TU* (ARG), reads its argument too, and that is not
+    // A table lookup, TU* [ARG], reads its argument too, and that is not
     // among the bare keywords above.
     auto vectors = RequisiteSummaryVectors{};
     def.requisiteSummaryVectors(vectors);
