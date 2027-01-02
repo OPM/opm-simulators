@@ -35,6 +35,7 @@
 #include <opm/common/OpmLog/OpmLog.hpp>
 
 #include <opm/simulators/flow/CnvRelaxation.hpp>
+#include <opm/simulators/flow/NonlinearSolver.hpp>
 #include <opm/simulators/flow/countGlobalCells.hpp>
 
 #include <algorithm>
@@ -329,6 +330,16 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
                                  + std::to_string(this->current_relaxation_));
                 }
             }
+            // The damping trigger checks only the phase residuals. Check all
+            // equations before stepping back towards a full Newton update.
+            else if (this->current_relaxation_ < 1.0
+                     && detail::canIncreaseRelaxation(this->residual_norms_history_,
+                                                      nonlinear_solver.relaxRelTol())) {
+                this->current_relaxation_ = std::min(this->current_relaxation_
+                                                     + nonlinear_solver.relaxIncrement(),
+                                                     Scalar{1.0});
+            }
+
             nonlinear_solver.stabilizeNonlinearUpdate(x, this->dx_old_, this->current_relaxation_);
         }
 
