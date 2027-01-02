@@ -65,6 +65,7 @@ namespace Opm {
 #include <opm/material/densead/Evaluation.hpp>
 
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace Opm
@@ -436,6 +437,22 @@ public:
         }
     }
 
+    //! Lift gas rate and potentials from before the well got more lift gas between two gas lift
+    //! optimizations in this time step.
+    const std::optional<std::pair<Scalar, std::vector<Scalar>>>& stateBeforeAlqIncrease() const
+    {
+        return state_before_alq_increase_;
+    }
+
+    //! Record the lift gas rate and the potentials of a well that gets more lift gas between two
+    //! gas lift optimizations.
+    void recordStateBeforeAlqIncrease(const Scalar alq, const std::vector<Scalar>& potentials)
+    {
+        if (!state_before_alq_increase_) {
+            state_before_alq_increase_.emplace(alq, potentials);
+        }
+    }
+
     void updateConnectionDFactor(const Simulator& simulator,
                                  SingleWellStateType& ws) const;
 
@@ -479,6 +496,9 @@ protected:
     int number_of_well_reopenings_{0};
     // highest lift gas rate at which the well was stopped as it could not operate in this time step
     std::optional<Scalar> max_inoperable_alq_{};
+    // lift gas rate and potentials from before the well got more lift gas between two gas lift
+    // optimizations in this time step
+    std::optional<std::pair<Scalar, std::vector<Scalar>>> state_before_alq_increase_{};
 
     Scalar wpolymer() const;
     Scalar wfoam() const;

@@ -35,8 +35,15 @@
 #include <opm/simulators/utils/MPISerializer.hpp>
 #endif
 
+#include <fmt/format.h>
+
+#include <algorithm>
+#include <functional>
+#include <iterator>
+#include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace Opm {
 
@@ -140,8 +147,145 @@ maybeDoGasLiftOptimize(const Simulator& simulator,
         }
         num_wells_changed = glift_wells.size();
     }
+    else {
+        num_wells_changed = giveLiftGasToStoppedWells(simulator, well_container, wellState,
+                                                      groupState, deferred_logger);
+    }
     num_wells_changed = simulator.vanguard().gridView().comm().sum(num_wells_changed);
     return num_wells_changed > 0;
+}
+
+// NOTE: According to WLIFTOPT item 5, a negative value means: allocate at least enough lift gas
+//  to enable the well to flow. LIFTOPT item 3 sets the time between two optimizations of all
+//  wells. A well that cannot flow in between would be closed, so it gets the lift gas at once,
+//  if its groups have it. The lift gas of the other wells does not change.
+template<typename TypeTag>
+int
+BlackoilWellModelGasLift<TypeTag>::
+giveLiftGasToStoppedWells(const Simulator& simulator,
+                          const std::vector<WellInterfacePtr>& well_container,
+                          WellStateType& wellState,
+                          GroupState<Scalar>& groupState,
+                          DeferredLogger& deferred_logger)
+{
+    OPM_TIMEFUNCTION();
+    const auto& schedule = simulator.vanguard().schedule();
+    const auto& glo = schedule.glo(simulator.episodeIndex());
+    const auto& comm = simulator.vanguard().grid().comm();
+
+    // All ranks need the same wells in the same order: decreasing weighting factors, as in
+    // WLIFTOPT item 5 for insufficient lift gas. GasLiftSingleWell uses 1.0 for a nonpositive one.
+    std::vector<std::string> well_names;
+    for (const auto& name : schedule.wellNames(simulator.episodeIndex())) {
+        if (glo.has_well(name) && glo.well(name).min_rate() < 0) {
+            well_names.push_back(name);
+        }
+    }
+    if (well_names.empty()) {
+        return 0;
+    }
+    std::ranges::stable_sort(well_names, std::ranges::greater{},
+                             [&glo](const auto& name)
+                             {
+                                 const auto weight = glo.well(name).weight_factor();
+                                 return weight > 0 ? weight : 1.0;
+                             });
+    const auto stopped_wells = stoppedWellsNeedingLiftGas(well_container, wellState);
+    std::vector<int> is_stopped;
+    is_stopped.reserve(well_names.size());
+    std::ranges::transform(well_names, std::back_inserter(is_stopped),
+                           [&stopped_wells](const auto& name) { return stopped_wells.contains(name); });
+    comm.max(is_stopped.data(), is_stopped.size());
+
+    GLiftEclWells ecl_well_map;
+    initGliftEclWellMap(well_container, ecl_well_map);
+    // The rates of the groups with the present lift gas of all wells
+    const auto initGroupInfo = [&](const std::string& well_name) {
+        auto group_info = std::make_unique<GasLiftGroupInfo<Scalar, IndexTraits>>(
+            ecl_well_map,
+            schedule,
+            simulator.vanguard().summaryState(),
+            simulator.episodeIndex(),
+            simulator.problem().iterationContext(),
+            deferred_logger,
+            wellState,
+            groupState,
+            comm,
+            this->glift_debug,
+            simulator.problem().wellModel().groupStateHelper());
+        group_info->setStoppedWells({well_name});
+        group_info->initialize();
+        return group_info;
+    };
+
+    int num_wells_changed = 0;
+    for (std::size_t i = 0; i < well_names.size(); ++i) {
+        const auto& well_name = well_names[i];
+        if (!is_stopped[i]) {
+            continue;
+        }
+        const auto group_info = initGroupInfo(well_name);
+        if (!group_info->hasWell(well_name)) {
+            continue;
+        }
+        const auto well = std::ranges::find_if(well_container,
+                                               [&well_name](const auto& w) { return w->name() == well_name; });
+        bool increased = false;
+        Scalar old_alq = 0.0;
+        std::vector<Scalar> old_potentials;
+        if (well != well_container.end()) {
+            GLiftSyncGroups sync_groups;
+            GasLiftSingleWell<TypeTag> glift(**well,
+                                             simulator,
+                                             simulator.vanguard().summaryState(),
+                                             deferred_logger,
+                                             wellState,
+                                             groupState,
+                                             *group_info,
+                                             sync_groups,
+                                             comm,
+                                             this->glift_debug);
+            const auto& ws = wellState.well(well_name);
+            old_alq = ws.alq_state.get();
+            old_potentials = ws.well_potentials;
+            increased = glift.increaseALQtoFlow();
+        }
+        if (comm.max(static_cast<int>(increased)) == 0) {
+            continue;
+        }
+        const bool limit_exceeded = initGroupInfo(well_name)->liftGasLimitExceeded(well_name);
+        if (!increased) {
+            continue;
+        }
+        auto& ws = wellState.well(well_name);
+        if (limit_exceeded) {
+            ws.alq_state.set(old_alq);
+            ws.well_potentials = old_potentials;
+        } else {
+            (*well)->recordStateBeforeAlqIncrease(old_alq, old_potentials);
+            ++num_wells_changed;
+            deferred_logger.debug(fmt::format("Well {} gets lift gas to flow between two gas lift "
+                                              "optimizations: ALQ {} increased to {}",
+                                              well_name, old_alq, ws.alq_state.get()));
+        }
+    }
+    return num_wells_changed;
+}
+
+template<typename TypeTag>
+void
+BlackoilWellModelGasLift<TypeTag>::
+returnLiftGasOfStoppedWells(const std::vector<WellInterfacePtr>& well_container,
+                            WellStateType& well_state)
+{
+    for (const auto& well : well_container) {
+        const auto& old_state = well->stateBeforeAlqIncrease();
+        if (old_state && well->wellIsStopped()) {
+            auto& ws = well_state.well(well->indexOfWell());
+            ws.alq_state.set(old_state->first);
+            ws.well_potentials = old_state->second;
+        }
+    }
 }
 
 template<typename TypeTag>

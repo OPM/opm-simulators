@@ -1498,6 +1498,7 @@ namespace Opm {
             Dune::Timer prepareWellsTimer;
             prepareWellsTimer.start();
             prepareWellsBeforeAssembling(dt);
+            gaslift_.returnLiftGasOfStoppedWells(well_container_, this->wellState());
             last_report_.control_well_solve_time += prepareWellsTimer.stop();
         }
         OPM_END_PARALLEL_TRY_CATCH_LOG(local_deferredLogger,

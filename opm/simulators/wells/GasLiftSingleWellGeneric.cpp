@@ -149,6 +149,25 @@ calcIncOrDecGradient(const GasLiftWellState<Scalar>& state,
 }
 
 template<typename Scalar, typename IndexTraits>
+bool
+GasLiftSingleWellGeneric<Scalar, IndexTraits>::
+increaseALQtoFlow()
+{
+    // If WLIFTOPT item 2 is NO we don't optimize
+    if (!this->optimize_) {
+        return false;
+    }
+
+    const auto [rates, alq] = computeInitialWellRates_();
+    if (!rates || rates->oil <= 0 || alq <= this->orig_alq_) {
+        return false;
+    }
+    this->well_state_.well(this->well_name_).alq_state.set(alq);
+    setWellStatePotentials_(rates->oil, rates->gas, rates->water);
+    return true;
+}
+
+template<typename Scalar, typename IndexTraits>
 std::unique_ptr<GasLiftWellState<Scalar>>
 GasLiftSingleWellGeneric<Scalar, IndexTraits>::
 runOptimize(const int iteration_idx)

@@ -33,6 +33,19 @@ opm_add_test(test_compequil_solvd_np2
     2
 )
 
+opm_add_test(test_glift1_np2
+  EXE_TARGET
+    test_glift1
+  DRIVER_ARGS
+    -n 2
+  TEST_ARGS
+    --run_test=LiftGasToFlow*
+  WORKING_DIRECTORY
+    ${PROJECT_BINARY_DIR}/tests
+  PROCESSORS
+    2
+)
+
 opm_add_test(test_gatherconvergencereport
   DEPENDS
     opmsimulators
