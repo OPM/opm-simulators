@@ -53,6 +53,12 @@ private:
     void createSlaveNameToMasterGroupsMap_();
     std::pair<std::vector<char>, std::size_t>
         getMasterGroupNamesForSlave_(std::size_t slave_idx) const;
+    /// @brief Return the validated value of --openmpi-bind-to, lower-cased.
+    /// @details Empty if the option was not given, in which case the caller must not
+    ///   set the "bind_to" info key so that Open MPI applies its own default binding.
+    ///   When built against Open MPI < 5, "package" is translated to "socket".
+    /// @throws std::invalid_argument if the value is not one of the supported options.
+    std::string getOpenMpiBindTo_() const;
     std::vector<char *> getSlaveArgv_(
         const std::string &data_file,
         const std::string &slave_name,
