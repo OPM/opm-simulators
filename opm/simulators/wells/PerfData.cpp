@@ -47,7 +47,7 @@ PerfData<Scalar>::PerfData(const std::size_t num_perf,
     , cell_index(num_perf)
     , connection_transmissibility_factor(num_perf)
     , connection_d_factor(num_perf)
-    , connection_compaction_tmult(num_perf)
+    , connection_compaction_tmult(num_perf, Scalar{1})
     , satnum_id(num_perf)
     , ecl_index(num_perf)
     , grid_id(num_perf)

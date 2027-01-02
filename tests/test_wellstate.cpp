@@ -605,6 +605,26 @@ BOOST_AUTO_TEST_CASE(STOP_well)
 
 // ---------------------------------------------------------------------
 
+BOOST_AUTO_TEST_CASE(New_well_connection_factor)
+{
+    // A well can be written to the restart file before its first time step.
+    // The connection factor is divided by the compaction multiplier there.
+    const Setup setup{ "msw.data" };
+
+    std::vector<Opm::ParallelWellInfo<double>> pinfos;
+    const auto wstate = buildWellState(setup, 0, pinfos);
+    BOOST_REQUIRE_GT(wstate.size(), std::size_t{0});
+    for (std::size_t well_index = 0; well_index < wstate.size(); ++well_index) {
+        const auto& tmult = wstate.well(well_index).perf_data.connection_compaction_tmult;
+        BOOST_CHECK(!tmult.empty());
+        for (const auto& mult : tmult) {
+            BOOST_CHECK_EQUAL(mult, 1.0);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+
 BOOST_AUTO_TEST_CASE(RSCONST_ProducerGasSynthesizedFromOilRate)
 {
     const auto setup = Setup { makeOilWaterRsconstWellDeck() };
