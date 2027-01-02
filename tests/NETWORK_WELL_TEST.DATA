@@ -1,0 +1,200 @@
+-- This reservoir simulation deck is made available under the Open Database
+-- License: http://opendatacommons.org/licenses/odbl/1.0/. Any rights in
+-- individual contents of the database are licensed under the Database Contents
+-- License: http://opendatacommons.org/licenses/dbcl/1.0/
+-- Copyright (C) 2026 Equinor ASA
+
+-- Closed producers in a network whose pipes need less pressure if they flow.
+--
+-- Network: G1 (WEAK, STRONG) - PLAT, G2 (ALONE) - PLAT
+--
+RUNSPEC
+
+TITLE
+NETWORK_WELL_TEST
+
+DIMENS
+  3 3 1 /
+
+OIL
+WATER
+GAS
+
+METRIC
+
+START
+ 1 'JAN' 2020 /
+
+WELLDIMS
+  4 2 8 5 /
+
+VFPPDIMS
+  8 2 1 2 1 3 /
+
+NETWORK
+  4 3 /
+
+TABDIMS
+/
+
+EQLDIMS
+/
+
+UNIFIN
+UNIFOUT
+
+GRID
+
+DXV
+3*100.0 /
+
+DYV
+3*100.0 /
+
+DZV
+1*10.0 /
+
+TOPS
+9*2000 /
+
+PORO
+9*0.25 /
+
+PERMX
+9*500 /
+
+COPY
+  PERMX PERMY /
+  PERMX PERMZ /
+/
+
+MULTIPLY
+  PERMZ 0.1 /
+/
+
+PROPS
+
+PVTW
+  250.0 1.02 4.0E-05 0.5 0.0 /
+
+ROCK
+  250.0 4.0E-05 /
+
+DENSITY
+  850 1014 1.0 /
+
+PVDO
+  100.0 1.05 2.0
+  250.0 1.02 2.5
+  400.0 1.00 3.0 /
+
+PVDG
+  100.0 0.010 0.015
+  250.0 0.005 0.020
+  400.0 0.003 0.025 /
+
+SWOF
+  0.2 0.0 1.0 0.0
+  0.3 0.05 0.6 0.0
+  0.5 0.15 0.3 0.0
+  0.7 0.35 0.1 0.0
+  0.8 0.5 0.0 0.0 /
+
+SGOF
+  0.0 0.0 1.0 0.0
+  0.1 0.02 0.6 0.0
+  0.3 0.10 0.3 0.0
+  0.5 0.25 0.1 0.0
+  0.7 0.5 0.0 0.0 /
+
+SOLUTION
+
+EQUIL
+  2000 250.0 2100 0.0 1900 0.0 1* 1* 0 /
+
+SCHEDULE
+
+-- The wells: BHP = THP + 200 bar at all rates
+VFPPROD
+  1 2000 'LIQ' 'WCT' 'GOR' /
+  50 100 200 400 800 1200 /
+  10 110 /
+  0 /
+  0 /
+  0 /
+  1 1 1 1 6*210 /
+  2 1 1 1 6*310 /
+
+-- The tubing of LIMITED loses 215 bar at 400 sm3/day and 170 bar at high rates.
+VFPPROD
+  3 2000 'LIQ' 'WCT' 'GOR' /
+  400 800 2000 5000 /
+  10 110 /
+  0 /
+  0 /
+  0 /
+  1 1 1 1 225 205 180 180 /
+  2 1 1 1 325 305 280 280 /
+
+-- The pipes: at low rates they need much pressure. A gas-oil ratio of 100 lowers it by 10 bar.
+VFPPROD
+  2 2000 'LIQ' 'WCT' 'GOR' /
+  50 100 200 400 800 1200 /
+  10 110 /
+  0 /
+  0 100 /
+  0 /
+  1 1 1 1  50  45  35  20  15  20 /
+  1 1 2 1  40  35  25  10   5  10 /
+  2 1 1 1 150 145 135 120 115 120 /
+  2 1 2 1 140 135 125 110 105 110 /
+
+GRUPTREE
+  'PLAT' 'FIELD' /
+  'G1' 'PLAT' /
+  'G2' 'PLAT' /
+  'G3' 'PLAT' /
+/
+
+BRANPROP
+  'G1' 'PLAT' 2 /
+  'G2' 'PLAT' 2 /
+  'G3' 'PLAT' 2 /
+/
+
+NODEPROP
+  'PLAT' 20 /
+  'G2' 1* 'NO' 'YES' /
+/
+
+WELSPECS
+  'WEAK' 'G1' 1 1 2000 'OIL' /
+  'STRONG' 'G1' 3 3 2000 'OIL' /
+  'ALONE' 'G2' 1 3 2000 'OIL' /
+  'LIMITED' 'G3' 3 1 2000 'OIL' /
+/
+
+-- The productivity index of STRONG is 100 / (2.5 * 1.02) = 39.2 sm3/day/bar, that of LIMITED 392,
+-- that of the others 3.92
+COMPDAT
+  'WEAK' 1 1 1 1 'OPEN' 1  10 0.5 /
+  'STRONG' 3 3 1 1 'OPEN' 1 100 0.5 /
+  'ALONE' 1 3 1 1 'OPEN' 1  10 0.5 /
+  'LIMITED' 3 1 1 1 'OPEN' 1 1000 0.5 /
+/
+
+WCONPROD
+  'WEAK' 'OPEN' 'THP' 5* 50 20 1 /
+  'STRONG' 'OPEN' 'THP' 5* 50 20 1 /
+  'ALONE' 'OPEN' 'THP' 5* 50 20 1 /
+  'LIMITED' 'OPEN' 'ORAT' 400 4* 50 20 3 /
+/
+
+WTEST
+  '*' 1 'P' /
+/
+
+TSTEP
+  10 10 /
+
+END
