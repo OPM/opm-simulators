@@ -240,6 +240,7 @@ bool
 ReservoirCouplingSlave<Scalar>::
 maybeReceiveTerminateSignalFromMaster()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     // Blocking receive for terminate signal from master.
     // This is called at the start of each timestep iteration in the slave's substep loop.
     // Master sends 0 (continue) or 1 (terminate) at each iteration.
@@ -274,6 +275,7 @@ void
 ReservoirCouplingSlave<Scalar>::
 notifyEndOfRunAndDisconnect()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     // Step 1: read the master's signal (only on rank 0, then broadcast). A non-zero value
     // means the master has finished as well and there is nothing left to tell it. A zero
     // means "keep going": the master has started another sync step and is at this moment
@@ -365,6 +367,7 @@ template <class Scalar>
 double
 ReservoirCouplingSlave<Scalar>::
 receiveNextTimeStepFromMaster() {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     OPM_TIMEFUNCTION();
     double timestep;
     if (this->comm_.rank() == 0) {
@@ -477,6 +480,7 @@ void
 ReservoirCouplingSlave<Scalar>::
 sendNextReportDateToMasterProcess() const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     OPM_TIMEFUNCTION();
     if (this->comm_.rank() == 0) {
         double elapsed_time = this->timer_.simulationTimeElapsed();
@@ -648,6 +652,7 @@ template <class Scalar>
 void
 ReservoirCouplingSlave<Scalar>::
 receiveMasterGroupNamesFromMasterProcess_() {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     std::size_t size;
     std::vector<char> group_names;
     if (this->comm_.rank() == 0) {
@@ -695,6 +700,7 @@ template <class Scalar>
 void
 ReservoirCouplingSlave<Scalar>::
 receiveSlaveNameFromMasterProcess_() {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     std::size_t size;
     std::string slave_name;
     if (this->comm_.rank() == 0) {
@@ -761,6 +767,7 @@ void
 ReservoirCouplingSlave<Scalar>::
 sendActivationDateToMasterProcess_()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     auto [activation_date, history_matching_mode] = this->getGrupSlavActivationDateAndCheckHistoryMatchingMode_();
     this->history_matching_mode_ = history_matching_mode;
     if (this->comm_.rank() == 0) {
@@ -783,6 +790,7 @@ void
 ReservoirCouplingSlave<Scalar>::
 sendActivationHandshakeToMasterProcess_() const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     if (this->comm_.rank() == 0) {
         std::uint8_t activation_handshake = 1u;
         auto MPI_UINT8_T_TYPE = Dune::MPITraits<std::uint8_t>::getType();
@@ -805,6 +813,7 @@ void
 ReservoirCouplingSlave<Scalar>::
 sendSimulationStartDateToMasterProcess_() const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     if (this->comm_.rank() == 0) {
         // NOTE: The master process needs the s
         double start_date = TimeService::to_time_t(this->schedule_.getStartTime());
@@ -825,6 +834,7 @@ template <class Scalar>
 void
 ReservoirCouplingSlave<Scalar>::
 sendStatusToMasterProcess_(bool ok) {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     if (this->comm_.rank() == 0) {
         int status = ok ? 0 : 1;
         MPI_Send(
@@ -843,6 +853,7 @@ template <class Scalar>
 void
 ReservoirCouplingSlave<Scalar>::
 receiveInitStatusFromMasterProcess_() {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     // Receive the master's go-ahead after we reported our OK status: 0 = proceed,
     // non-zero = abort (another slave failed). On rank 0 we receive from the
     // master and broadcast to all slave ranks so that the collective

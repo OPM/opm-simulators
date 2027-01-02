@@ -235,6 +235,7 @@ void
 ReservoirCouplingMaster<Scalar>::
 markSlaveEndedAndDisconnect(int index)
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     if (this->slave_ended_.size() < this->numSlavesStarted()) {
         this->slave_ended_.resize(this->numSlavesStarted(), 0);
     }
@@ -315,6 +316,7 @@ void
 ReservoirCouplingMaster<Scalar>::
 maybeReceiveActivationHandshakeFromSlaves(double current_time)
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     // Initialize on first call
     if (this->slave_activation_status_.empty()) {
         this->slave_activation_status_.resize(this->numSlavesStarted(), false);
@@ -472,6 +474,7 @@ void
 ReservoirCouplingMaster<Scalar>::
 sendDontTerminateSignalToSlaves()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     // Send "don't terminate" signal (value=0) to the coupled slaves.
     // This is called at the start of each iteration in the master's substep loop.
     // We send only to coupled slaves: only an activated slave runs the coupled substep
@@ -577,6 +580,7 @@ void
 ReservoirCouplingMaster<Scalar>::
 sendTerminateAndDisconnect()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->wait_timer_};
     // Step 1: Send terminate signal (value=1) to all spawned slaves (only from rank 0)
     // We send to all spawned slaves, not just activated ones, because even non-activated
     // slaves are running and waiting at the terminate signal receive point.

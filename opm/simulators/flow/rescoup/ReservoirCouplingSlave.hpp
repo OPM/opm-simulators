@@ -121,6 +121,8 @@ public:
 
     ReservoirCoupling::Logger& logger() { return this->logger_; }
     ReservoirCoupling::Logger& logger() const { return this->logger_; }
+    /// @brief Time spent communicating with (i.e. waiting for) the master. See ReservoirCoupling::WaitTimer.
+    ReservoirCoupling::WaitTimer& waitTimer() const { return this->wait_timer_; }
     /// @brief Gas lift limits the master imposes on a slave group, or nullptr if none
     /// @details Delegates to ReservoirCouplingSlaveReportStep
     const ReservoirCoupling::GasLiftGroupLimits<Scalar>* masterGasLiftLimits(const std::string& gname) const;
@@ -269,6 +271,7 @@ private:
     bool history_matching_mode_{false};
     std::string slave_name_;  // This is the slave name as defined in the master process
     mutable ReservoirCoupling::Logger logger_;
+    mutable ReservoirCoupling::WaitTimer wait_timer_;
     // Order of the slave groups. A mapping from slave group index to slave group name.
     // The indices are determined by the order the master process sends us the group names, see
     // receiveMasterGroupNamesFromMasterProcess_()

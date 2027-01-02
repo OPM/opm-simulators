@@ -124,6 +124,7 @@ void
 ReservoirCouplingSlaveReportStep<Scalar>::
 receiveCoupledNetworkActiveStatusFromMaster()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->slave_.waitTimer()};
     std::size_t payload = 0u;
     if (this->comm().rank() == 0) {
         auto MPI_SIZE_T_TYPE = Dune::MPITraits<std::size_t>::getType();
@@ -160,6 +161,7 @@ void
 ReservoirCouplingSlaveReportStep<Scalar>::
 receiveInjectionGroupTargetsFromMaster(std::size_t num_targets)
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->slave_.waitTimer()};
     std::vector<InjectionGroupTarget> injection_targets(num_targets);
     if (this->comm().rank() == 0) {
         auto MPI_INJECTION_GROUP_TARGET_TYPE = Dune::MPITraits<InjectionGroupTarget>::getType();
@@ -201,6 +203,7 @@ void
 ReservoirCouplingSlaveReportStep<Scalar>::
 receiveMasterGroupNodePressuresFromMaster(std::size_t num_pressures)
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->slave_.waitTimer()};
     std::vector<MasterGroupNodePressure> pressures(num_pressures);
     if (this->comm().rank() == 0) {
         auto MPI_MASTER_GROUP_NODE_PRESSURE_TYPE =
@@ -239,6 +242,7 @@ template <class Scalar>
 std::tuple<std::size_t, std::size_t, std::size_t>
 ReservoirCouplingSlaveReportStep<Scalar>::
 receiveNumGroupConstraintsFromMaster() const {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->slave_.waitTimer()};
     std::vector<std::size_t> num_group_targets(3);
     if (this->comm().rank() == 0) {
         auto MPI_SIZE_T_TYPE = Dune::MPITraits<std::size_t>::getType();
@@ -269,6 +273,7 @@ std::pair<std::size_t, bool>
 ReservoirCouplingSlaveReportStep<Scalar>::
 receiveNumMasterGroupNodePressuresFromMaster()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->slave_.waitTimer()};
     std::vector<std::size_t> header(2);
     if (this->comm().rank() == 0) {
         auto MPI_SIZE_T_TYPE = Dune::MPITraits<std::size_t>::getType();
@@ -306,6 +311,7 @@ void
 ReservoirCouplingSlaveReportStep<Scalar>::
 receiveGasLiftGroupLimitsFromMaster(std::size_t num_limits)
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->slave_.waitTimer()};
     using GasLiftGroupLimits = ReservoirCoupling::GasLiftGroupLimits<Scalar>;
     std::vector<GasLiftGroupLimits> limits(num_limits);
     // The master sends nothing when it has no records, which then replace the limits
@@ -354,6 +360,7 @@ void
 ReservoirCouplingSlaveReportStep<Scalar>::
 receiveProductionGroupConstraintsFromMaster(std::size_t num_targets)
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->slave_.waitTimer()};
     std::vector<ProductionGroupConstraints> production_constraints(num_targets);
     if (this->comm().rank() == 0) {
         auto MPI_PRODUCTION_GROUP_CONSTRAINTS_TYPE = Dune::MPITraits<ProductionGroupConstraints>::getType();
@@ -483,6 +490,7 @@ sendDataToMaster_(
     const std::string& data_type_name
 ) const
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->slave_.waitTimer()};
     // NOTE: The master can determine from the ordering of the data in the vector
     //   which slave group for a given slave name the given data belong to,
     //   so we do not need to send the slave group names also.

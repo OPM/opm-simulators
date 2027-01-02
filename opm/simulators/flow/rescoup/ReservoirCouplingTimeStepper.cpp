@@ -123,6 +123,7 @@ void
 ReservoirCouplingTimeStepper<Scalar>::
 receiveNextReportDateFromSlaves()
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     OPM_TIMEFUNCTION();
     auto num_slaves = this->numSlaves();
     if (this->comm().rank() == 0) {
@@ -183,6 +184,7 @@ void
 ReservoirCouplingTimeStepper<Scalar>::
 sendNextTimeStepToSlaves(double timestep)
 {
+    ReservoirCoupling::ScopedWaitTimer wait_guard{this->master_.waitTimer()};
     OPM_TIMEFUNCTION();
     if (this->comm().rank() == 0) {
         for (unsigned int slave_idx = 0; slave_idx < this->numSlaves(); slave_idx++) {
