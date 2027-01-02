@@ -336,6 +336,7 @@ void Main::readDeck(const std::string& deckFilename,
                     const std::size_t numThreads,
                     const int output_param,
                     const bool slaveMode,
+                    const bool scheduleOnAllRanks,
                     const std::string& parameters,
                     std::string_view moduleVersion,
                     std::string_view compileTimestamp)
@@ -373,7 +374,8 @@ void Main::readDeck(const std::string& deckFilename,
                   outputCout_,
                   keepKeywords,
                   outputInterval,
-                  slaveMode);
+                  slaveMode,
+                  scheduleOnAllRanks);
 
     verifyValidCellGeometry(FlowGenericVanguard::comm(), *this->eclipseState_);
 

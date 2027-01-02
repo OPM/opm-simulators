@@ -88,6 +88,9 @@ setupLogging(Parallel::Communication& comm,
 ///
 /// If pointers already contains objects then they are used otherwise they
 /// are created and can be used outside later.
+///
+/// Unless \p scheduleOnAllRanks, the ranks other than 0 get a partial
+/// schedule (see ScheduleDistributor), except in reservoir coupling runs.
 void readDeck(Parallel::Communication         comm,
               const std::string&              deckFilename,
               std::shared_ptr<EclipseState>&  eclipseState,
@@ -105,7 +108,8 @@ void readDeck(Parallel::Communication         comm,
               bool                            checkDeck,
               bool                            keepKeywords,
               const std::optional<int>&       outputInterval,
-              bool                            slaveMode);
+              bool                            slaveMode,
+              bool                            scheduleOnAllRanks = true);
 
 /// \brief Stops with an error when a reservoir coupling run is restarted.
 ///

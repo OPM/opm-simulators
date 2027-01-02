@@ -44,6 +44,7 @@
 #include <opm/input/eclipse/Deck/Deck.hpp>
 
 #include <opm/input/eclipse/EclipseState/checkDeck.hpp>
+#include <opm/input/eclipse/EclipseState/InitConfig/InitConfig.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldData.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/GridDims.hpp>
@@ -76,6 +77,7 @@
 #include <opm/simulators/utils/ParallelEclipseState.hpp>
 #include <opm/simulators/utils/ParallelSerialization.hpp>
 #include <opm/simulators/utils/PartiallySupportedFlowKeywords.hpp>
+#include <opm/simulators/utils/ScheduleDistributor.hpp>
 #include <opm/simulators/utils/UnsupportedFlowKeywords.hpp>
 
 #include <fmt/format.h>
@@ -461,6 +463,46 @@ namespace {
     }
 
 #if HAVE_MPI
+    /// Whether rank 0 alone is to hold the full schedule, as decided on rank
+    /// 0, which also gives the report steps to send in full at first.
+    bool distributeScheduleFromRoot(Opm::Parallel::Communication comm,
+                                    const bool                   slaveMode,
+                                    const Opm::EclipseState&     eclipseState,
+                                    const Opm::Schedule&         schedule,
+                                    std::vector<std::size_t>&    initialSteps)
+    {
+        if (comm.size() == 1) {
+            return false;
+        }
+
+        int distribute = 1;
+        if (comm.rank() == 0) {
+            // Reservoir coupling uses the schedule of the whole run.
+            const auto coupled = slaveMode ||
+                std::any_of(schedule.begin(), schedule.end(),
+                            [](const auto& state)
+                            {
+                                const auto& rescoup = state.rescoup();
+                                return (rescoup.slaveCount() > 0) ||
+                                    (rescoup.masterGroupCount() > 0);
+                            });
+            distribute = coupled ? 0 : 1;
+
+            const auto& initConfig = eclipseState.getInitConfig();
+            const std::size_t restartStep = initConfig.restartRequested()
+                ? initConfig.getRestartStep() : 0;
+            for (const auto step : { std::size_t{0}, restartStep - 1, restartStep, restartStep + 1 }) {
+                if ((step < schedule.size()) &&
+                    (std::find(initialSteps.begin(), initialSteps.end(), step) == initialSteps.end()))
+                {
+                    initialSteps.push_back(step);
+                }
+            }
+        }
+
+        return comm.min(distribute) > 0;
+    }
+
     void defineStateObjectsOnNonIORank(Opm::Parallel::Communication         comm,
                                        std::shared_ptr<Opm::Python>         python,
                                        std::shared_ptr<Opm::EclipseState>&  eclipseState,
@@ -803,7 +845,8 @@ void Opm::readDeck(Opm::Parallel::Communication    comm,
                    const bool                      checkDeck,
                    const bool                      keepKeywords,
                    const std::optional<int>&       outputInterval,
-                   const bool                      slaveMode)
+                   const bool                      slaveMode,
+                   const bool                      scheduleOnAllRanks)
 {
     auto errorGuard = std::make_unique<ErrorGuard>();
     int parseSuccess = 1; // > 0 is success
@@ -863,8 +906,20 @@ void Opm::readDeck(Opm::Parallel::Communication    comm,
     try {
         if (parseSuccess != 0) {
             OPM_TIMEBLOCK(eclBcast);
-            eclStateBroadcast(comm, *eclipseState, *schedule,
-                              *summaryConfig, *udqState, *actionState, *wtestState);
+            std::vector<std::size_t> initialSteps;
+            const bool partialSchedule = !scheduleOnAllRanks &&
+                distributeScheduleFromRoot(comm, slaveMode, *eclipseState,
+                                           *schedule, initialSteps);
+            if (partialSchedule) {
+                eclStateBroadcast(comm, *eclipseState,
+                                  *summaryConfig, *udqState, *actionState, *wtestState);
+                ScheduleDistributor::instance().distribute(comm, *schedule, initialSteps);
+            }
+            else {
+                ScheduleDistributor::instance().deactivate();
+                eclStateBroadcast(comm, *eclipseState, *schedule,
+                                  *summaryConfig, *udqState, *actionState, *wtestState);
+            }
         }
     }
     catch (const std::exception& broadcast_error) {

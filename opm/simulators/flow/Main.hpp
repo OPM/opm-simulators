@@ -334,6 +334,7 @@ protected:
                            getNumThreads(),
                            Parameters::Get<Parameters::EclOutputInterval>(),
                            Parameters::Get<Parameters::Slave>(),
+                           scheduleOnAllRanks_(),
                            cmdline_params,
                            Opm::moduleVersion(),
                            Opm::compileTimestamp());
@@ -550,6 +551,15 @@ private:
 
 
 
+    /// Whether every process keeps the full schedule: asked for, or
+    /// needed to save or load the simulator state in OPMRST files.
+    static bool scheduleOnAllRanks_()
+    {
+        return Parameters::Get<Parameters::ScheduleOnAllRanks>()
+            || !std::string(Parameters::Get<Parameters::SaveStep>(false)).empty()
+            || (Parameters::Get<Parameters::LoadStep>(false) >= 0);
+    }
+
     void readDeck(const std::string& deckFilename,
                   const std::string& outputDir,
                   const std::string& outputMode,
@@ -563,6 +573,7 @@ private:
                   const std::size_t numThreads,
                   const int output_param,
                   const bool slaveMode,
+                  const bool scheduleOnAllRanks,
                   const std::string& parameters,
                   std::string_view moduleVersion,
                   std::string_view compileTimestamp);

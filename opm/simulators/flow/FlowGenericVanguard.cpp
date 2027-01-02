@@ -507,6 +507,12 @@ void FlowGenericVanguard::registerParameters_()
         ("Set strictness of parsing process for ActionX and PyAction. Available options are "
          "normal (do not apply keywords that have not been tested for ActionX or PyAction) and "
          "low (try to apply all keywords, beware: the simulation outcome might be incorrect).");
+    Parameters::Register<Parameters::ScheduleOnAllRanks>
+        ("Keep the full schedule on every process. By default only the first "
+         "process has the full schedule, and the others get the report steps "
+         "they need as the run goes, which saves memory in parallel runs. "
+         "Reservoir coupling runs and runs that save or load OPMRST files "
+         "keep the full schedule on every process.");
     Parameters::Register<Parameters::InputSkipMode>
         ("Set compatibility mode for the SKIP100/SKIP300 keywords. Options are "
          "100 (skip SKIP100..ENDSKIP, keep SKIP300..ENDSKIP), "

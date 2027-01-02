@@ -81,6 +81,7 @@ struct EdgeConformal { static constexpr bool value = false; };
 struct MinpvMergeCells { static constexpr bool value = false; };
 
 struct SchedRestart{ static constexpr bool value = false; };
+struct ScheduleOnAllRanks { static constexpr bool value = false; };
 struct SerialPartitioning{ static constexpr bool value = false; };
 
 template<class Scalar>

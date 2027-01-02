@@ -52,6 +52,16 @@ void eclStateBroadcast(Parallel::Communication comm,
                        WellTestState& wtestState);
 
 
+/*! \brief As above, but without the schedule, which is then sent by
+ *! ScheduleDistributor.
+*/
+void eclStateBroadcast(Parallel::Communication comm,
+                       EclipseState& eclState,
+                       SummaryConfig& summaryConfig,
+                       UDQState& udqState,
+                       Action::State& actionState,
+                       WellTestState& wtestState);
+
 template <class T>
 void eclBroadcast(Parallel::Communication, T& )
 #if HAVE_MPI

@@ -83,6 +83,16 @@ void eclStateBroadcast(Parallel::Communication comm, EclipseState& eclState, Sch
     ser.broadcast(Parallel::RootRank{0}, eclState, schedule, summaryConfig, udqState, actionState, wtestState);
 }
 
+void eclStateBroadcast(Parallel::Communication comm, EclipseState& eclState,
+                       SummaryConfig& summaryConfig,
+                       UDQState& udqState,
+                       Action::State& actionState,
+                       WellTestState&  wtestState)
+{
+    Parallel::MpiSerializer ser(comm);
+    ser.broadcast(Parallel::RootRank{0}, eclState, summaryConfig, udqState, actionState, wtestState);
+}
+
 template <class T>
 void eclBroadcast(Parallel::Communication comm, T& data)
 {
