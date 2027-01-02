@@ -397,6 +397,75 @@ END
 )");
     }
 
+    Opm::Deck makeOpenRequestDeck()
+    {
+        return Opm::Parser{}.parseString(R"(
+RUNSPEC
+OIL
+WATER
+GAS
+METRIC
+DIMENS
+    2 1 1 /
+
+START
+  1 JAN 2000 /
+
+GRID
+DXV
+  2*100 /
+DYV
+  1*100 /
+DZV
+  1*10 /
+DEPTHZ
+  6*1000 /
+PORO
+  2*0.20 /
+PERMX
+  2*100 /
+PERMY
+  2*100 /
+PERMZ
+  2*20 /
+
+SCHEDULE
+WELSPECS
+  'PROD' 'G' 1 1 1000 'OIL' /
+/
+COMPDAT
+  'PROD' 1 1 1 1 'OPEN' 1* 100 0.1 /
+/
+WCONPROD
+  'PROD' 'OPEN' 'ORAT' 100 4* 100 /
+/
+
+DATES     -- 1: nothing asks for the well
+  1 FEB 2000 /
+/
+
+DATES     -- 2
+  1 MAR 2000 /
+/
+WELOPEN
+  'PROD' 'OPEN' /
+/
+
+DATES     -- 3
+  1 APR 2000 /
+/
+WCONPROD
+  'PROD' 'OPEN' 'ORAT' 90 4* 100 /
+/
+
+DATES     -- 4
+  1 MAY 2000 /
+/
+
+END
+)");
+    }
+
 
     void setSegPress(const std::vector<Opm::Well>& wells,
                      WellState&                    wstate)
@@ -827,6 +896,32 @@ BOOST_AUTO_TEST_CASE(DissolvedVaporized_SolventRatesIgnoredWithoutSolventModel)
     // d = 1 - 100*1e-4 = 0.99, free gas = (70000 - 100*101)/0.99.
     const auto free_gas = (70000.0 - 100.0*101.0) / 0.99;
     BOOST_CHECK_CLOSE(rates.get(Opt::dissolved_gas), -(70000.0 - free_gas), 1.0e-9);
+}
+
+// ---------------------------------------------------------------------
+
+// One of its limits has stopped the well. In the schedule it is open all the
+// time, so WELOPEN and WCONPROD do not change its status there, but they ask
+// for the well to be opened.
+BOOST_AUTO_TEST_CASE(OpenRequestOpensStoppedWell)
+{
+    const auto setup = Setup { makeOpenRequestDeck() };
+
+    auto pinfos = std::vector<std::vector<Opm::ParallelWellInfo<double>>>(4);
+
+    auto stopped = buildWellState(setup, 0, pinfos[0]);
+    BOOST_REQUIRE(stopped.well("PROD").status == Opm::Well::Status::OPEN);
+    stopped.stopWell(0);
+
+    // Nothing asks for the well, it stays stopped.
+    const auto kept = buildWellState(setup, 1, pinfos[1], &stopped);
+    BOOST_CHECK(kept.well("PROD").status == Opm::Well::Status::STOP);
+
+    const auto welopen = buildWellState(setup, 2, pinfos[2], &stopped);
+    BOOST_CHECK(welopen.well("PROD").status == Opm::Well::Status::OPEN);
+
+    const auto wconprod = buildWellState(setup, 3, pinfos[3], &stopped);
+    BOOST_CHECK(wconprod.well("PROD").status == Opm::Well::Status::OPEN);
 }
 
 // ---------------------------------------------------------------------
