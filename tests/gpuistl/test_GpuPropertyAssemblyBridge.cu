@@ -30,7 +30,10 @@
 #include <opm/material/common/ResetLocale.hpp>
 #include <opm/models/utils/start.hh>
 #include <opm/simulators/flow/Main.hpp>
+#include <opm/simulators/flow/NonlinearSolver.hpp>
+#include <opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp>
 #include <opm/simulators/flow/SimulatorFullyImplicit.hpp>
+#include <opm/simulators/timestepping/AdaptiveSimulatorTimer.hpp>
 #include <opm/simulators/utils/moduleVersion.hpp>
 
 #include <cmath>
@@ -140,6 +143,7 @@ struct Fixture {
             Opm::ThreadManager::registerParameters();
             Opm::NewtonMethodParams<double>::registerParameters();
             Opm::BlackoilModelParameters<double>::registerParameters();
+            Opm::NonlinearSolverParameters<double>::registerParameters();
             Opm::AdaptiveTimeStepping<TypeTag>::registerParameters();
             Opm::Parameters::Register<Opm::Parameters::EnableTerminalOutput>("Enable terminal output.");
             Opm::registerAllParameters_<TypeTag>(false);
@@ -340,6 +344,55 @@ BOOST_FIXTURE_TEST_CASE(ProductionHandoffAcrossTimeLevels, Fixture)
     Opm::TpfaLinearizer<TypeTag> rebuilt;
     rebuilt.init(*gpu);
     checkAssembly(*this, rebuilt);
+}
+
+BOOST_FIXTURE_TEST_CASE(ResidentNewtonRetry, Fixture)
+{
+    using System = Opm::NonlinearSystemBlackOilReservoir<TypeTag>;
+    Opm::BlackoilModelParameters<double> params;
+    params.newton_min_iter_ = 1;
+    Opm::NonlinearSolver<TypeTag, System> solver({},
+        std::make_unique<System>(*gpu, params, gpu->problem().wellModel(), false));
+    auto& system = solver.model();
+    auto& model = gpu->model();
+    auto& bridge = model.gpuNewtonDispatcher().bridge();
+    Opm::AdaptiveSimulatorTimer timer({}, 1000.0, 0.0, 100.0, 0);
+    gpu->setEpisodeLength(timer.totalTime());
+    system.beginReportStep();
+    system.prepareStep(timer);
+    system.nonlinearIteration(timer, solver);
+    const auto before = bridge.transferCounters();
+    BOOST_REQUIRE_EQUAL(before.successfulNewtonUpdates, 1u);
+
+    // A second assembly and convergence pass must consume the updated IQs
+    // without pulling the primary variables or correction back to the host.
+    system.nonlinearIteration(timer, solver);
+    const auto after = bridge.transferCounters();
+    BOOST_CHECK_EQUAL(after.primaryVariableDownloads, before.primaryVariableDownloads);
+    BOOST_CHECK_EQUAL(after.primaryVariableUploads, before.primaryVariableUploads);
+    BOOST_CHECK_EQUAL(after.correctionDownloads, before.correctionDownloads);
+
+    // Start the next step with a nontrivial switch history, then reject it.
+    ++timer;
+    const auto accepted = model.solution(0);
+    auto history = bridge.materializeSwitchHistory();
+    history.front() = 1;
+    bridge.importSwitchHistory(history);
+    system.prepareStep(timer);
+    BOOST_REQUIRE(model.newtonMethod().switchHistory() == history);
+    system.nonlinearIteration(timer, solver);
+    BOOST_REQUIRE_GT(bridge.transferCounters().successfulNewtonUpdates, after.successfulNewtonUpdates);
+    BOOST_REQUIRE(bridge.materializeSwitchHistory() != history);
+    timer.setLastStepFailed(true);
+    timer.setCurrentStepLength(timer.currentStepLength() / 2);
+    system.prepareStep(timer);
+    BOOST_CHECK(bridge.materializeSwitchHistory() == history);
+    BOOST_CHECK(model.newtonMethod().switchHistory() == history);
+    const auto& restored = model.solution(0);
+    for (unsigned cell = 0; cell < accepted.size(); ++cell) {
+        BOOST_CHECK(restored[cell] == accepted[cell]);
+    }
+    system.nonlinearIteration(timer, solver);
 }
 
 BOOST_FIXTURE_TEST_CASE(CpuPropertiesUseAssemblyFallback, Fixture)
