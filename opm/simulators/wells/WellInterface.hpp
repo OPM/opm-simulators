@@ -189,7 +189,7 @@ public:
 
     // Convenience overload that gets scaled fractions internally
     void updateGroupTargetFallbackFlag(WellStateType& well_state,
-                                       DeferredLogger& deferred_logger) const;
+                                       DeferredLogger& deferred_logger) const override;
 
     // TODO: better name or further refactoring the function to make it more clear
     void prepareWellBeforeAssembling(const Simulator& simulator,
