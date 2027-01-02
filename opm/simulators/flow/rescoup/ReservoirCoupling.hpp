@@ -485,6 +485,23 @@ struct Seconds {
     static bool compare_lt_or_eq(double a, double b);
 };
 
+/// \brief Whether a sync step of a slave ends its report step.
+///
+/// The master chooses the sync steps by comparing epoch dates, where dates closer than about a
+/// microsecond are equal (see Seconds). The slave must detect the end of its report step the same
+/// way: compared as elapsed times, with a much smaller tolerance, the summed sync steps can end a
+/// fraction of a microsecond before the report step end. The slave would then report the same next
+/// report date again, and the master would answer with sync steps of length zero forever.
+///
+/// \param start_date     Epoch date of the start of the slave's simulation [s].
+/// \param elapsed_time   Elapsed time of the slave at the start of the sync step [s].
+/// \param sync_step      Length of the sync step [s].
+/// \param step_end_time  Elapsed time of the slave at the end of its report step [s].
+bool syncStepEndsReportStep(double start_date,
+                            double elapsed_time,
+                            double sync_step,
+                            double step_end_time);
+
 } // namespace ReservoirCoupling
 } // namespace Opm
 

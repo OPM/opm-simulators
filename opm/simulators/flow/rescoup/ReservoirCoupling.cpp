@@ -217,6 +217,15 @@ bool Seconds::compare_lt_or_eq(double a, double b)
     return a < b;
 }
 
+bool syncStepEndsReportStep(const double start_date,
+                            const double elapsed_time,
+                            const double sync_step,
+                            const double step_end_time)
+{
+    return Seconds::compare_gt_or_eq(start_date + elapsed_time + sync_step,
+                                     start_date + step_end_time);
+}
+
 template <class Scalar>
 FlowChangeLimit<Scalar>
 flowChangeTimeStepLimit(const Scalar limiting_fraction,
