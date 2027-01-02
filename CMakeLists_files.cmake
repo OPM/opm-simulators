@@ -593,6 +593,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_vfpproperties.cpp
   tests/test_SystemCprwPressureStage.cpp
   tests/test_MswCprWellDiagonal.cpp
+  tests/test_msw_distributed_ipr.cpp
   tests/test_WellMatrixMerger.cpp
   tests/test_WellPerformanceEventTracker.cpp
   tests/test_WaterSatfuncConsistencyChecks.cpp
@@ -776,6 +777,8 @@ list (APPEND TEST_DATA_FILES
   tests/VFPPROD1
   tests/VFPPROD2
   tests/msw.data
+  tests/MSW_DISTRIBUTED_IPR.DATA
+  tests/MSW_DISTRIBUTED_IPR.partition
   tests/TEMP_SOURCE_HEAT.DATA
   tests/TESTTIMER.DATA
   tests/TESTWELLMODEL.DATA

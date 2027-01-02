@@ -1,0 +1,117 @@
+-- This deck is used by test_msw_distributed_ipr.cpp.
+-- A multisegment water injector with one connection in each of four layers. The
+-- factors of the connections are 1, 2, 4 and 8, so that each can be told apart.
+RUNSPEC
+
+DIMENS
+ 1 1 4 /
+
+OIL
+GAS
+WATER
+METRIC
+
+TABDIMS
+/
+
+WELLDIMS
+ 1 4 1 1 /
+
+WSEGDIMS
+ 1 5 1 /
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 4*100 /
+DY
+ 4*100 /
+DZ
+ 4*10 /
+TOPS
+ 2000 2010 2020 2030 /
+PORO
+ 4*0.3 /
+PERMX
+ 4*1000 /
+PERMY
+ 4*1000 /
+PERMZ
+ 4*100 /
+
+PROPS
+
+SWOF
+ 0.2 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+
+SGOF
+ 0.0 0.0 1.0 0.0
+ 0.8 1.0 0.0 0.0 /
+
+PVTW
+ 200 1.0 4.0E-5 0.5 0.0 /
+
+PVDO
+ 100 1.10 1.0
+ 300 1.05 1.1 /
+
+PVDG
+ 100 0.0110 0.015
+ 300 0.0040 0.025 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 200 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 4*200 /
+SWAT
+ 4*1.0 /
+SGAS
+ 4*0.0 /
+
+SCHEDULE
+
+WELSPECS
+ 'INJ' 'G' 1 1 2000 'WATER' /
+/
+
+COMPDAT
+ 'INJ' 1 1 1 1 'OPEN' 1* 1.0 0.2 /
+ 'INJ' 1 1 2 2 'OPEN' 1* 2.0 0.2 /
+ 'INJ' 1 1 3 3 'OPEN' 1* 4.0 0.2 /
+ 'INJ' 1 1 4 4 'OPEN' 1* 8.0 0.2 /
+/
+
+WELSEGS
+ 'INJ' 1990 1990 1.0E-5 'ABS' 'HF-' 'HO' /
+ 2 2 1 1 2005 2005 0.15 0.0001 /
+ 3 3 1 2 2015 2015 0.15 0.0001 /
+ 4 4 1 3 2025 2025 0.15 0.0001 /
+ 5 5 1 4 2035 2035 0.15 0.0001 /
+/
+
+COMPSEGS
+ 'INJ' /
+ 1 1 1 1 2000 2010 /
+ 1 1 2 1 2010 2020 /
+ 1 1 3 1 2020 2030 /
+ 1 1 4 1 2030 2040 /
+/
+
+WCONINJE
+ 'INJ' 'WATER' 'OPEN' 'RATE' 300 1* 420 /
+/
+
+TSTEP
+ 1 /
+
+END
