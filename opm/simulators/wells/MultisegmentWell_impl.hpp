@@ -171,6 +171,13 @@ namespace Opm
     MultisegmentWell<TypeTag>::
     scaleSegmentRatesAndPressure(WellStateType& well_state) const
     {
+        // The bottom hole pressure of a well that was shut is zero. Its segments must not start there when
+        // it is opened again, since their initial content is computed from the pressures and then kept.
+        auto& ws = well_state.well(this->index_of_well_);
+        if (ws.bhp == 0) {
+            ws.bhp = ws.pressure_first_connection;
+        }
+
         this->scaleSegmentRatesWithWellRates(this->segments_.inlets(),
                                              this->segments_.perforations(),
                                              well_state);

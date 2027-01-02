@@ -1,0 +1,149 @@
+-- Copyright 2026 Equinor ASA
+--
+-- This file is part of the Open Porous Media project (OPM).
+--
+-- OPM is free software: you can redistribute it and/or modify
+-- it under the terms of the GNU General Public License as published by
+-- the Free Software Foundation, either version 3 of the License, or
+-- (at your option) any later version.
+--
+-- OPM is distributed in the hope that it will be useful,
+-- but WITHOUT ANY WARRANTY; without even the implied warranty of
+-- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+-- GNU General Public License for more details.
+--
+-- You should have received a copy of the GNU General Public License
+-- along with OPM.  If not, see <http://www.gnu.org/licenses/>.
+
+-- This deck is used by test_msw_opening.cpp.
+-- Three equal oil producers. SEGMENTS and CYCLED have segments, STANDARD has none.
+-- SEGMENTS and STANDARD are tested every day if they are closed for a physical
+-- reason. CYCLED flows one day and rests one day. The gas is ideal: 1/Bg is
+-- proportional to the pressure and zero at zero pressure.
+RUNSPEC
+
+DIMENS
+ 3 1 1 /
+
+OIL
+GAS
+WATER
+METRIC
+
+TABDIMS
+/
+
+WELLDIMS
+ 3 1 1 3 /
+
+WSEGDIMS
+ 2 4 1 /
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 3*100 /
+DY
+ 3*100 /
+DZ
+ 3*10 /
+TOPS
+ 3*2000 /
+PORO
+ 3*0.3 /
+PERMX
+ 3*1000 /
+PERMY
+ 3*1000 /
+PERMZ
+ 3*100 /
+
+PROPS
+
+SWOF
+ 0.2 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+
+SGOF
+ 0.0 0.0 1.0 0.0
+ 0.8 1.0 0.0 0.0 /
+
+PVTW
+ 200 1.0 4.0E-5 0.5 0.0 /
+
+PVDO
+ 100 1.10 1.0
+ 400 1.05 1.1 /
+
+PVDG
+ 100 0.0100 0.015
+ 400 0.0025 0.030 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 200 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 3*200 /
+SWAT
+ 3*0.2 /
+SGAS
+ 3*0.0 /
+
+SCHEDULE
+
+WELSPECS
+ 'SEGMENTS' 'G' 1 1 2000 'OIL' /
+ 'STANDARD' 'G' 2 1 2000 'OIL' /
+ 'CYCLED'   'G' 3 1 2000 'OIL' /
+/
+
+COMPDAT
+ 'SEGMENTS' 1 1 1 1 'OPEN' 1* 1.0 0.2 /
+ 'STANDARD' 2 1 1 1 'OPEN' 1* 1.0 0.2 /
+ 'CYCLED'   3 1 1 1 'OPEN' 1* 1.0 0.2 /
+/
+
+WELSEGS
+ 'SEGMENTS' 1990 1990 1.0E-5 'ABS' 'HF-' 'HO' /
+ 2 4 1 1 2005 2005 0.15 0.0001 /
+/
+
+WELSEGS
+ 'CYCLED' 1990 1990 1.0E-5 'ABS' 'HF-' 'HO' /
+ 2 4 1 1 2005 2005 0.15 0.0001 /
+/
+
+COMPSEGS
+ 'SEGMENTS' /
+ 1 1 1 1 2000 2010 /
+/
+
+COMPSEGS
+ 'CYCLED' /
+ 3 1 1 1 2000 2010 /
+/
+
+WCONPROD
+ '*' 'OPEN' 'ORAT' 20 4* 150 /
+/
+
+WTEST
+ 'S*' 1 'P' /
+/
+
+WCYCLE
+ 'CYCLED' 1 1 /
+/
+
+TSTEP
+ 2*10 /
+
+END
