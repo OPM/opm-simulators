@@ -151,6 +151,7 @@ struct UseImplicitIpr { static constexpr bool value = true; };
 struct CheckGroupConstraintsInnerWellIterations { static constexpr bool value = true; };
 
 // Network solver parameters
+struct InjectionNetworkSolver { static constexpr auto value = "newton"; };
 struct NetworkMaxStrictOuterIterations { static constexpr int value = 10; };
 struct NetworkMaxOuterIterations { static constexpr int value = 3; };
 struct NetworkMaxSubIterations { static constexpr int value = 100; };
@@ -352,6 +353,9 @@ public:
 
     /// Maximum number of sub-iterations to update network pressures (within a single well/group control update)
     int network_max_sub_iterations_;
+
+    /// How the injection networks are solved: "fixedpoint" or "newton"
+    std::string injection_network_solver_;
 
     /// Damping factor in the inner network pressure update iterations
     Scalar network_pressure_update_damping_factor_;

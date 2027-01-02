@@ -1286,6 +1286,45 @@ namespace Opm
     template<typename TypeTag>
     void
     WellInterface<TypeTag>::
+    updateInjectorNetworkIPR(const Simulator& simulator,
+                             const GroupStateHelperType& groupStateHelper,
+                             WellStateType& well_state)
+    {
+        assert(this->isInjector());
+        auto& ws = well_state.well(this->index_of_well_);
+        const auto status = this->wellStatus_;
+        const auto operability = this->operability_status_;
+        const auto cmode = ws.injection_cmode;
+        const bool stopped = this->wellIsStopped();
+        if (stopped) {
+            // The equations of a stopped well hold its rate, not its bhp.
+            this->openWell();
+            this->operability_status_.resetOperability();
+            this->operability_status_.solvable = true;
+        }
+        try {
+            this->updateIPRImplicit(simulator, groupStateHelper, well_state);
+        } catch (const std::exception& e) {
+            groupStateHelper.deferredLogger().debug(
+                fmt::format("No inflow line for injector {}: {}", this->name(), e.what()));
+            std::ranges::fill(ws.implicit_ipr_a, Scalar{0});
+            std::ranges::fill(ws.implicit_ipr_b, Scalar{0});
+            ws.injection_cmode = cmode;
+        }
+        this->wellStatus_ = status;
+        this->operability_status_ = operability;
+        if (stopped) {
+            // Crossflow may leave some rate of the injected phase at zero total
+            // rate: a stopped well injects nothing at its current bhp.
+            for (std::size_t p = 0; p < ws.implicit_ipr_a.size(); ++p) {
+                ws.implicit_ipr_a[p] = ws.implicit_ipr_b[p] * ws.bhp;
+            }
+        }
+    }
+
+    template<typename TypeTag>
+    void
+    WellInterface<TypeTag>::
     prepareWellBeforeAssembling(const Simulator& simulator,
                                 const double dt,
                                 const GroupStateHelperType& groupStateHelper,
