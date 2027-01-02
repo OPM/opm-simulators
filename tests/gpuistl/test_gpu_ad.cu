@@ -23,6 +23,8 @@
 
 #include "GpuTestHelpers.hpp"
 
+#include <limits>
+
 namespace{
 __global__ void instantiate_ad_object(double value, Opm::DenseAd::Evaluation<float, 3>* adObj){
     *adObj = Opm::DenseAd::Evaluation<float, 3>(value, 0);
@@ -44,4 +46,23 @@ BOOST_AUTO_TEST_CASE(TestInstantiateADObject)
 
     // Check that the object made in a GPU kernel is equivalent to that made on the CPU
     BOOST_CHECK(cpuMadeAd == gpuMadeAd);
+}
+
+BOOST_AUTO_TEST_CASE(TestIsRelCloseWithInfiniteDerivative)
+{
+    using Evaluation = Opm::DenseAd::Evaluation<double, 3>;
+    using Opm::gpuistl::test::isRelClose;
+
+    constexpr auto relativeTolerance = 1e-6;
+    constexpr auto infinity = std::numeric_limits<double>::infinity();
+    const auto finite = Evaluation(1.0, 0);
+    auto infinite = finite;
+    infinite.setDerivative(0, infinity);
+    auto negativeInfinite = finite;
+    negativeInfinite.setDerivative(0, -infinity);
+
+    BOOST_CHECK(!isRelClose(finite, infinite, relativeTolerance));
+    BOOST_CHECK(!isRelClose(infinite, finite, relativeTolerance));
+    BOOST_CHECK(!isRelClose(infinite, negativeInfinite, relativeTolerance));
+    BOOST_CHECK(isRelClose(infinite, infinite, relativeTolerance));
 }
