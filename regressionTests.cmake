@@ -57,6 +57,36 @@ add_test_compareECLFiles(
     compositional
 )
 
+# The default absolute tolerance exceeds the mole fractions of dissolved
+# gases. Limit the timestep to resolve the gas front near breakthrough.
+function(add_cpa_regression case components)
+  if("${components}" IN_LIST OPM_COMPILE_COMPONENTS)
+    add_test_compareECLFiles(
+      CASENAME
+        ${case}
+      FILENAME
+        ${case}
+      SIMULATOR
+        flow_comp
+      REFERENCE_SIMULATOR
+        flow_comp
+      ABS_TOL
+        1e-6
+      REL_TOL
+        ${rel_tol}
+      DIR
+        compositional/cpa
+      TEST_ARGS
+        --solver-max-time-step-in-days=3
+    )
+  endif()
+endfunction()
+
+add_cpa_regression(CPA_CO2_WATER_1D 2)
+add_cpa_regression(CPA_CO2_CH4_WATER_1D 3)
+add_cpa_regression(CPA_CO2_BRINE_1D 4)
+add_cpa_regression(ECPA_CO2_MULTISALT_1D 6)
+
 add_test_compareECLFiles(
   CASENAME
     source_compositional
