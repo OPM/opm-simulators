@@ -42,9 +42,9 @@
 
 #include <opm/simulators/flow/FlowProblemParameters.hpp>
 #include <opm/simulators/flow/GenericTracerModel.hpp>
+#include <opm/simulators/linalg/findOverlapRowsAndColumns.hpp>
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/gatherDeferredLogger.hpp>
-#include <opm/simulators/utils/VectorVectorDataHandle.hpp>
 
 #include <algorithm>
 #include <array>
@@ -184,9 +184,28 @@ public:
         }
 
         reorderRetrySteps_ = Parameters::Get<Parameters::TracerReorderRetrySteps>();
+        this->reorderMaxOuterIterations_ =
+            Parameters::Get<Parameters::TracerReorderMaxOuterIterations>();
+        this->reorderOuterTolerance_ =
+            Parameters::Get<Parameters::TracerReorderOuterTolerance<Scalar>>();
+
+        // Report all invalid parameters of the tracer reorder solver at once
+        std::string errors;
         if (reorderRetrySteps_ < 0) {
-            throw std::invalid_argument("The number of tracer reorder retry steps must not be "
-                                        "negative, got " + std::to_string(reorderRetrySteps_));
+            errors += "\n  the number of retry steps must not be negative, got "
+                + std::to_string(reorderRetrySteps_);
+        }
+        if (this->reorderMaxOuterIterations_ < 1) {
+            errors += "\n  the maximum number of outer iterations must be at least 1, got "
+                + std::to_string(this->reorderMaxOuterIterations_);
+        }
+        if (!(this->reorderOuterTolerance_ >= 0.0)) {
+            errors += "\n  the tolerance of the outer iterations must not be negative, got "
+                + std::to_string(this->reorderOuterTolerance_);
+        }
+        if (!errors.empty()) {
+            throw std::invalid_argument("Invalid parameters of the tracer reorder solver:"
+                                        + errors);
         }
     }
 
@@ -269,11 +288,14 @@ public:
             }
         }
 
+        // The rows of the overlap cells in the matrix (only in parallel runs), which are made
+        // invalid before the linear solve
         if (this->numTracers() > 0) {
-            isInteriorCell_.assign(simulator_.model().numGridDof(), false);
-            for (const auto& elem : elements(simulator_.gridView(), Dune::Partitions::interior)) {
-                isInteriorCell_[simulator_.model().dofMapper().index(elem)] = true;
-            }
+            std::vector<int> interiorRows;
+            detail::findOverlapAndInterior(simulator_.vanguard().grid(),
+                                           simulator_.model().dofMapper(),
+                                           this->overlapRows_,
+                                           interiorRows);
         }
 
         this->buildAquiferTracerConnections_(local_deferredLogger);
@@ -664,9 +686,9 @@ protected:
         // Derivative matrix, as in the TPFA linearizer of the main simulator: this element (cell I) writes
         // d(residual_I)/d(c_I) into the diagonal and d(residual_J)/d(c_I) = -d(residual_I)/d(c_I) into the
         // entry (J, I), i.e. the row of the neighbor J and the column of I. The entry (J, I) is only
-        // written from this element, which makes the assembly thread safe. The coupling of the interior
-        // cell I to a neighboring cell J that is not interior is not assembled (the rows of those
-        // cells are Dirichlet rows), so the matrix is decoupled between the ranks.
+        // written from this element, which makes the assembly thread safe. All local cells are
+        // assembled, the overlap cells included, so the row of an interior cell is complete: it also
+        // holds the coupling to its neighbors on other ranks, which their overlap copies write here.
         // The flux is carried by the concentration of the upstream cell.
         if (isUpF) {
             diag[Free][Free] += fFlux.derivative(0);
@@ -1021,25 +1043,14 @@ protected:
             const auto& velocityInfo = linearizer.getVelocityInfo();
             assert(velocityInfo.size() == neighborInfo.size());
 
-            const unsigned numCells = isInteriorCell_.size();
+            const unsigned numCells = simulator_.model().numGridDof();
             assert(neighborInfo.size() == static_cast<int>(numCells));
 
-            // Parallel loop over the cells
+            // Parallel loop over all local cells
             #ifdef _OPENMP
             #pragma omp parallel for
             #endif
             for (unsigned I = 0; I < numCells; ++I) {
-                if (!isInteriorCell_[I]) {
-                    // Dirichlet boundary conditions for parallel matrix
-                    for (const auto& tr : tbatch) {
-                        if (tr.numTracer() != 0) {
-                            auto& diag = *tr.blockAddresses_.diag[I];
-                            diag[0][0] = 1.;
-                            diag[1][1] = 1.;
-                        }
-                    }
-                    continue;
-                }
                 const Scalar scvVolume = simulator_.model().dofTotalVolume(I);
                 for (auto& tr : tbatch) {
                     if (tr.numTracer() == 0) {
@@ -1070,9 +1081,6 @@ protected:
             // Boundary conditions (BCCON + BCPROP + BCTRACER)
             if (simulator_.problem().nonTrivialBoundaryConditions()) {
                 for (const auto& bdyInfo : linearizer.getBoundaryInfo()) {
-                    if (!isInteriorCell_[bdyInfo.cell]) {
-                        continue;
-                    }
                     for (auto& tr : tbatch) {
                         this->assembleTracerEquationBoundary(tr, bdyInfo, dt);
                     }
@@ -1085,9 +1093,6 @@ protected:
             #pragma omp parallel for
             #endif
             for (unsigned I = 0; I < numCells; ++I) {
-                if (!isInteriorCell_[I]) {
-                    continue;
-                }
                 for (auto& tr : tbatch) {
                     if (tr.numTracer() == 0) {
                         continue;
@@ -1095,21 +1100,33 @@ protected:
                     this->assembleTracerEquationSource(tr, dt, I);
                 }
             }
+
+            // Overlap rows are incomplete, so for the reorder solver, which solves each rank's matrix
+            // on its own, make them identity rows with zero residual (no update); the owning rank
+            // supplies the update. Not needed for the ISTL solver as long as it uses paroverilu0.
+            // OBS: The matrix part is what detail::makeOverlapRowsInvalid() does, but its header,
+            // ISTLSolver.hpp, is too heavy to include here!
+            if (this->useReorderSolver_) {
+                for (auto& tr : tbatch) {
+                    if (tr.numTracer() == 0) {
+                        continue;
+                    }
+                    auto& matrix = tr.mat->istlMatrix();
+                    for (const auto row : this->overlapRows_) {
+                        matrix[row] = 0.0;
+                        auto& diag = *tr.blockAddresses_.diag[row];
+                        diag[Free][Free] = 1.0;
+                        diag[Solution][Solution] = 1.0;
+                        for (int tIdx = 0; tIdx < tr.numTracer(); ++tIdx) {
+                            tr.residual_[tIdx][row] = 0.0;
+                        }
+                    }
+                }
+            }
         }
         OPM_END_PARALLEL_TRY_CATCH_LOG(local_deferredLogger,
                                        "assembleTracerEquations() failed: ",
                                        true, simulator_.gridView().comm())
-
-        // Communicate overlap using grid Communication
-        for (auto& tr : tbatch) {
-            if (tr.numTracer() == 0) {
-                continue;
-            }
-            auto handle = VectorVectorDataHandle<GridView, std::vector<TracerVector>>(tr.residual_,
-                                                                                      simulator_.gridView());
-            simulator_.gridView().communicate(handle, Dune::InteriorBorder_All_Interface,
-                                              Dune::ForwardCommunication);
-        }
     }
 
     template<TracerTypeIdx Index, class TrRe>
@@ -1614,7 +1631,6 @@ protected:
 
     std::vector<TracerBatch<TracerVector>> tbatch;
     std::array<std::array<std::vector<Scalar>,numPhases>,2> vol1_;
-    std::vector<bool> isInteriorCell_;
 
     struct AquiferTracerCellSpec {
         int tracerIdx{};

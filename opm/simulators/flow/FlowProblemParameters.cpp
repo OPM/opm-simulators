@@ -98,6 +98,13 @@ void registerFlowProblemParameters()
     Parameters::Register<Parameters::TracerReorderRetrySteps>
         ("Number of time steps that use the ISTL solver in tracer after the reorder solver "
          "failed for the tracers of a phase, before the reorder solver is tried again");
+    Parameters::Register<Parameters::TracerReorderMaxOuterIterations>
+        ("Most passes of the reorder tracer solver in parallel runs. Each pass solves the cells "
+         "of every rank and then exchanges the overlap cells between the ranks");
+    Parameters::Register<Parameters::TracerReorderOuterTolerance<Scalar>>
+        ("Relative tolerance of the passes of the reorder tracer solver in parallel runs: they "
+         "stop when the largest change of the overlap cells that flow into the cells of the rank "
+         "is at most this times the largest value of the solution");
     Parameters::Register<Parameters::SaturationWeightedDensity>
         ("Use the saturation-weighted average of the phase densities of the two "
          "cells in the gravity term of the phase potential across a face, instead "

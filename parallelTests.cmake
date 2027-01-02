@@ -1442,3 +1442,70 @@ foreach(case M1_DP M1_DKM_ALL M1_DP_SIG M1_DK_ALL_SIG)
       --solver-max-time-step-in-days=1
   )
 endforeach()
+
+# Tracer transport across the boundaries between ranks. The tracer equations of
+# the overlap cells must be assembled for the inflow from other ranks to be
+# implicit and the tracer mass to be conserved.
+# BASE_WT_TRACER: tracer slug from a water injector, 3D.
+# DIFF_WT_TRACER: tracer from a boundary condition with advection and diffusion, 1D.
+add_test_compare_parallel_simulation(
+  CASENAME
+    base_wt_tracer
+  FILENAME
+    BASE_WT_TRACER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${rel_tol_parallel}
+  DIR
+    tracer
+)
+
+add_test_compare_parallel_simulation(
+  CASENAME
+    diff_wt_tracer
+  FILENAME
+    DIFF_WT_TRACER
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_onephase
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${rel_tol_parallel}
+  DIR
+    tracer
+)
+
+# The reorder tracer solver in parallel runs: the per-rank solves are repeated, with an exchange of
+# the overlap cells, until the inflow from other ranks has converged. Without that the inflow is
+# lagged and the tracer mass is not conserved. Reorder does not support diffusion, so only
+# BASE_WT_TRACER. The flow solve is tightened, as the tracer test compares single cells.
+add_test_compare_parallel_simulation(
+  CASENAME
+    base_wt_tracer_reorder
+  FILENAME
+    BASE_WT_TRACER
+  POSTFIX
+    reorder
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${rel_tol_parallel}
+  DIR
+    tracer
+  TEST_ARGS
+    --tracer-solver=reorder
+    --linear-solver-reduction=1e-7
+    --tolerance-cnv=5e-6
+    --tolerance-mb=1e-8
+)
