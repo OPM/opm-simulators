@@ -666,6 +666,23 @@ flowKeywordValidator()
 } // namespace
 
 
+BOOST_AUTO_TEST_CASE(tracer_name_length_ignores_padding)
+{
+    const auto deck = Parser{}.parseString(R"(
+PROPS
+TRACER
+  'CT1   ' CO2 /
+  'CT12  ' CO2 /
+/
+)");
+    std::vector<ValidationError> errors;
+    flowKeywordValidator().validateDeckKeyword(deck["TRACER"].back(), errors);
+    BOOST_REQUIRE_EQUAL(errors.size(), 1U);
+    BOOST_CHECK(errors.front().critical);
+    BOOST_CHECK(errors.front().record_number == 2);
+    BOOST_CHECK(errors.front().item_number == 1);
+}
+
 BOOST_AUTO_TEST_CASE(compositional_keywords_are_not_flagged_as_unsupported)
 {
     // These are consumed by the compositional simulator: COMPS and NCOMPS set
