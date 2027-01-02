@@ -82,12 +82,17 @@ loadRestartConnectionData(const std::vector<data::Rates::opt>& phs,
     auto  perf_pressure    = perf_data.pressure.begin();
     auto  perf_rates       = perf_data.rates.begin();
     auto  perf_phase_rates = perf_data.phase_rates.begin();
+    auto  solvent_rates    = perf_data.solvent_rates.begin();
 
     for (const auto& pd : old_perf_data) {
         const auto& rst_connection = rst_well.connections[pd.ecl_index];
 
         *perf_pressure = rst_connection.pressure;       ++perf_pressure;
         *perf_rates    = rst_connection.reservoir_rate; ++perf_rates;
+
+        // The well gas rate includes solvent. Recover the previous split from
+        // the connections before StandardWell initializes its storage term.
+        *solvent_rates++ = rst_connection.rates.get(data::Rates::opt::solvent, 0.0);
 
         for (const auto& phase : phs) {
             *perf_phase_rates = rst_connection.rates.get(phase);

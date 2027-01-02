@@ -255,11 +255,13 @@ function(add_test_compare_restarted_simulation)
   endif()
 
   set(RESULT_PATH ${BASE_RESULT_PATH}/restart/${PARAM_SIMULATOR}+${PARAM_CASENAME})
+  # Generated restart decks can supply an absolute build-tree directory.
+  cmake_path(ABSOLUTE_PATH PARAM_DIR BASE_DIRECTORY "${OPM_TESTS_ROOT}" OUTPUT_VARIABLE input_dir)
   opm_add_test(${TEST_NAME}
     EXE_TARGET
       ${PARAM_SIMULATOR}
     DRIVER_ARGS
-      -i ${OPM_TESTS_ROOT}/${PARAM_DIR}
+      -i ${input_dir}
       -r ${RESULT_PATH}
       -f ${PARAM_FILENAME}
       -a ${PARAM_ABS_TOL}
