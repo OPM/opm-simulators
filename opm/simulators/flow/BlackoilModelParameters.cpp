@@ -106,6 +106,17 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     nldd_num_initial_newton_iter_ = Parameters::Get<Parameters::NlddNumInitialNewtonIter>();
     nldd_relative_mobility_change_tol_ = Parameters::Get<Parameters::NlddRelativeMobilityChangeTol<Scalar>>();
     nldd_num_overlap_layers_ = Parameters::Get<Parameters::NlddNumOverlapLayers>();
+    nldd_second_sweep_ = domainSecondSweepFromString(Parameters::Get<Parameters::NlddSecondSweep>());
+    if (nonlinear_solver_ == "nldd" &&
+        local_solve_approach_ != DomainSolveApproach::GaussSeidel &&
+        nldd_second_sweep_ != DomainSecondSweep::Never) {
+        // The second sweep is only implemented for the Gauss-Seidel local
+        // solve approach.
+        throw std::runtime_error("--nldd-second-sweep=" +
+                                 Parameters::Get<Parameters::NlddSecondSweep>() +
+                                 " is only implemented for --local-solve-approach=gauss-seidel."
+                                 " Use --nldd-second-sweep=never with --local-solve-approach=jacobi.");
+    }
     num_local_domains_ = Parameters::Get<Parameters::NumLocalDomains>();
     local_domains_partition_imbalance_ = std::max(Scalar{1.0}, Parameters::Get<Parameters::LocalDomainsPartitioningImbalance<Scalar>>());
     local_domains_partition_method_ = Parameters::Get<Parameters::LocalDomainsPartitioningMethod>();
@@ -298,6 +309,13 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Number of layers of overlap cells added around each NLDD subdomain. "
          "Overlap cells are solved for in the local problem, but are owned by "
          "another subdomain. Overlap is not extended across MPI ranks.");
+    Parameters::Register<Parameters::NlddSecondSweep>
+        ("When to solve the NLDD subdomains a second time in an outer iteration, after "
+         "updating the cells owned by other processes: never; always (in every local stage "
+         "after the first one of each time step); or rank-boundary (as always, but only from "
+         "the time the cell with the largest CNV is next to a process boundary until the end "
+         "of the time step). Only implemented for the gauss-seidel local solve approach: with "
+         "jacobi, this parameter must be set to never.");
     Parameters::Register<Parameters::NumLocalDomains>
         ("Number of local domains for NLDD nonlinear solver.");
     Parameters::Register<Parameters::LocalDomainsPartitioningImbalance<Scalar>>

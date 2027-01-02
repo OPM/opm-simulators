@@ -287,6 +287,11 @@ public:
     bool hasNlddSolver() const
     { return nlddSolver_ != nullptr; }
 
+    //! \brief Average inverse formation volume factors per equation of the last
+    //! call to getConvergence(), which scale residuals to CNV values.
+    const std::vector<Scalar>& convergenceBavg() const
+    { return B_avg_; }
+
 protected:
     // ---------  Data members  ---------
     static constexpr bool has_solvent_ = getPropValue<TypeTag, Properties::EnableSolvent>();
@@ -305,6 +310,7 @@ protected:
     SolutionVector solUpd_;
 
     std::unique_ptr<NonlinearSystemNldd<TypeTag>> nlddSolver_; //!< Non-linear DD solver
+    std::vector<Scalar> B_avg_; //!< B_avg of the last convergence check
     BlackoilModelConvergenceMonitor<Scalar> conv_monitor_;
 
 private:

@@ -39,6 +39,26 @@ namespace Opm
         GaussSeidel
     };
 
+    //! \brief When NLDD solves the subdomains a second time in an outer iteration.
+    enum class DomainSecondSweep {
+        Never,        //!< One sweep only.
+        Always,       //!< Two sweeps in every outer iteration.
+        RankBoundary  //!< Two sweeps once the cell with the largest CNV is next to a process boundary.
+    };
+
+    inline DomainSecondSweep domainSecondSweepFromString(const std::string_view sweep)
+    {
+        if (sweep == "never") {
+            return DomainSecondSweep::Never;
+        } else if (sweep == "always") {
+            return DomainSecondSweep::Always;
+        } else if (sweep == "rank-boundary") {
+            return DomainSecondSweep::RankBoundary;
+        } else {
+            throw std::runtime_error(fmt::format(fmt::runtime("Invalid NLDD second sweep '{}' specified"), sweep));
+        }
+    }
+
     //! \brief Measure to use for domain ordering.
     enum class DomainOrderingMeasure {
         AveragePressure,
