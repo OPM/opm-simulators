@@ -54,6 +54,7 @@
 #include <opm/simulators/flow/HybridNewtonConfig.hpp>
 
 #include <opm/simulators/utils/PrePostTimings.hpp>
+#include <opm/simulators/utils/satfunc/HysteresisConsistencyChecks.hpp>
 #include <opm/simulators/utils/satfunc/SatfuncConsistencyCheckManager.hpp>
 
 #if HAVE_DAMARIS
@@ -71,6 +72,8 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+#include <fmt/format.h>
 
 namespace Opm {
 
@@ -405,6 +408,16 @@ public:
             throw std::domain_error {
                 "Saturation function end-points do not "
                 "meet requisite consistency conditions"
+            };
+        }
+
+        if (! this->hysteresisConsistencyRequirementsMet()) {
+            // Synchronise for a complete failure report, as above.
+            this->simulator().vanguard().grid().comm().barrier();
+
+            throw std::domain_error {
+                "Drainage and imbibition saturation function end-points "
+                "are inconsistent for the Killough hysteresis model"
             };
         }
 
@@ -1920,6 +1933,84 @@ protected:
         // If we get here then there are no critical failures.  Report
         // Met = true, i.e., that the consistency requirements ARE met.
         return true;
+    }
+
+    /// Check the drainage and imbibition end-points for the Killough
+    /// hysteresis model.  Returns false if the run should stop.
+    bool hysteresisConsistencyRequirementsMet() const
+    {
+        using CheckManager = Satfunc::PhaseChecks::HysteresisConsistencyCheckManager<Scalar>;
+
+        const auto& eclState = this->simulator().vanguard().eclState();
+        if (! CheckManager::isApplicable(eclState)) {
+            return true;
+        }
+
+        const std::string action = Parameters::Get<Parameters::HysteresisConsistencyCheck>();
+        if ((action != "error") && (action != "warn")) {
+            throw std::invalid_argument {
+                fmt::format("Invalid value '{}' for --hysteresis-consistency-check, "
+                            "valid values are 'error' and 'warn'", action)
+            };
+        }
+
+        const auto numSamplePoints = static_cast<std::size_t>
+            (Parameters::Get<Parameters::NumSatfuncConsistencySamplePoints>());
+
+        auto checks = CheckManager {
+            numSamplePoints, eclState,
+            [&cmap = this->simulator().vanguard().cartesianIndexMapper()](const int elemIdx)
+            { return cmap.cartesianIndex(elemIdx); }
+        };
+
+        const auto ioRank = 0;
+        const auto isIoRank = this->simulator().vanguard()
+            .grid().comm().rank() == ioRank;
+
+        checks.collectFailuresTo(ioRank)
+            .run(this->simulator().vanguard().grid().levelGridView(0),
+                 [&vg   = this->simulator().vanguard(),
+                  &emap = this->simulator().model().elementMapper()]
+                 (const auto& elem)
+                 { return vg.gridIdxToEquilGridIdx(emap.index(elem)); });
+
+        const auto anyWarnings = checks.anyWarnings();
+        const auto anyCritical = checks.anyFailedCriticalChecks();
+        const auto stop = anyCritical && (action == "error");
+
+        if (isIoRank && (anyWarnings || anyCritical)) {
+            const auto title = std::string {
+                "Saturation Function End-points Inconsistent for Hysteresis"
+            };
+            if (stop) {
+                OpmLog::error(title);
+            }
+            else {
+                OpmLog::warning(title);
+            }
+
+            const auto emit = [](std::string_view record)
+            { OpmLog::info(std::string { record }); };
+
+            checks.reportFailures(emit);
+            checks.reportWarnings(emit);
+
+            std::string msg;
+            if (anyCritical) {
+                msg = "The imbibition critical non-wetting saturation is below the drainage "
+                      "one in some cells.  Land's trapping constant of the Killough hysteresis "
+                      "model is then negative, which can give trapped saturations outside the "
+                      "physical range and a positive relative permeability of the non-wetting "
+                      "phase at zero saturation, and in turn convergence problems.\n";
+            }
+            msg += checks.suggestedFix();
+            if (stop) {
+                msg += "\nRun with --hysteresis-consistency-check=warn to continue anyway.";
+            }
+            OpmLog::info(msg);
+        }
+
+        return ! stop;
     }
 
     std::vector<InitialFluidState> initialFluidStates_;

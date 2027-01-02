@@ -46,6 +46,10 @@ struct ExplicitRockCompaction { static constexpr bool value = false; };
 // Whether or not to check saturation function consistency requirements.
 struct CheckSatfuncConsistency { static constexpr bool value = true; };
 
+// Action on drainage/imbibition end-points that are inconsistent for
+// Killough hysteresis: "error" (stop) or "warn" (continue).
+struct HysteresisConsistencyCheck { static constexpr auto value = "error"; };
+
 // Allow numerical aquifers which connect cells of different equilibration
 // regions that are not in hydrostatic equilibrium with each other.
 struct AllowInconsistentAquiferEquilibration { static constexpr bool value = false; };
