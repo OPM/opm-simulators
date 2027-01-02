@@ -37,6 +37,8 @@
 #include <opm/grid/CpGrid.hpp>
 #include <opm/grid/utility/ElementChunks.hpp>
 
+#include <opm/input/eclipse/EclipseState/Aquifer/AquiferConfig.hpp>
+#include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquifers.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
@@ -340,6 +342,7 @@ update(bool global, const TransUpdateQuantities update_quantities,
     else {
         extractPermeability_();
     }
+    this->zeroNumericalAquiferPermeability_();
 
     const int num_threads = ThreadManager::maxThreads();
 
@@ -913,6 +916,27 @@ extractPermeability_(const std::function<unsigned int(unsigned int)>& map)
     else {
         throw std::logic_error("Can't read the intrinsic permeability from the ecl state. "
                                "(The PERM{X,Y,Z} keywords are missing)");
+    }
+}
+
+template<class Grid, class GridView, class ElementMapper, class CartesianIndexMapper, class Scalar>
+void Transmissibility<Grid,GridView,ElementMapper,CartesianIndexMapper,Scalar>::
+zeroNumericalAquiferPermeability_()
+{
+    // Numerical aquifer cells keep their input permeability, but exchange
+    // fluid only through the connections of their aquifer.  Zero permeability
+    // gives their grid faces zero transmissibility.
+    if (!eclState_.aquifer().hasNumericalAquifer()) {
+        return;
+    }
+
+    const auto aquiferCells = eclState_.aquifer().numericalAquifers().allAquiferCellIds();
+    for (std::size_t elemIdx = 0; elemIdx < permeability_.size(); ++elemIdx) {
+        const auto cartIdx = this->lookUpCartesianData_.
+            template getFieldPropCartesianIdx<Grid>(elemIdx);
+        if (std::ranges::binary_search(aquiferCells, static_cast<std::size_t>(cartIdx))) {
+            permeability_[elemIdx] = 0.0;
+        }
     }
 }
 
