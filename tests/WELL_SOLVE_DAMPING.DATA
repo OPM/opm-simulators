@@ -1,0 +1,136 @@
+-- Copyright 2026 Equinor ASA.
+-- Created by Artur Castiel.
+--
+-- This file is part of the Open Porous Media project (OPM).
+--
+-- OPM is free software: you can redistribute it and/or modify
+-- it under the terms of the GNU General Public License as published by
+-- the Free Software Foundation, either version 3 of the License, or
+-- (at your option) any later version.
+--
+-- OPM is distributed in the hope that it will be useful,
+-- but WITHOUT ANY WARRANTY; without even the implied warranty of
+-- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+-- GNU General Public License for more details.
+--
+-- You should have received a copy of the GNU General Public License
+-- along with OPM.  If not, see <http://www.gnu.org/licenses/>.
+
+-- This deck is used by test_wellsolvedamping_solution.cpp.
+-- An oil producer in a cell at 250 bar. It produces about 2 m3/d per bar.
+-- The lift curve at THP 10 bar falls up to 200 m3/d and rises after that. It
+-- meets the inflow at about 30 m3/d, where the well is not stable, and at
+-- about 215 m3/d and 142 bar, where it is stable.
+RUNSPEC
+
+DIMENS
+ 2 1 1 /
+
+OIL
+GAS
+WATER
+METRIC
+
+TABDIMS
+/
+
+WELLDIMS
+ 2 1 1 2 /
+
+VFPPDIMS
+ 5 2 2 2 1 1 /
+
+START
+ 1 'JAN' 2020 /
+
+GRID
+
+DX
+ 2*100 /
+DY
+ 2*100 /
+DZ
+ 2*10 /
+TOPS
+ 2*2000 /
+PORO
+ 2*0.3 /
+PERMX
+ 2*1000 /
+PERMY
+ 2*1000 /
+PERMZ
+ 2*100 /
+
+PROPS
+
+SWOF
+ 0.2 0.0 1.0 0.0
+ 1.0 1.0 0.0 0.0 /
+
+SGOF
+ 0.0 0.0 1.0 0.0
+ 0.8 1.0 0.0 0.0 /
+
+PVTW
+ 200 1.0 4.0E-5 0.5 0.0 /
+
+PVDO
+ 100 1.01 1.0
+ 300 1.00 1.0 /
+
+PVDG
+ 100 0.0110 0.015
+ 300 0.0040 0.025 /
+
+DENSITY
+ 800 1000 1 /
+
+ROCK
+ 200 1.0E-5 /
+
+SOLUTION
+
+PRESSURE
+ 2*250 /
+SWAT
+ 2*0.2 /
+SGAS
+ 2*0.0 /
+
+SCHEDULE
+
+VFPPROD
+ 1 2005 'OIL' 'WCT' 'GOR' /
+ 10 50 100 200 400 /
+ 10 20 /
+ 0 1 /
+ 0 100 /
+ 0 /
+ 1 1 1 1  260 210 160 140 170 /
+ 1 1 2 1  260 210 160 140 170 /
+ 1 2 1 1  260 210 160 140 170 /
+ 1 2 2 1  260 210 160 140 170 /
+ 2 1 1 1  270 220 170 150 180 /
+ 2 1 2 1  270 220 170 150 180 /
+ 2 2 1 1  270 220 170 150 180 /
+ 2 2 2 1  270 220 170 150 180 /
+/
+
+WELSPECS
+ 'STD' 'G' 1 1 2005 'OIL' /
+/
+
+-- connection factor 2.0 and oil viscosity 1.0: 2 m3/d per bar
+COMPDAT
+ 'STD' 1 1 1 1 'OPEN' 1* 2.0 0.2 /
+/
+
+WCONPROD
+ 'STD' 'OPEN' 'THP' 6* 10 1 /
+/
+
+TSTEP
+ 1 /
+
+END
