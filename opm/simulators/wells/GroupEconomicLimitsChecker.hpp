@@ -114,6 +114,8 @@ private:
 
     std::optional<RatioDetails> groupRatioDetails(const RatioViolation ratio_violation) const;
 
+    bool phaseIsActive_(const unsigned phase_idx) const;
+
     const BlackoilWellModelGeneric<Scalar, IndexTraits>& well_model_;
     const Group& group_;
     const double simulation_time_;
