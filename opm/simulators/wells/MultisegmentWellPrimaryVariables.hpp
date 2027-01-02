@@ -114,7 +114,6 @@ public:
     void copyToWellState(const  MultisegmentWellGeneric<Scalar, IndexTraits>& mswell,
                          const Scalar rho,
                          WellState<Scalar, IndexTraits>& well_state,
-                         const SummaryState& summary_state,
                          DeferredLogger& deferred_logger) const;
 
     //! \brief Returns scaled volume fraction for a component in a segment.

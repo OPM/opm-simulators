@@ -359,7 +359,6 @@ namespace Opm
                                           DeferredLogger& deferred_logger);
 
         void updateWellStateFromPrimaryVariables(WellStateType& well_state,
-                                                 const SummaryState& summary_state,
                                                  DeferredLogger& deferred_logger) const;
 
         void assembleWellEqWithoutIteration(const Simulator& simulator,

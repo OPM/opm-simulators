@@ -786,8 +786,7 @@ namespace Opm
         const bool stop_or_zero_rate_target = this->stoppedOrZeroRateTarget(groupStateHelper);
         updatePrimaryVariablesNewton(dwells, stop_or_zero_rate_target, deferred_logger);
 
-        const auto& summary_state = simulator.vanguard().summaryState();
-        updateWellStateFromPrimaryVariables(well_state, summary_state, deferred_logger);
+        updateWellStateFromPrimaryVariables(well_state, deferred_logger);
 
         // For injectors in a co2 storage case or a thermal case
         // we convert to reservoir rates using the well bhp and temperature
@@ -827,7 +826,6 @@ namespace Opm
     void
     StandardWell<TypeTag>::
     updateWellStateFromPrimaryVariables(WellStateType& well_state,
-                                        const SummaryState& summary_state,
                                         DeferredLogger& deferred_logger) const
     {
         this->primary_variables_.copyToWellState(well_state, deferred_logger);
@@ -835,7 +833,7 @@ namespace Opm
         WellBhpThpCalculator(this->baseif_).
                 updateThp(getRefDensity(),
                           [this,&well_state]() { return this->baseif_.getALQ(well_state); },
-                          well_state, summary_state, deferred_logger);
+                          well_state, deferred_logger);
 
         // other primary variables related to polymer injectivity study
         if constexpr (Base::has_polymermw) {
@@ -1062,7 +1060,6 @@ namespace Opm
                                                                                    bhp_limit,
                                                                                    this->getRefDensity(),
                                                                                    this->getALQ(well_state),
-                                                                                   thp_limit,
                                                                                    deferred_logger);
                 if ( (this->isProducer() && thp < thp_limit) || (this->isInjector() && thp > thp_limit) ) {
                     this->operability_status_.obey_thp_limit_under_bhp_limit = false;
