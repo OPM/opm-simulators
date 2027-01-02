@@ -119,6 +119,65 @@ computeDiagIndices(const int* rowIndices,
 }
 
 
+namespace {
+template<class T>
+__global__ void gatherConnectionBlocksKernel(const T* source, T* destination,
+                                              const int* sourceBlocks,
+                                              std::size_t values, int blockArea)
+{
+    const std::size_t k = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (k < values) {
+        destination[k] = source[static_cast<std::size_t>(sourceBlocks[k / blockArea]) * blockArea + k % blockArea];
+    }
+}
+}
+
+template<class T>
+void gatherConnectionBlocksAsync(const T* source, T* destination, const int* sourceBlocks,
+                            std::size_t blocks, int blockSize)
+{
+    const std::size_t values = blocks * blockSize * blockSize;
+    if (values == 0) { return; }
+    gatherConnectionBlocksKernel<<<(values + 255) / 256, 256>>>(
+        source, destination, sourceBlocks, values, blockSize * blockSize);
+    OPM_GPU_SAFE_CALL(cudaGetLastError());
+}
+
+namespace {
+template<class T>
+__global__ void gatherSplitConnectionBlocksKernel(const T* source, T* lower, T* upper, T* diagonal,
+                                                  const int* sourceBlocks, std::size_t lowerValues,
+                                                  std::size_t upperValues, std::size_t values, int blockArea)
+{
+    const std::size_t k = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (k < values) {
+        const T value = source[static_cast<std::size_t>(sourceBlocks[k / blockArea]) * blockArea + k % blockArea];
+        if (k < lowerValues) { lower[k] = value; }
+        else if (k < lowerValues + upperValues) { upper[k - lowerValues] = value; }
+        else { diagonal[k - lowerValues - upperValues] = value; }
+    }
+}
+}
+
+template<class T>
+void gatherSplitConnectionBlocksAsync(const T* source, T* lower, T* upper, T* diagonal,
+                                 const int* sourceBlocks, std::size_t lowerBlocks,
+                                 std::size_t upperBlocks, std::size_t rows, int blockSize)
+{
+    const int area = blockSize * blockSize;
+    const std::size_t values = (lowerBlocks + upperBlocks + rows) * area;
+    if (values == 0) { return; }
+    gatherSplitConnectionBlocksKernel<<<(values + 255) / 256, 256>>>(source, lower, upper, diagonal,
+        sourceBlocks, lowerBlocks * area, upperBlocks * area, values, area);
+    OPM_GPU_SAFE_CALL(cudaGetLastError());
+}
+
+template void gatherSplitConnectionBlocksAsync<float>(const float*, float*, float*, float*, const int*, std::size_t, std::size_t, std::size_t, int);
+template void gatherSplitConnectionBlocksAsync<double>(const double*, double*, double*, double*, const int*, std::size_t, std::size_t, std::size_t, int);
+
+template void gatherConnectionBlocksAsync<float>(const float*, float*, const int*, std::size_t, int);
+template void gatherConnectionBlocksAsync<double>(const double*, double*, const int*, std::size_t, int);
+
 } // namespace Opm::gpuistl::detail
 
 #define DEFINE_KERNEL_WRAPPERS_FOR_TYPES(T)                                                                            \

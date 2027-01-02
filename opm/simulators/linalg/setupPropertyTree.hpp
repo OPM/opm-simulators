@@ -22,6 +22,7 @@
 
 #include <opm/simulators/linalg/PropertyTree.hpp>
 
+#include <optional>
 #include <string>
 
 namespace Opm
@@ -33,6 +34,9 @@ PropertyTree setupPropertyTree(FlowLinearSolverParameters p,
                                bool linearSolverMaxIterSet,
                                bool linearSolverReductionSet,
                                bool tpsaSetup = false);
+
+// Read and validate the option relative to a preconditioner configuration.
+std::optional<double> getTransmissibilityDropFraction(const PropertyTree& preconditioner);
 
 PropertyTree setupCPRW(const std::string& conf, const FlowLinearSolverParameters& p);
 PropertyTree setupCPR(const std::string& conf, const FlowLinearSolverParameters& p);

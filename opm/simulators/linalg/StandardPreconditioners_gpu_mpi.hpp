@@ -25,19 +25,15 @@
 
 #if HAVE_CUDA
 #if USE_HIP
-#include <opm/simulators/linalg/gpuistl_hip/GpuDILU.hpp>
+#include <opm/simulators/linalg/gpuistl_hip/GpuThresholdILU.hpp>
 #include <opm/simulators/linalg/gpuistl_hip/GpuSeqILU0.hpp>
 #include <opm/simulators/linalg/gpuistl_hip/GpuJac.hpp>
-#include <opm/simulators/linalg/gpuistl_hip/OpmGpuILU0.hpp>
 #include <opm/simulators/linalg/gpuistl_hip/GpuBlockPreconditioner.hpp>
-#include <opm/simulators/linalg/gpuistl_hip/detail/gpu_preconditioner_utils.hpp>
 #else
-#include <opm/simulators/linalg/gpuistl/GpuDILU.hpp>
+#include <opm/simulators/linalg/gpuistl/GpuThresholdILU.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuSeqILU0.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuJac.hpp>
-#include <opm/simulators/linalg/gpuistl/OpmGpuILU0.hpp>
 #include <opm/simulators/linalg/gpuistl/GpuBlockPreconditioner.hpp>
-#include <opm/simulators/linalg/gpuistl/detail/gpu_preconditioner_utils.hpp>
 #endif
 #endif
 
@@ -75,33 +71,14 @@ struct StandardPreconditioners<Operator, Comm, typename std::enable_if_t<Opm::is
             return std::make_shared<gpuistl::GpuBlockPreconditioner<V, V, C>>(gpuPrec, comm);
         });
 
-        F::addCreator("dilu", [](const O& op, [[maybe_unused]] const P& prm, const std::function<V()>&, std::size_t, const C& comm) -> PrecPtr {
-            return op.getmat().dispatchOnBlocksize([&](auto blockSizeVal) -> PrecPtr {
-                constexpr int blockSize = decltype(blockSizeVal)::value;
-                const auto cpuMatrix = gpuistl::detail::makeCPUMatrix<O, Dune::FieldMatrix<field_type, blockSize, blockSize>>(op, false);
-                const bool split_matrix = prm.get<bool>("split_matrix", true);
-                const bool tune_gpu_kernels = prm.get<bool>("tune_gpu_kernels", true);
-                const int mixed_precision_scheme = prm.get<int>("mixed_precision_scheme", 0);
-                const bool reorder = prm.get<bool>("reorder", true);
-                using CPUMatrixType = std::remove_const_t<std::remove_reference_t<decltype(cpuMatrix)>>;
-                using GPUDILU = typename gpuistl::GpuDILU<CPUMatrixType, V, V>;
-                auto gpuPrec = std::make_shared<GPUDILU>(op.getmat(), cpuMatrix, split_matrix, tune_gpu_kernels, mixed_precision_scheme, reorder);
-                return std::make_shared<gpuistl::GpuBlockPreconditioner<V, V, C>>(gpuPrec, comm);
-            });
+        F::addCreator("dilu", [](const O& op, const P& prm, const std::function<V()>&, std::size_t, const C& comm) -> PrecPtr {
+            auto prec = gpuistl::detail::makeGpuILUPreconditioner<true>(op, prm);
+            return std::make_shared<gpuistl::GpuBlockPreconditioner<V, V, C>>(prec, comm);
         });
 
-        F::addCreator("opmilu0", [](const O& op, [[maybe_unused]] const P& prm, const std::function<V()>&, std::size_t, const C& comm) -> PrecPtr {
-            return op.getmat().dispatchOnBlocksize([&](auto blockSizeVal) -> PrecPtr {
-                constexpr int blockSize = decltype(blockSizeVal)::value;
-                const auto cpuMatrix = gpuistl::detail::makeCPUMatrix<O, Dune::FieldMatrix<field_type, blockSize, blockSize>>(op, false);
-                const bool split_matrix = prm.get<bool>("split_matrix", true);
-                const bool tune_gpu_kernels = prm.get<bool>("tune_gpu_kernels", true);
-                const int mixed_precision_scheme = prm.get<int>("mixed_precision_scheme", 0);
-                using CPUMatrixType = std::remove_const_t<std::remove_reference_t<decltype(cpuMatrix)>>;
-                using GPUILU0 = typename gpuistl::OpmGpuILU0<CPUMatrixType, V, V>;
-                auto gpuPrec = std::make_shared<GPUILU0>(op.getmat(), cpuMatrix, split_matrix, tune_gpu_kernels, mixed_precision_scheme);
-                return std::make_shared<gpuistl::GpuBlockPreconditioner<V, V, C>>(gpuPrec, comm);
-            });
+        F::addCreator("opmilu0", [](const O& op, const P& prm, const std::function<V()>&, std::size_t, const C& comm) -> PrecPtr {
+            auto prec = gpuistl::detail::makeGpuILUPreconditioner<false>(op, prm);
+            return std::make_shared<gpuistl::GpuBlockPreconditioner<V, V, C>>(prec, comm);
         });
 #endif // HAVE_CUDA
     }

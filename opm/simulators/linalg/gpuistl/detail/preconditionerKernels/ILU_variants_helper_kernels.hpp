@@ -20,6 +20,7 @@
 #ifndef ILU_VARIANTS_HELPER_KERNELS_HPP
 #define ILU_VARIANTS_HELPER_KERNELS_HPP
 
+#include <cstddef>
 #include <cuda.h>
 #include <cuda_runtime.h>
 #include <opm/simulators/linalg/gpuistl/detail/gpuThreadUtils.hpp>
@@ -27,6 +28,17 @@
 
 namespace Opm::gpuistl::detail
 {
+
+// Copy only retained blocks; no host value transfers on preconditioner updates.
+template<class T>
+void gatherConnectionBlocksAsync(const T* source, T* destination, const int* sourceBlocks,
+                            std::size_t blocks, int blockSize);
+
+// sourceBlocks contains the lower, upper and diagonal maps in that order.
+template<class T>
+void gatherSplitConnectionBlocksAsync(const T* source, T* lower, T* upper, T* diagonal,
+                                      const int* sourceBlocks, std::size_t lowerBlocks,
+                                      std::size_t upperBlocks, std::size_t rows, int blockSize);
 
 /*
   The computeDiagIndices(NoReorder) functions are used to speed up the factorization time by
