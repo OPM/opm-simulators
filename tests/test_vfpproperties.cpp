@@ -23,11 +23,13 @@
 #define BOOST_TEST_MODULE VFPTest
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <map>
 #include <sstream>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include <opm/common/utility/platform_dependent/disable_warnings.h>
@@ -620,6 +622,141 @@ BOOST_AUTO_TEST_SUITE_END() // Trivial tests
 BOOST_AUTO_TEST_SUITE(IntegrationTests)
 
 extern const double reference[];
+
+
+/**
+ * The table starts at 200 m3/day of liquid, and its bhp depends on the water cut.
+ * The explicit water cut (0.8) differs from the one of the rates (0.5), as it does
+ * when the water cut of a well has changed since the last time step.
+ */
+BOOST_AUTO_TEST_CASE(LowRatesUsePresentFractions)
+{
+    const std::string table_str = R"(
+VFPPROD
+ 1 2000 LIQ WCT GOR THP ' ' METRIC BHP /
+ 200 1000 /
+ 10 100 /
+ 0 1 /
+ 100 /
+ 0 /
+ 1 1 1 1 50 60 /
+ 2 1 1 1 140 150 /
+ 1 2 1 1 150 160 /
+ 2 2 1 1 240 250 /
+)";
+    const auto deck = Opm::Parser{}.parseString(table_str);
+    const auto units = Opm::UnitSystem::newMETRIC();
+    const Opm::VFPProdTable table(deck["VFPPROD"].front(), /*gaslift_active=*/ false, units);
+    Opm::VFPProdProperties<double> properties;
+    properties.addTable(table);
+
+    const double thp = units.to_si(Opm::UnitSystem::measure::pressure, 50.0);
+    const double explicit_wct = 0.8;
+    const double gor = 100.0;
+
+    // bhp of a well that produces this liquid rate with a water cut of 0.5
+    auto bhp = [&](const double liquid_rate)
+    {
+        const double half = units.to_si(Opm::UnitSystem::measure::liquid_surface_rate, 0.5 * liquid_rate);
+        return units.from_si(Opm::UnitSystem::measure::pressure,
+                             properties.bhp(1, -half, -half, -gor * half, thp, 0.0,
+                                            explicit_wct, gor, false));
+    };
+    // the thp that belongs to this bhp
+    auto thp_back = [&](const double liquid_rate)
+    {
+        const double half = units.to_si(Opm::UnitSystem::measure::liquid_surface_rate, 0.5 * liquid_rate);
+        const double bhp_si = units.to_si(Opm::UnitSystem::measure::pressure, bhp(liquid_rate));
+        return properties.thp(1, -half, -half, -gor * half, bhp_si, 0.0, explicit_wct, gor, false);
+    };
+
+    // at the first rate: 90 bar without water, 100 bar more for water alone
+    BOOST_CHECK_CLOSE(bhp(200.0), 140.0, 1e-8);
+
+    // no jump at the first rate, and the present fractions also below it
+    BOOST_CHECK_CLOSE(bhp(200.0 * (1.0 - 1e-9)), bhp(200.0), 1e-6);
+    BOOST_CHECK_CLOSE(bhp(100.0), 138.75, 1e-8);
+    BOOST_CHECK_CLOSE(thp_back(100.0), thp, 1e-8);
+
+    // explicit fractions only at zero rate
+    BOOST_CHECK_CLOSE(bhp(10.0), 137.625, 1e-8);
+    BOOST_CHECK_CLOSE(bhp(0.0), 167.5, 1e-8);
+
+    // and if water and oil flow in opposite directions, here 100 m3/day of liquid in
+    // total: the present water cut would be -0.5 or 1.5, the explicit one is 0.8
+    for (const auto& [water, oil] : {std::pair{50.0, -150.0}, std::pair{-150.0, 50.0}}) {
+        const double aqua = units.to_si(Opm::UnitSystem::measure::liquid_surface_rate, water);
+        const double liquid = units.to_si(Opm::UnitSystem::measure::liquid_surface_rate, oil);
+        const double vapour = -gor * std::abs(liquid);
+        const double bhp_si = properties.bhp(1, aqua, liquid, vapour, thp, 0.0,
+                                             explicit_wct, gor, false);
+        BOOST_CHECK_CLOSE(units.from_si(Opm::UnitSystem::measure::pressure, bhp_si), 168.75, 1e-8);
+        BOOST_CHECK_CLOSE(properties.thp(1, aqua, liquid, vapour, bhp_si, 0.0,
+                                         explicit_wct, gor, false), thp, 1e-8);
+    }
+}
+
+
+/**
+ * The bhp of the table rises by 100 bar from a water cut of 0.2 to 0.8, and by 20 bar
+ * from a gas-oil ratio of 100 to 200. Above these limits it must not change any more.
+ * Below them the line goes on.
+ */
+BOOST_AUTO_TEST_CASE(RatiosAboveTableKeepLastValue)
+{
+    const std::string table_str = R"(
+VFPPROD
+ 1 2000 LIQ WCT GOR THP ' ' METRIC BHP /
+ 200 1000 /
+ 10 100 /
+ 0.2 0.8 /
+ 100 200 /
+ 0 /
+ 1 1 1 1 50 60 /
+ 2 1 1 1 140 150 /
+ 1 2 1 1 150 160 /
+ 2 2 1 1 240 250 /
+ 1 1 2 1 70 80 /
+ 2 1 2 1 160 170 /
+ 1 2 2 1 170 180 /
+ 2 2 2 1 260 270 /
+)";
+    const auto deck = Opm::Parser{}.parseString(table_str);
+    const auto units = Opm::UnitSystem::newMETRIC();
+    const Opm::VFPProdTable table(deck["VFPPROD"].front(), /*gaslift_active=*/ false, units);
+    Opm::VFPProdProperties<double> properties;
+    properties.addTable(table);
+
+    const double thp = units.to_si(Opm::UnitSystem::measure::pressure, 50.0);
+
+    // bhp of a well that produces 200 m3/day of liquid
+    auto bhp = [&](const double wct, const double gor)
+    {
+        const double liquid = units.to_si(Opm::UnitSystem::measure::liquid_surface_rate, 200.0);
+        const double oil = (1.0 - wct) * liquid;
+        const double bhp_si = properties.bhp(1, -wct * liquid, -oil, -gor * oil, thp, 0.0, wct, gor, false);
+        BOOST_CHECK_CLOSE(properties.thp(1, -wct * liquid, -oil, -gor * oil, bhp_si, 0.0, wct, gor, false),
+                          thp, 1e-8);
+        return units.from_si(Opm::UnitSystem::measure::pressure, bhp_si);
+    };
+
+    // inside the table
+    BOOST_CHECK_CLOSE(bhp(0.5, 150.0), 150.0, 1e-8);
+
+    // above the table, with no derivative there
+    BOOST_CHECK_CLOSE(bhp(0.5, 10000.0), 160.0, 1e-8);
+    BOOST_CHECK_CLOSE(bhp(0.95, 150.0), 200.0, 1e-8);
+    const auto above = Opm::VFPHelpers<double>::findInterpDataCapped(10000.0, table.getGFRAxis());
+    BOOST_CHECK_EQUAL(above.factor_, 1.0);
+    BOOST_CHECK_EQUAL(above.inv_dist_, 0.0);
+
+    // below the table
+    BOOST_CHECK_CLOSE(bhp(0.5, 10.0), 122.0, 1e-8);
+    BOOST_CHECK_CLOSE(bhp(0.1, 150.0), 250.0 / 3.0, 1e-8);
+    const auto below = Opm::VFPHelpers<double>::findInterpDataCapped(10.0, table.getGFRAxis());
+    BOOST_CHECK_CLOSE(below.factor_, -0.9, 1e-8);
+    BOOST_CHECK_CLOSE(below.inv_dist_, 0.01, 1e-8);
+}
 
 
 /**

@@ -48,7 +48,7 @@ thp(const int    table_id,
     Scalar flo = detail::getFlo(table, aqua, liquid, vapour);
     Scalar wfr = detail::getWFR(table, aqua, liquid, vapour);
     Scalar gfr = detail::getGFR(table, aqua, liquid, vapour);
-    if (use_expvfp || -flo < table.getFloAxis().front()) {
+    if (VFPHelpers<Scalar>::useExplicitFractions(table, aqua, liquid, vapour, use_expvfp)) {
         wfr = explicit_wfr;
         gfr = explicit_gfr;
     }
@@ -62,9 +62,9 @@ thp(const int    table_id,
      * expensive, but let us assome that nthp is small.
      */
     auto flo_i = VFPHelpers<Scalar>::findInterpData(-flo, table.getFloAxis());
-    auto wfr_i = VFPHelpers<Scalar>::findInterpData( wfr, table.getWFRAxis());
-    auto gfr_i = VFPHelpers<Scalar>::findInterpData( gfr, table.getGFRAxis());
-    auto alq_i = VFPHelpers<Scalar>::findInterpData( alq, table.getALQAxis());
+    auto wfr_i = VFPHelpers<Scalar>::findInterpDataCapped( wfr, table.getWFRAxis());
+    auto gfr_i = VFPHelpers<Scalar>::findInterpDataCapped( gfr, table.getGFRAxis());
+    auto alq_i = VFPHelpers<Scalar>::findInterpDataCapped( alq, table.getALQAxis());
     std::vector<Scalar> bhp_array(nthp);
     for (std::size_t i = 0; i < nthp; ++i) {
         auto thp_i = VFPHelpers<Scalar>::findInterpData(thp_array[i], thp_array);
@@ -121,9 +121,9 @@ bhpwithflo(const std::vector<Scalar>& flos,
     // Get the table
     const VFPProdTable& table = detail::getTable(m_tables, table_id);
     const auto thp_i = VFPHelpers<Scalar>::findInterpData( thp, table.getTHPAxis()); // assume constant
-    const auto wfr_i = VFPHelpers<Scalar>::findInterpData( wfr, table.getWFRAxis());
-    const auto gfr_i = VFPHelpers<Scalar>::findInterpData( gfr, table.getGFRAxis());
-    const auto alq_i = VFPHelpers<Scalar>::findInterpData( alq, table.getALQAxis()); //assume constant
+    const auto wfr_i = VFPHelpers<Scalar>::findInterpDataCapped( wfr, table.getWFRAxis());
+    const auto gfr_i = VFPHelpers<Scalar>::findInterpDataCapped( gfr, table.getGFRAxis());
+    const auto alq_i = VFPHelpers<Scalar>::findInterpDataCapped( alq, table.getALQAxis()); //assume constant
 
     std::vector<Scalar> bhps(flos.size(), 0.);
     for (std::size_t i = 0; i < flos.size(); ++i) {
@@ -180,7 +180,8 @@ bhp(const int       table_id,
     EvalWell flo = detail::getFlo(table, aqua, liquid, vapour);
     EvalWell wfr = detail::getWFR(table, aqua, liquid, vapour);
     EvalWell gfr = detail::getGFR(table, aqua, liquid, vapour);
-    if (use_expvfp || -flo.value() < table.getFloAxis().front()) {
+    if (VFPHelpers<Scalar>::useExplicitFractions(table, aqua.value(), liquid.value(),
+                                                 vapour.value(), use_expvfp)) {
         wfr = explicit_wfr;
         gfr = explicit_gfr;
     }
@@ -189,9 +190,9 @@ bhp(const int       table_id,
     //Value of FLO is negative in OPM for producers, but positive in VFP table
     auto flo_i = VFPHelpers<Scalar>::findInterpData(-flo.value(), table.getFloAxis());
     auto thp_i = VFPHelpers<Scalar>::findInterpData( thp, table.getTHPAxis()); // assume constant
-    auto wfr_i = VFPHelpers<Scalar>::findInterpData( wfr.value(), table.getWFRAxis());
-    auto gfr_i = VFPHelpers<Scalar>::findInterpData( gfr.value(), table.getGFRAxis());
-    auto alq_i = VFPHelpers<Scalar>::findInterpData( alq, table.getALQAxis()); //assume constant
+    auto wfr_i = VFPHelpers<Scalar>::findInterpDataCapped( wfr.value(), table.getWFRAxis());
+    auto gfr_i = VFPHelpers<Scalar>::findInterpDataCapped( gfr.value(), table.getGFRAxis());
+    auto alq_i = VFPHelpers<Scalar>::findInterpDataCapped( alq, table.getALQAxis()); //assume constant
 
     detail::VFPEvaluation bhp_val = VFPHelpers<Scalar>::interpolate(table, flo_i, thp_i, wfr_i,
                                                                     gfr_i, alq_i);
