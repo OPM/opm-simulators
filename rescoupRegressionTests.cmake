@@ -59,6 +59,41 @@ add_test_compare_rescoup_simulation(
     --enable-tuning=true
 )
 
+add_test_compare_rescoup_simulation(
+  CASENAME
+    rc_m1_udq
+  DIR
+    rescoup/rc_m1
+  MASTER_DIR
+    master
+  FILENAME
+    RC-01_MAST_UDQ
+  SLAVE_FILENAMES
+    RC-01_MOD1_UDQ
+    RC-01_MOD2_UDQ
+  # SLAVES item 5 of each slave above
+  SLAVE_PROCS
+    4
+    1
+  MASTER_PROCS
+    1
+  # Data files that rc_m1 shares with other cases
+  SHARED_DIRS
+    rescoup/common
+  MPIEXEC
+    ${_rescoup_mpiexec}
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_blackoil
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  TEST_ARGS
+    --enable-tuning=true
+)
+
 # The rc_m2 cases: variants of one coupled model. Each master spawns RES-1
 # (4 ranks) and RES-2 (1 rank). The cases take RES-2, and some take RES-1,
 # from rc_m2/t2a, so that directory is copied with each case.

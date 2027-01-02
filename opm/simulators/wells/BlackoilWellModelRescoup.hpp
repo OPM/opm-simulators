@@ -35,6 +35,7 @@ namespace Opm {
     enum class Phase;
     class Schedule;
     class SummaryState;
+    class UDQDefine;
     template<class TypeTag> class BlackoilWellModel;
     template<class Scalar, class IndexTraits> class GroupStateHelper;
     template<class Scalar, class IndexTraits> class WellState;
@@ -354,6 +355,19 @@ private:
     /// extended network).  A slave that declares no network keeps its wells
     /// on their WCONPROD THP limits.
     bool slaveGroupIsFixedPressureNodeInOwnNetwork_(const std::string& group_name) const;
+
+    /// \brief Slave-side: true iff every summary vector a UDQ DEFINE reads is
+    ///   already in the summary state, so the DEFINE can be evaluated ahead of
+    ///   the ordinary end-of-step evaluation (see evalGroupAndFieldUDQs()).
+    ///
+    /// The summary state is empty until the summary has been evaluated at
+    /// the end of the first time step, apart from the group targets the slave
+    /// primes before the early evaluation.  A DEFINE that reads a vector not
+    /// there yet -- FGIP, say -- would fail, so it has to be left for the
+    /// end-of-step evaluation, by which time the vector is in place.  The
+    /// check errs on the side of leaving a DEFINE out: that only defers it,
+    /// whereas evaluating it would abort the run.
+    bool udqInputsAvailable_(const UDQDefine& def) const;
 
     /// \brief Slave-side: true iff the node of the group, or a node above it in the slave's
     ///   network that no node with a fixed pressure of its own lies between, is one of the
