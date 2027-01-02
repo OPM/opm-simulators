@@ -27,6 +27,7 @@
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/TimingMacros.hpp>
 
+#include <opm/input/eclipse/Schedule/MSW/SegmentHeatTransfer.hpp>
 #include <opm/input/eclipse/Schedule/MSW/WellSegments.hpp>
 
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
@@ -46,6 +47,7 @@
 
 #include <cstddef>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 
 namespace Opm {
@@ -74,37 +76,40 @@ init(const int numPerfs,
     // [A C^T    [x    =  [ res
     //  B D] x_well]      res_well]
 
-    // calculating the NNZ for duneD_
-    // NNZ = number_of_segments + 2 * (number_of_inlets / number_of_outlets)
+    // the off-diagonal entries of D couple each segment with its outlet and inlets, and with
+    // the target segments of its segment-to-segment heat transfer (WSEGHEAT)
+    const int nseg = well_.numberOfSegments();
+    std::vector<std::set<int>> d_pattern(nseg);
+    for (int seg = 0; seg < nseg; ++seg) {
+        d_pattern[seg].insert(seg);
+        for (const int inlet : segment_inlets[seg]) {
+            d_pattern[seg].insert(inlet);
+            d_pattern[inlet].insert(seg);
+        }
+        for (const auto& coeff : well_.segmentSet()[seg].heatTransfer()) {
+            if (coeff.type() != SegmentHeatTransferCoeff::Type::SEG) {
+                continue;
+            }
+            const int target = well_.segmentNumberToIndex(coeff.targetSegment());
+            if (target >= 0) {
+                d_pattern[seg].insert(target);
+                d_pattern[target].insert(seg);
+            }
+        }
+    }
     {
-        const int nnz_d = std::accumulate(segment_inlets.begin(), segment_inlets.end(),
-                                          well_.numberOfSegments(),
-                                          [](const auto acc, const auto& inlets)
-                                          { return acc + 2 * inlets.size(); });
-        duneD_.setSize(well_.numberOfSegments(), well_.numberOfSegments(), nnz_d);
+        const auto nnz_d = std::accumulate(d_pattern.begin(), d_pattern.end(), std::size_t{0},
+                                           [](const auto acc, const auto& cols)
+                                           { return acc + cols.size(); });
+        duneD_.setSize(nseg, nseg, nnz_d);
     }
     duneB_.setSize(well_.numberOfSegments(), numPerfs, numPerfs);
     duneC_.setSize(well_.numberOfSegments(), numPerfs, numPerfs);
 
-    // we need to add the off diagonal ones
     auto endD = duneD_.createend();
     for (auto row = duneD_.createbegin(); row != endD; ++row) {
-        // the number of the row corrspnds to the segment now
-        const int seg = row.index();
-        // adding the item related to outlet relation
-        const Segment& segment = well_.segmentSet()[seg];
-        const int outlet_segment_number = segment.outletSegment();
-        if (outlet_segment_number > 0) { // if there is a outlet_segment
-            const int outlet_segment_index = well_.segmentNumberToIndex(outlet_segment_number);
-            row.insert(outlet_segment_index);
-        }
-
-        // Add nonzeros for diagonal
-        row.insert(seg);
-
-        // insert the item related to its inlets
-        for (const int& inlet : segment_inlets[seg]) {
-            row.insert(inlet);
+        for (const int col : d_pattern[row.index()]) {
+            row.insert(col);
         }
     }
 
