@@ -13,6 +13,19 @@ opm_add_test(test_ParallelFieldProps_np2
     2
 )
 
+opm_add_test(test_equil_notfinite_pc_np3
+  EXE_TARGET
+    test_equil
+  DRIVER_ARGS
+    -n 3
+  TEST_ARGS
+    --run_test=NotFiniteCapillaryPressureFailsOnAllRanks
+  PROCESSORS
+    3
+  WORKING_DIRECTORY
+    ${PROJECT_BINARY_DIR}/tests
+)
+
 opm_add_test(test_compequil_invalid_eqlnum_np2
   EXE_TARGET
     test_compequil

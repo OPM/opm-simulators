@@ -63,6 +63,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -701,6 +702,18 @@ BOOST_AUTO_TEST_CASE(DeckWithCapillary)
             BOOST_CHECK_CLOSE(sats[phase][i], s[phase][i], reltol);
         }
     }
+}
+
+// The top cell's water end points collapse, so its capillary pressure is not a
+// number. On several processes only the one holding that cell fails; every process
+// must still stop with that message, not in mismatched collective operations.
+BOOST_AUTO_TEST_CASE(NotFiniteCapillaryPressureFailsOnAllRanks)
+{
+    using TypeTag = Opm::Properties::TTag::TestEquilTypeTag;
+    BOOST_CHECK_EXCEPTION(initSimulator<TypeTag>("equil_notfinite_pc.DATA"), std::exception,
+                          [](const std::exception& e) {
+                              return std::string(e.what()).find("are not finite") != std::string::npos;
+                          });
 }
 
 BOOST_AUTO_TEST_CASE(DeckWithCapillaryOverlap)
