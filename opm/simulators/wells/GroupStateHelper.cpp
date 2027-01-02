@@ -2060,11 +2060,13 @@ GroupStateHelper<Scalar, IndexTraits>::worstOffendingWell(const Group& group,
                 break;
             }
             case Group::ProductionCMode::LRAT: {
-                assert(pu.phaseIsActive(IndexTraits::oilPhaseIdx));
-                assert(pu.phaseIsActive(IndexTraits::waterPhaseIdx));
-                const int oil_pos = pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx);
-                const int water_pos = pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx);
-                violating_rate = ws.surface_rates[oil_pos] + ws.surface_rates[water_pos];
+                // Oil plus water, either of which may be inactive (e.g. oil
+                // in a gas-water run).
+                for (const auto phase_idx : {IndexTraits::oilPhaseIdx, IndexTraits::waterPhaseIdx}) {
+                    if (pu.phaseIsActive(phase_idx)) {
+                        violating_rate += ws.surface_rates[pu.canonicalToActivePhaseIdx(phase_idx)];
+                    }
+                }
                 break;
             }
             case Group::ProductionCMode::RESV:
@@ -2625,33 +2627,41 @@ sumProductionRateForControlMode_(const Group& group,
                     Group::ProductionCMode cmode) const
 {
     const auto& pu = this->phaseUsage();
+    // A phase that is not active in the run (e.g. oil in a gas-water run)
+    // contributes nothing.
+    auto surfaceRate = [this, &group, &pu](const int phase_idx) -> Scalar
+    {
+        return pu.phaseIsActive(phase_idx)
+            ? this->sumWellSurfaceRates(group,
+                  pu.canonicalToActivePhaseIdx(phase_idx), /*injector=*/false)
+            : Scalar{0};
+    };
+    auto reservoirRate = [this, &group, &pu](const int phase_idx) -> Scalar
+    {
+        return pu.phaseIsActive(phase_idx)
+            ? this->sumWellResRates(group,
+                  pu.canonicalToActivePhaseIdx(phase_idx), /*injector=*/false)
+            : Scalar{0};
+    };
     Scalar rate = 0.0;
     switch (cmode) {
     case Group::ProductionCMode::ORAT:
-        rate = this->sumWellSurfaceRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx), /*injector=*/false);
+        rate = surfaceRate(IndexTraits::oilPhaseIdx);
         break;
     case Group::ProductionCMode::WRAT:
-        rate = this->sumWellSurfaceRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx), /*injector=*/false);
+        rate = surfaceRate(IndexTraits::waterPhaseIdx);
         break;
     case Group::ProductionCMode::GRAT:
-        rate = this->sumWellSurfaceRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx), /*injector=*/false);
+        rate = surfaceRate(IndexTraits::gasPhaseIdx);
         break;
     case Group::ProductionCMode::LRAT:
-        rate = this->sumWellSurfaceRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx), /*injector=*/false);
-        rate += this->sumWellSurfaceRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx), /*injector=*/false);
+        rate = surfaceRate(IndexTraits::oilPhaseIdx)
+             + surfaceRate(IndexTraits::waterPhaseIdx);
         break;
     case Group::ProductionCMode::RESV:
-        rate = this->sumWellResRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx), /*injector=*/false);
-        rate += this->sumWellResRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx), /*injector=*/false);
-        rate += this->sumWellResRates(group,
-            pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx), /*injector=*/false);
+        rate = reservoirRate(IndexTraits::waterPhaseIdx)
+             + reservoirRate(IndexTraits::oilPhaseIdx)
+             + reservoirRate(IndexTraits::gasPhaseIdx);
         break;
     default:
         break;

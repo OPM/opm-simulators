@@ -32,6 +32,8 @@
 
 #include <opm/input/eclipse/Python/Python.hpp>
 
+#include <opm/input/eclipse/Schedule/Group/Group.hpp>
+#include <opm/input/eclipse/Schedule/Group/GuideRate.hpp>
 #include <opm/input/eclipse/Schedule/MSW/WellSegments.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/SummaryState.hpp>
@@ -43,7 +45,11 @@
 #include <opm/material/fluidsystems/PhaseUsageInfo.hpp>
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
 
+#include <opm/simulators/utils/ParallelCommunication.hpp>
+
 #include <opm/simulators/wells/GlobalWellInfo.hpp>
+#include <opm/simulators/wells/GroupState.hpp>
+#include <opm/simulators/wells/GroupStateHelper.hpp>
 #include <opm/simulators/wells/ParallelWellInfo.hpp>
 #include <opm/simulators/wells/PerfData.hpp>
 #include <opm/simulators/wells/PerforationData.hpp>
@@ -56,6 +62,8 @@
 
 #include <opm/grid/GridHelpers.hpp>
 #include <opm/grid/GridManager.hpp>
+
+#include <dune/common/parallel/mpihelper.hh>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 
@@ -1068,6 +1076,89 @@ BOOST_AUTO_TEST_CASE(FractureRate_WaterInjector_GasWater)
     const auto rpt = reportFractureRates("WATER\nGAS", "WATER",
                                          IndexTraits::waterPhaseIdx, 7.5);
     checkFractureRateSlot(rpt, Opm::data::Rates::opt::wat_frac, 7.5, 7.5);
+}
+
+// ---------------------------------------------------------------------
+// The worst offending well of a group LRAT limit (WELL action of GCONPROD)
+// in a run without oil, where the liquid rate is the water rate.
+
+BOOST_AUTO_TEST_CASE(WorstOffendingWell_LRAT_GasWater)
+{
+    const auto setup = Setup { Opm::Parser{}.parseString(R"(
+RUNSPEC
+WATER
+GAS
+METRIC
+DIMENS
+    2 1 1 /
+
+START
+  1 JAN 2000 /
+
+GRID
+DXV
+  2*100 /
+DYV
+  1*100 /
+DZV
+  1*10 /
+DEPTHZ
+  6*1000 /
+PORO
+  2*0.20 /
+PERMX
+  2*100 /
+PERMY
+  2*100 /
+PERMZ
+  2*20 /
+
+SCHEDULE
+WELSPECS
+  'P1' 'G' 1 1 1000 'GAS' /
+  'P2' 'G' 2 1 1000 'GAS' /
+/
+COMPDAT
+  'P1' 1 1 1 1 'OPEN' 1* 100 0.1 /
+  'P2' 2 1 1 1 'OPEN' 1* 100 0.1 /
+/
+WCONPROD
+  'P1' 'OPEN' 'GRAT' 2* 1000 /
+  'P2' 'OPEN' 'GRAT' 2* 1000 /
+/
+
+END
+)") };
+
+    auto pinfos = std::vector<Opm::ParallelWellInfo<double>>{};
+    auto wstate = buildWellState(setup, 0, pinfos);
+
+    const auto iw = setup.pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx);
+    const auto ig = setup.pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
+
+    // Production rates are negative.  Water/gas: P1 0.1, P2 0.3.
+    for (const auto& [name, water] : { std::pair { "P1", -100.0 },
+                                       std::pair { "P2", -300.0 } })
+    {
+        auto& rates = wstate.well(name).surface_rates;
+        rates[iw] = water;
+        rates[ig] = -1000.0;
+    }
+
+    auto group_state = Opm::GroupState<double>{ wstate.numPhases() };
+    const auto guide_rate = Opm::GuideRate { setup.sched };
+    const Opm::Parallel::Communication comm = Dune::MPIHelper::getCommunication();
+    const auto helper = Opm::GroupStateHelper<double, IndexTraits> {
+        wstate, group_state, setup.sched, setup.st, guide_rate, setup.pu,
+        comm, /*terminal_output=*/false
+    };
+
+    const auto [well, fraction] = helper
+        .worstOffendingWell(setup.sched.getGroup("G", 0), Opm::Group::ProductionCMode::LRAT);
+
+    BOOST_REQUIRE(well.has_value());
+    BOOST_CHECK_EQUAL(*well, "P2");
+    BOOST_CHECK_CLOSE(fraction, 0.3, 1.0e-10);
 }
 
 // ---------------------------------------------------------------------
