@@ -162,6 +162,8 @@ protected:
                        const UDQState&                    udqState,
                        const SummaryState&                summaryState,
                        const std::vector<Scalar>&         thresholdPressure,
+                       const Inplace*                     initialInPlace,
+                       const Inplace&                     inplace,
                        Scalar                             curTime,
                        Scalar                             nextStepSize,
                        bool                               doublePrecision,
