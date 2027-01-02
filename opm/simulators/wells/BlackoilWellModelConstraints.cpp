@@ -261,33 +261,22 @@ checkVrepConstraint(const Opm::Group& group,
         const auto& controls = group.injectionControls(phase, wellModel.summaryState());
         const Opm::Group& groupVoidage = wellModel.schedule().getGroup(controls.voidage_group, reportStepIdx);
         const auto& groupStateHelper = wellModel.groupStateHelper();
-        Scalar voidage_rate =
-            groupStateHelper.sumWellResRates(groupVoidage,
-                                             pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx),
-                                             /*is_injector=*/false);
-        voidage_rate += groupStateHelper.sumWellResRates(groupVoidage,
-                                                 pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx),
-                                                 /*is_injector=*/false);
-        voidage_rate += groupStateHelper.sumWellResRates(groupVoidage,
-                                                 pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx),
-                                                 /*is_injector=*/false);
+        // Reservoir rates summed over the active phases only (e.g. no oil in
+        // a gas-water run), as for the VREP target.
+        auto sumResRates = [&groupStateHelper, &pu](const Opm::Group& g, const bool is_injector)
+        {
+            Scalar rate = 0.0;
+            for (unsigned phasePos = 0; phasePos < pu.numActivePhases(); ++phasePos) {
+                rate += groupStateHelper.sumWellResRates(g, phasePos, is_injector);
+            }
+            return rate;
+        };
 
         // sum over all nodes
-        voidage_rate = wellModel.comm().sum(voidage_rate);
-
-        Scalar total_rate =
-            groupStateHelper.sumWellResRates(group,
-                                             pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx),
-                                             /*is_injector=*/true);
-        total_rate += groupStateHelper.sumWellResRates(group,
-                                               pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx),
-                                               /*is_injector=*/true);
-        total_rate += groupStateHelper.sumWellResRates(group,
-                                               pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx),
-                                               /*is_injector=*/true);
-
-        // sum over all nodes
-        total_rate = wellModel.comm().sum(total_rate);
+        const Scalar voidage_rate =
+            wellModel.comm().sum(sumResRates(groupVoidage, /*is_injector=*/false));
+        const Scalar total_rate =
+            wellModel.comm().sum(sumResRates(group, /*is_injector=*/true));
 
         if (controls.target_void_fraction * voidage_rate < total_rate) {
             // Only the injectors of this phase are scaled, so the other
