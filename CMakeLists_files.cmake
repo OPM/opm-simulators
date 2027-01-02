@@ -549,6 +549,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_LogOutputHelper.cpp
   tests/test_milu.cpp
   tests/test_multmatrixtransposed.cpp
+  tests/test_network_well_test.cpp
   tests/test_networkpressure.cpp
   tests/test_nonnc.cpp
   tests/test_norne_pvt.cpp
@@ -835,6 +836,7 @@ list (APPEND TEST_DATA_FILES
   tests/GROUP_HIGHER_CONSTRAINTS_NETWORK.DATA
   tests/INJECTION_RATE_SCALING.DATA
   tests/INJECTION_TOPUP_PHASE_VALIDATION.DATA
+  tests/NETWORK_WELL_TEST.DATA
   tests/GLIFT1.DATA
   tests/GLIFT2.DATA
   tests/GLIFT3.DATA

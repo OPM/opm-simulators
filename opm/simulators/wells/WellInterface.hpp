@@ -64,6 +64,7 @@ namespace Opm {
 
 #include <opm/material/densead/Evaluation.hpp>
 
+#include <functional>
 #include <limits>
 #include <vector>
 
@@ -327,15 +328,20 @@ public:
 
     Scalar volumetricSurfaceRateForConnection(int cellIdx, int phaseIdx) const;
 
+    //! \brief THP limit of the well for its surface rates and its lift gas rate.
+    using ThpLimitAtRate = std::function<Scalar(const std::vector<Scalar>&, const Scalar)>;
+
     // TODO: theoretically, it should be a const function
     // Simulator is not const is because that assembleWellEq is non-const Simulator
+    //! \param thp_limit_at_rate Only for a well whose THP limit is the pressure of a network node
     void wellTesting(const Simulator& simulator,
                      const double simulation_time,
                      const GroupStateHelperType& groupStateHelper,
                      WellStateType& well_state,
                      WellTestState& welltest_state,
                      GLiftEclWells& ecl_well_map,
-                     std::map<std::string, double>& open_times);
+                     std::map<std::string, double>& open_times,
+                     const ThpLimitAtRate& thp_limit_at_rate = {});
 
     void checkWellOperability(const Simulator& simulator,
                               const WellStateType& well_state,
@@ -555,6 +561,15 @@ protected:
     bool solveWellForTesting(const Simulator& simulator,
                              const GroupStateHelperType& groupStateHelper,
                              WellStateType& well_state);
+
+    //! \brief Find the largest rate of a producer at which its THP limit is the one that belongs to this rate.
+    //!
+    //! The state and the THP limit of the well are those of this rate if there is one.
+    //! \return Whether there is such a rate
+    bool solveWellForTestingInNetwork(const Simulator& simulator,
+                                      const GroupStateHelperType& groupStateHelper,
+                                      WellStateType& well_state,
+                                      const ThpLimitAtRate& thp_limit_at_rate);
 
 
     template<class GasLiftSingleWell>

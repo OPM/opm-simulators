@@ -63,6 +63,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <deque>
 #include <iomanip>
 #include <optional>
 #include <utility>
@@ -633,60 +634,140 @@ namespace Opm {
                                             const double simulationTime,
                                             DeferredLogger& deferred_logger)
     {
-        for (const std::string& well_name : this->getWellsForTesting(timeStepIdx, simulationTime)) {
-            const Well& wellEcl = this->schedule().getWell(well_name, timeStepIdx);
-            if (wellEcl.getStatus() == Well::Status::SHUT)
-                continue;
-
-            WellInterfacePtr well = createWellForWellTest(well_name, timeStepIdx, deferred_logger);
-            // A distributed well is tested on all its ranks; count it once.
-            if (well->parallelWellInfo().isOwner()) {
-                PrePostTimings::addCount(PrePostTimings::WellTesting);
-            }
-            // some preparation before the well can be used
-            well->init(depth_, gravity_, B_avg_, true);
-
-            Scalar well_efficiency_factor = wellEcl.getEfficiencyFactor() *
-                                            this->wellState().getGlobalEfficiencyScalingFactor(well_name);
-            this->groupStateHelper().accumulateGroupEfficiencyFactor(
-                this->schedule().getGroup(wellEcl.groupName(), timeStepIdx),
-                well_efficiency_factor
-            );
-
-            well->setWellEfficiencyFactor(well_efficiency_factor);
-            well->setVFPProperties(this->vfp_properties_.get());
-            well->setGuideRate(&this->guideRate_);
-
-            // initialize rates/previous rates to prevent zero fractions in vfp-interpolation
-            if (well->isProducer() && alternative_well_rate_init_) {
-                well->initializeProducerWellState(simulator_, this->wellState(), deferred_logger);
-            }
-            if (well->isVFPActive(deferred_logger)) {
-                well->setPrevSurfaceRates(this->wellState(), this->prevWellState());
-            }
-
-            this->network_.initializeWell(*well);
-
-            try {
-                using GLiftEclWells = typename GasLiftGroupInfo<Scalar, IndexTraits>::GLiftEclWells;
-                GLiftEclWells ecl_well_map;
-                gaslift_.initGliftEclWellMap(well_container_, ecl_well_map);
-                well->wellTesting(simulator_,
-                                  simulationTime,
-                                  this->groupStateHelper(),
-                                  this->wellState(),
-                                  this->wellTestState(),
-                                  ecl_well_map,
-                                  this->well_open_times_);
-            } catch (const std::exception& e) {
-                const std::string msg =
-                  fmt::format(fmt::runtime("Exception during testing of well: {}. The well will not open.\n"
-                                           "Exception message: {}"), wellEcl.name(), e.what());
-                deferred_logger.warning("WELL_TESTING_FAILED", msg);
-            }
-            // The tested well is a temporary; keep its solve statistics.
-            addSolveStats(*well);
+        const auto well_names = this->getWellsForTesting(timeStepIdx, simulationTime);
+        if (this->schedule()[timeStepIdx].network().active()) {
+            this->testNetworkWells_(well_names, timeStepIdx, simulationTime, deferred_logger);
+            return;
         }
+        for (const std::string& well_name : well_names) {
+            this->testWell_(well_name, timeStepIdx, simulationTime, deferred_logger);
+        }
+    }
+
+    template<typename TypeTag>
+    void
+    BlackoilWellModel<TypeTag>::
+    testNetworkWells_(const std::vector<std::string>& well_names,
+                      const int timeStepIdx,
+                      const double simulationTime,
+                      DeferredLogger& deferred_logger)
+    {
+        // The wells to test are known only on the ranks that have them.
+        const auto& comm = simulator_.vanguard().grid().comm();
+        const auto all_names = this->schedule().wellNames(timeStepIdx);
+        std::vector<int> is_tested(all_names.size());
+        std::ranges::transform(all_names, is_tested.begin(),
+                               [&well_names](const auto& name)
+                               { return static_cast<int>(std::ranges::find(well_names, name) != well_names.end()); });
+        comm.max(is_tested.data(), is_tested.size());
+        std::deque<std::string> closed_wells;
+        for (std::size_t w = 0; w < all_names.size(); ++w) {
+            if (is_tested[w]) {
+                closed_wells.push_back(all_names[w]);
+            }
+        }
+        if (closed_wells.empty()) {
+            return;
+        }
+
+        this->network_.updateLeafInflows(timeStepIdx);
+
+        // A well that is opened changes the node pressures. Those that were refused before are then tested again,
+        // until no more well can be opened.
+        bool any_opened = false;
+        std::size_t refused_since_opening = 0;
+        while (refused_since_opening < closed_wells.size()) {
+            const auto well_name = closed_wells.front();
+            closed_wells.pop_front();
+            bool opened = false;
+            OPM_BEGIN_PARALLEL_TRY_CATCH();
+            if (std::ranges::find(well_names, well_name) != well_names.end()) {
+                this->testWell_(well_name, timeStepIdx, simulationTime, deferred_logger);
+                opened = !this->wellTestState().well_is_closed(well_name);
+            }
+            OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::testNetworkWells_() failed: ", comm);
+            if (comm.max(static_cast<int>(opened))) {
+                any_opened = true;
+                refused_since_opening = 0;
+                this->network_.updateLeafInflows(timeStepIdx);
+            } else {
+                closed_wells.push_back(well_name);
+                ++refused_since_opening;
+            }
+        }
+
+        // The time step starts with the node pressures at which the wells have been opened.
+        if (any_opened) {
+            this->network_.setPressuresFromLeafInflows(timeStepIdx);
+        }
+    }
+
+    template<typename TypeTag>
+    void
+    BlackoilWellModel<TypeTag>::
+    testWell_(const std::string& well_name,
+              const int timeStepIdx,
+              const double simulationTime,
+              DeferredLogger& deferred_logger)
+    {
+        const Well& wellEcl = this->schedule().getWell(well_name, timeStepIdx);
+        if (wellEcl.getStatus() == Well::Status::SHUT)
+            return;
+
+        WellInterfacePtr well = createWellForWellTest(well_name, timeStepIdx, deferred_logger);
+        // A distributed well is tested on all its ranks; count it once.
+        if (well->parallelWellInfo().isOwner()) {
+            PrePostTimings::addCount(PrePostTimings::WellTesting);
+        }
+        // some preparation before the well can be used
+        well->init(depth_, gravity_, B_avg_, true);
+
+        Scalar well_efficiency_factor = wellEcl.getEfficiencyFactor() *
+                                        this->wellState().getGlobalEfficiencyScalingFactor(well_name);
+        this->groupStateHelper().accumulateGroupEfficiencyFactor(
+            this->schedule().getGroup(wellEcl.groupName(), timeStepIdx),
+            well_efficiency_factor
+        );
+
+        well->setWellEfficiencyFactor(well_efficiency_factor);
+        well->setVFPProperties(this->vfp_properties_.get());
+        well->setGuideRate(&this->guideRate_);
+
+        // initialize rates/previous rates to prevent zero fractions in vfp-interpolation
+        if (well->isProducer() && alternative_well_rate_init_) {
+            well->initializeProducerWellState(simulator_, this->wellState(), deferred_logger);
+        }
+        if (well->isVFPActive(deferred_logger)) {
+            well->setPrevSurfaceRates(this->wellState(), this->prevWellState());
+        }
+
+        this->network_.initializeWell(*well);
+
+        try {
+            using GLiftEclWells = typename GasLiftGroupInfo<Scalar, IndexTraits>::GLiftEclWells;
+            GLiftEclWells ecl_well_map;
+            gaslift_.initGliftEclWellMap(well_container_, ecl_well_map);
+            typename WellInterface<TypeTag>::ThpLimitAtRate thp_limit_at_rate;
+            if (this->network_.hasNodeThpLimit(wellEcl, timeStepIdx)) {
+                thp_limit_at_rate = [this, &well, timeStepIdx](const std::vector<Scalar>& rates, const Scalar alq)
+                { return this->network_.thpLimitAtRate(*well, rates, alq, timeStepIdx); };
+            }
+            well->wellTesting(simulator_,
+                              simulationTime,
+                              this->groupStateHelper(),
+                              this->wellState(),
+                              this->wellTestState(),
+                              ecl_well_map,
+                              this->well_open_times_,
+                              thp_limit_at_rate);
+        } catch (const std::exception& e) {
+            const std::string msg =
+              fmt::format(fmt::runtime("Exception during testing of well: {}. The well will not open.\n"
+                                       "Exception message: {}"), wellEcl.name(), e.what());
+            deferred_logger.warning("WELL_TESTING_FAILED", msg);
+        }
+        // The tested well is a temporary; keep its solve statistics.
+        addSolveStats(*well);
     }
 
     // called at the end of a report step

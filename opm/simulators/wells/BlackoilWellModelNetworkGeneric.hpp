@@ -36,10 +36,12 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace Opm {
     class Schedule;
     class UnitSystem;
+    class Well;
     template<class Scalar, class IndexTraits> class BlackoilWellModelGeneric;
     template<typename Scalar, typename IndexTraits> class WellInterfaceGeneric;
     template<typename Scalar> class VFPInjProperties;
@@ -146,6 +148,35 @@ public:
     //! \brief Initialize a single well according to network configuration.
     void initializeWell(WellInterfaceGeneric<Scalar,IndexTraits>& well);
 
+    //! \brief Whether the THP limit of a well is the pressure of a node of the production network.
+    bool hasNodeThpLimit(const Well& well, const int report_step) const;
+
+    //! \brief Store the present flow into the leaf nodes of the production network, for thpLimitAtRate().
+    //!
+    //! Wells that are closed do not count, also if they still have the rates of the previous time step.
+    //! Must be called on all ranks.
+    void updateLeafInflows(const int report_step);
+
+    //! \brief THP limit of a well if it flows with the given rates.
+    //!
+    //! The pressure of a node depends on the flow in the pipes, and so on the rates of the well itself. The
+    //! limit is the pressure of the node of the well, with these rates of the well and with the rates of all
+    //! other wells in the last call of updateLeafInflows(). For a well without hasNodeThpLimit() it is the
+    //! THP limit that the well has now. There is no communication, so each rank can ask for its own wells.
+    //!
+    //! \param well The well
+    //! \param surface_rates Rates by active phase, negative for production as in the well state
+    //! \param alq Lift gas rate of the well
+    //! \param report_step The report step, the same as in updateLeafInflows()
+    Scalar thpLimitAtRate(const WellInterfaceGeneric<Scalar,IndexTraits>& well,
+                          const std::vector<Scalar>& surface_rates,
+                          const Scalar alq,
+                          const int report_step) const;
+
+    //! \brief Set the node pressures of the production network to those of the flow in the last call of
+    //!        updateLeafInflows().
+    void setPressuresFromLeafInflows(const int report_step);
+
     /// Checks if network is active (at least one network well on prediction).
     void updateActiveState(const int report_step);
 
@@ -222,7 +253,8 @@ protected:
                      const VFPProdProperties<Scalar>& vfp_prod_props,
                      const UnitSystem& unit_system,
                      const int reportStepIdx,
-                     const Parallel::Communication& comm) const;
+                     const Parallel::Communication& comm,
+                     const std::map<std::string, std::vector<Scalar>>* leaf_inflows = nullptr) const;
 
     NetworkPressures
     computePressures(const Network::ExtNetwork& network,
@@ -230,6 +262,12 @@ protected:
                      const UnitSystem& unit_system,
                      const int reportStepIdx,
                      const Parallel::Communication& comm) const;
+
+    //! \brief Flow that a well gives to its leaf node, by canonical phase index.
+    std::vector<Scalar> inflowOfWell_(const Well& well,
+                                      const std::vector<Scalar>& surface_rates,
+                                      const Scalar alq,
+                                      const int report_step) const;
 
     void updateActiveStateImpl(const Network::ExtNetwork& network);
 
@@ -304,6 +342,11 @@ protected:
     std::map<std::string, data::BranchData> last_valid_branch_data_;
     std::array<std::map<std::string, Scalar>, details::domainIndex(details::NetworkDomain::Count)> last_valid_domain_node_pressures_;
     std::array<std::map<std::string, data::BranchData>, details::domainIndex(details::NetworkDomain::Count)> last_valid_domain_branch_data_;
+    // Flow into the leaf nodes of the production network and the part of each well of this rank,
+    // by canonical phase index, see updateLeafInflows(). Not serialized, only used within a time step.
+    std::map<std::string, std::vector<Scalar>> leaf_inflows_;
+    std::map<std::string, std::vector<Scalar>> well_inflows_;
+    int leaf_inflows_report_step_{-1};
     // Cached auto-choke THP values used when balancing network groups.
     std::map<std::string, Scalar> well_group_thp_calc_;
 };

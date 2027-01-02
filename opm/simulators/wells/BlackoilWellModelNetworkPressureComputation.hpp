@@ -338,6 +338,8 @@ public:
     /// @param node_gas_consumption Net gas rate (consumption minus import, SI
     ///        units) to remove from the flow at each node, see
     ///        networkGasConsumptionRates().  Applies to production networks.
+    /// @param leaf_inflows Flow into the leaf nodes by canonical phase index,
+    ///        see leafInflows().  Default: from the rates in the group state.
     NetworkPressureComputation(const GenericWellModel& well_model,
                                const Network::ExtNetwork& network,
                                const VfpProperties& vfp_props,
@@ -347,7 +349,9 @@ public:
                                const std::map<std::string, typename GenericWellModel::Scalar>*
                                    terminal_pressure_overrides = nullptr,
                                std::map<std::string, typename GenericWellModel::Scalar>
-                                   node_gas_consumption = {})
+                                   node_gas_consumption = {},
+                               const std::map<std::string, std::vector<typename GenericWellModel::Scalar>>*
+                                   leaf_inflows = nullptr)
         : well_model_(well_model)
         , network_(network)
         , vfp_props_(vfp_props)
@@ -356,6 +360,7 @@ public:
         , comm_(comm)
         , terminal_pressure_overrides_(terminal_pressure_overrides)
         , node_gas_consumption_(std::move(node_gas_consumption))
+        , leaf_inflows_(leaf_inflows)
     {
     }
 
@@ -410,6 +415,18 @@ public:
     const std::set<std::string>& invalidNodes() const
     {
         return invalid_nodes_;
+    }
+
+    /// Flow into the leaf nodes from the rates in the group state, by canonical
+    /// phase index, with the lift gas of the nodes that ask for it.  Must be
+    /// called on all ranks.
+    std::map<std::string, std::vector<Scalar>> leafInflows() const
+    {
+        std::map<std::string, std::vector<Scalar>> inflows;
+        for (const auto& root : topRoots()) {
+            inflows.merge(initializeLeafInflows(collectTreeNodes(root).second));
+        }
+        return inflows;
     }
 
 private:
@@ -474,6 +491,12 @@ private:
         const std::vector<Scalar> zero_rates(3, 0.0);
 
         for (const auto& node : leaf_nodes) {
+            if (leaf_inflows_) {
+                const auto it = leaf_inflows_->find(node);
+                node_inflows[node] = it != leaf_inflows_->end() ? it->second : zero_rates;
+                continue;
+            }
+
             // Guard against empty leaf nodes (may not be present in GRUPTREE).
             // Use the domain-correct check so injection networks query the injection
             // rate map rather than the production rate map (which is always empty for
@@ -713,6 +736,7 @@ private:
     const Communication& comm_;
     const std::map<std::string, Scalar>* terminal_pressure_overrides_;
     std::map<std::string, Scalar> node_gas_consumption_;
+    const std::map<std::string, std::vector<Scalar>>* leaf_inflows_;
     std::map<std::string, Scalar> node_pressures_;
     std::map<std::string, data::BranchData> branch_data_;
     std::set<std::string> invalid_nodes_;
