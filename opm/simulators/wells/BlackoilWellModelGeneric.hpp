@@ -764,18 +764,23 @@ private:
     void updateGasConsumption_(const int reportStepIdx);
 
     /// @brief After NUPCOL, refresh the NUPCOL well state when the production
-    ///   of a group whose injection target follows it has changed by more than
-    ///   the NUPCOL group rate tolerance.
+    ///   rate that a group's REIN, VREP or sales target follows has changed by
+    ///   more than the NUPCOL group rate tolerance.
     /// @param reportStepIdx The current report step.
     /// @param nupcol The number of Newton iterations that update the group
     ///   targets (NUPCOL).
     void updateNupcolWGStateOnGroupRateChange_(const int reportStepIdx, const int nupcol);
 
-    /// @brief The group's production rate, summed over the phases and the ranks.
+    /// @brief The group's production rate of one phase, or summed over the
+    ///   phases if phase_pos is empty, and summed over the ranks.
     /// @param group The producing group.
     /// @param res_rates Sum reservoir rates if true, surface rates if false.
+    /// @param phase_pos The active phase index of the one phase to sum, or
+    ///   empty for all phases.
     /// @return The rate in SI units.
-    Scalar groupProductionRate_(const Group& group, const bool res_rates);
+    Scalar groupProductionRate_(const Group& group,
+                                const bool res_rates,
+                                const std::optional<int> phase_pos);
 
     template <typename Iter, typename Body>
     void wellUpdateLoop(Iter first, Iter last, const int timeStepIdx, Body&& body);

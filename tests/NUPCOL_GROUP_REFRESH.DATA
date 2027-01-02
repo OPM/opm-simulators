@@ -1,0 +1,189 @@
+-- This reservoir simulation deck is made available under the Open Database
+-- License: http://opendatacommons.org/licenses/odbl/1.0/. Any rights in
+-- individual contents of the database are licensed under the Database Contents
+-- License: http://opendatacommons.org/licenses/dbcl/1.0/
+
+-- Test case for the refresh of the NUPCOL well state after NUPCOL, when the
+-- production that a REIN, VREP or sales target follows changes
+--
+-- Group hierarchy:
+--                          FIELD
+--              _____________|______________________
+--             |           |          |             |
+--           PRODG       WINJG      GINJG         SALEG
+--             |           |          |            /  \
+--             P1          WI         GI         P2    GI2
+--
+-- WINJG: water VREP, voidage group PRODG
+-- GINJG: gas REIN, reinjection group PRODG
+-- SALEG: gas, with a sales target (GCONSALE) and a VREP limit; it is its own
+--        voidage group
+--
+-- The unit test sets the rates and the control modes by hand.
+
+RUNSPEC
+
+TITLE
+NUPCOL_GROUP_REFRESH_TEST
+
+DIMENS
+   3 3 2 /
+
+OIL
+WATER
+GAS
+DISGAS
+
+METRIC
+
+START
+ 1 'JAN' 2020 /
+
+WELLDIMS
+-- max wells, max cons/well, max groups, max wells/group
+   5 2 5 4 /
+
+EQLDIMS
+ 1 1*  25 1* 1 /
+
+TABDIMS
+-- NTSFUN NTPVT NSSFUN NPPVT NTFIP NRPVT NTEND NKRH
+     1     1     50    60     1     60    1   1 /
+
+UNIFOUT
+
+GRID
+
+INIT
+
+DXV
+1000 1000 1000 /
+
+DYV
+1000 1000 1000 /
+
+DZV
+50 50 /
+
+BOX
+1 3 1 3 1 1 /
+
+TOPS
+9*7000 /
+
+ENDBOX
+
+PORO
+18*0.2 /
+
+PERMX
+18*200 /
+
+PERMY
+18*200 /
+
+PERMZ
+18*20 /
+
+PROPS
+
+SWOF
+-- Sw     Krw   Krow  Pcow
+   0.2    0     1     0
+   0.3    0.07  0.8   0
+   1.0    1     0     0 /
+
+SGOF
+-- Sg     Krg   Krog  Pcog
+   0      0     1     0
+   0.05   0     0.8   0
+   0.79   1     0     0 /
+
+DENSITY
+  800 1000 1 /
+
+PVTW
+  1 1.0 4.0E-5 0.5 0.0 /
+
+PVDG
+  1   1.0    0.01
+100   0.1    0.015
+300   0.033  0.02 /
+
+PVTO
+  1    50  1.2  1.0
+      150  1.15 1.1
+      300  1.10 1.2 /
+  10  150  1.25 0.9
+      250  1.20 1.0
+      350  1.15 1.1 /
+/
+
+REGIONS
+
+EQLNUM
+18*1 /
+
+SOLUTION
+
+EQUIL
+-- depth  press  woc    pcow  goc    pcog  rsvd  rvvd  N
+  7000   270     7050   0     7000   0     1*    0     0 /
+
+SCHEDULE
+
+GRUPTREE
+-- Child   Parent
+  'PRODG'  'FIELD' /
+  'WINJG'  'FIELD' /
+  'GINJG'  'FIELD' /
+  'SALEG'  'FIELD' /
+/
+
+WELSPECS
+-- Well   Group    I  J  Ref_depth  Phase
+  'P1'    'PRODG'  1  1  7000       'OIL'   /
+  'WI'    'WINJG'  3  1  7000       'WATER' /
+  'GI'    'GINJG'  3  3  7000       'GAS'   /
+  'P2'    'SALEG'  1  3  7000       'OIL'   /
+  'GI2'   'SALEG'  2  2  7000       'GAS'   /
+/
+
+COMPDAT
+-- Well   I  J  K1  K2  Status  Satnum  CF  Diam
+  'P1'    1  1  1   2   'OPEN'  1*      1*  0.2 /
+  'WI'    3  1  1   2   'OPEN'  1*      1*  0.2 /
+  'GI'    3  3  1   2   'OPEN'  1*      1*  0.2 /
+  'P2'    1  3  1   2   'OPEN'  1*      1*  0.2 /
+  'GI2'   2  2  1   2   'OPEN'  1*      1*  0.2 /
+/
+
+WCONPROD
+-- Well   Status  Target  ORAT  WRAT  GRAT  LRAT  RESV  BHP
+  'P1'    'OPEN'  'ORAT'  1000  1*    1*    1*    1*    200 /
+  'P2'    'OPEN'  'ORAT'  1000  1*    1*    1*    1*    200 /
+/
+
+WCONINJE
+-- Well   Type     Status  Target  Rate   Resv  BHP
+  'WI'    'WATER'  'OPEN'  'GRUP'  10000  1*    400 /
+  'GI'    'GAS'    'OPEN'  'GRUP'  10000  1*    400 /
+  'GI2'   'GAS'    'OPEN'  'GRUP'  10000  1*    400 /
+/
+
+GCONINJE
+-- Group   Phase    Target  Rate  Resv  Rein  Vrep  Free  Guide  Guide_def  Rein_group  Vrep_group
+  'WINJG'  'WATER'  'VREP'  1*    1*    1*    1.0   1*    1*     1*         1*          'PRODG' /
+  'GINJG'  'GAS'    'REIN'  1*    1*    0.5   1*    1*    1*     1*         'PRODG'     /
+  'SALEG'  'GAS'    'REIN'  1*    1*    0.5   1.0   /
+/
+
+GCONSALE
+-- Group   Gsale  Gsalemax  Gsalemin
+  'SALEG'  500    600       400 /
+/
+
+TSTEP
+1 /
+
+END
