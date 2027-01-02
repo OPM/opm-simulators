@@ -26,6 +26,7 @@
 #include <dune/common/timer.hh>
 
 #include <opm/common/ErrorMacros.hpp>
+#include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/common/TimingMacros.hpp>
 
 #include <opm/models/utils/basicparameters.hh>
@@ -60,6 +61,17 @@ NonlinearSystem<TypeTag>::
 updateTUNINGDP(const TuningDp& tuning_dp)
 {
     applyTUNINGDP(param_, tuning_dp);
+}
+
+template <class TypeTag>
+void
+NonlinearSystem<TypeTag>::
+updateCVCRIT(const Cvcrit&)
+{
+    if (terminal_output_ && !cvcrit_warning_issued_) {
+        OpmLog::warning("CVCRIT is only used in compositional simulations and is ignored.");
+    }
+    cvcrit_warning_issued_ = true;
 }
 
 template <class TypeTag>
