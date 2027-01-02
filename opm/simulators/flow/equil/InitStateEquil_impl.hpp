@@ -784,9 +784,9 @@ fixUnphysicalTransition()
     // pressure: Pg - Pw.
     const auto pcgw = this->press_.gas - this->press_.water;
     if (this->applySwatinitScaling() && !this->swatinitModifiedSwl_) {
-        // Re-scale Pc to reflect imposed sw for vanishing oil phase.  This
-        // seems consistent with ECLIPSE, but fails to honour SWATINIT in
-        // case of non-trivial gas/oil capillary pressure.
+        // Re-scale Pc to reflect imposed sw for vanishing oil phase.  With
+        // SWATINIT, sw follows from the scaled Pcow alone, as adding Pcgo
+        // would move it off SWATINIT.
         //
         // PPCWMAX item 2 = YES keeps the maximum Pc, so it does not compose
         // with re-scaling.  Where deriveWaterSat() applied it, the larger
@@ -805,10 +805,16 @@ fixUnphysicalTransition()
             sw = swout;
         }
     }
-
-    sw = satFromSumOfPcs<FluidSystem>
-        (this->matLawMgr_, this->waterPos(), this->gasPos(),
-         this->evalPt_.position->cell, pcgw);
+    else if (this->applySwatinitScaling()) {
+        // PPCWMAX item 2 = YES applied in deriveWaterSat().
+        const auto isIncr = false; // dPcow/dSw <= 0 for all Sw.
+        sw = this->invertCapPress(pcgw, this->waterPos(), isIncr);
+    }
+    else {
+        sw = satFromSumOfPcs<FluidSystem>
+            (this->matLawMgr_, this->waterPos(), this->gasPos(),
+             this->evalPt_.position->cell, pcgw);
+    }
     sg = 1.0 - sw;
 
     this->fluidState_.setSaturation(this->oilPos(), 1.0 - sw - sg);
