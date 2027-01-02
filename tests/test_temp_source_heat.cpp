@@ -169,7 +169,7 @@ BOOST_AUTO_TEST_CASE(HeatOfAquifersAndSources)
         aquifer(4, hot),     // Constant flux, in, 80 C
         aquifer(5, own(5)),  // Constant flux, out
         perDay(50e3) * model.enthalpy(6, water, hot),
-        perDay(-40e3) * model.enthalpy(7, oil, own(7)),
+        perDay(-40e3) * model.enthalpy(7, oil, own(7)), // the temperature of the record is not used
         perDay(1e3) * model.enthalpy(8, gas, hot) + perDay(2e9),
     };
     BOOST_REQUIRE_EQUAL(simulator->model().numTotalDof(), std::size(expected));

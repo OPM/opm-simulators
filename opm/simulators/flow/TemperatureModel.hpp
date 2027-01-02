@@ -791,11 +791,12 @@ protected:
                     continue;
                 }
                 auto fs = cellFs;
-                // if temperature is not set, use cell temperature as default
-                if (const auto temperature = source.temperature(ijk, component)) {
+                const Scalar mass_rate = source.rate(ijk, component);
+                // Fluid that leaves the cell has the temperature of the cell, and also
+                // fluid that enters if the temperature is not set.
+                if (const auto temperature = source.temperature(ijk, component); temperature && mass_rate > 0.0) {
                     fs.setTemperature(*temperature);
                 }
-                const Scalar mass_rate = source.rate(ijk, component);
                 rate += FluidSystem::enthalpy(fs, phaseIdx, fs.pvtRegionIndex()) * mass_rate;
             }
         }
