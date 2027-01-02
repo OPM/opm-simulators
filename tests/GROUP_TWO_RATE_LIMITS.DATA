@@ -1,0 +1,196 @@
+-- This reservoir simulation deck is made available under the Open Database
+-- License: http://opendatacommons.org/licenses/odbl/1.0/. Any rights in
+-- individual contents of the database are licensed under the Database Contents
+-- License: http://opendatacommons.org/licenses/dbcl/1.0/
+-- Copyright (C) 2026 Equinor ASA
+
+-- The oil limit and the gas limit of a group hold at almost the same rates.
+--
+-- Group hierarchy: FIELD - G1 (A, B), from report step 4 FIELD - G1 - S1 (A), S2 (B)
+--
+RUNSPEC
+
+TITLE
+GROUP_TWO_RATE_LIMITS
+
+DIMENS
+  3 3 1 /
+
+OIL
+WATER
+GAS
+DISGAS
+
+METRIC
+
+START
+ 1 'JAN' 2020 /
+
+WELLDIMS
+  4 2 8 5 /
+
+TABDIMS
+/
+
+EQLDIMS
+/
+
+UNIFIN
+UNIFOUT
+
+GRID
+
+DXV
+3*100.0 /
+
+DYV
+3*100.0 /
+
+DZV
+1*10.0 /
+
+TOPS
+9*2000 /
+
+PORO
+9*0.25 /
+
+PERMX
+9*500 /
+
+COPY
+  PERMX PERMY /
+  PERMX PERMZ /
+/
+
+MULTIPLY
+  PERMZ 0.1 /
+/
+
+PROPS
+
+PVTW
+  250.0 1.02 4.0E-05 0.5 0.0 /
+
+ROCK
+  250.0 4.0E-05 /
+
+DENSITY
+  850 1014 1.0 /
+
+PVDO
+  100.0 1.05 2.0
+  250.0 1.02 2.5
+  400.0 1.00 3.0 /
+
+PVDG
+  100.0 0.010 0.015
+  250.0 0.005 0.020
+  400.0 0.003 0.025 /
+
+SWOF
+  0.2 0.0 1.0 0.0
+  0.3 0.05 0.6 0.0
+  0.5 0.15 0.3 0.0
+  0.7 0.35 0.1 0.0
+  0.8 0.5 0.0 0.0 /
+
+SGOF
+  0.0 0.0 1.0 0.0
+  0.1 0.02 0.6 0.0
+  0.3 0.10 0.3 0.0
+  0.5 0.25 0.1 0.0
+  0.7 0.5 0.0 0.0 /
+
+SOLUTION
+
+EQUIL
+  2000 250.0 2100 0.0 1900 0.0 1 0 0 /
+
+RSVD
+  1900 100.0
+  2100 100.0 /
+
+SCHEDULE
+
+WELSPECS
+  'A' 'G1' 1 1 2000 'OIL' /
+  'B' 'G1' 3 3 2000 'OIL' /
+/
+
+COMPDAT
+  'A' 1 1 1 1 'OPEN' 1 10.6092 0.5 /
+  'B' 3 3 1 1 'OPEN' 1 10.6092 0.5 /
+/
+
+WCONPROD
+  'A' 'OPEN' 'GRUP' 1000 4* 50 /
+  'B' 'OPEN' 'GRUP' 1000 4* 50 /
+/
+
+-- Report step 0: the oil limit controls the group
+GCONPROD
+  'G1' 'ORAT' 100 1* 14900 1* 'RATE' /
+/
+
+TSTEP
+  1 /
+
+-- Report step 1: the gas limit controls the group
+GCONPROD
+  'G1' 'GRAT' 100 1* 14900 1* 'RATE' /
+/
+
+TSTEP
+  1 /
+
+-- Report step 2: no limit controls the group
+GCONPROD
+  'G1' 'NONE' 100 1* 14900 1* 'RATE' /
+/
+
+TSTEP
+  1 /
+
+-- Report step 3: a water limit, and the oil limit controls the group
+GCONPROD
+  'G1' 'ORAT' 100 10 1* 1* 'RATE' /
+/
+
+TSTEP
+  1 /
+
+-- Report step 4: the wells are in groups with guide rates for oil
+WELSPECS
+  'A' 'S1' 1 1 2000 'OIL' /
+  'B' 'S2' 3 3 2000 'OIL' /
+/
+
+GRUPTREE
+  'S1' 'G1' /
+  'S2' 'G1' /
+/
+
+GCONPROD
+  'G1' 'ORAT' 100 1* 14900 1* 'RATE' /
+  'S1' 'FLD' 4* 'RATE' 'YES' 1.0 'OIL' /
+  'S2' 'FLD' 4* 'RATE' 'YES' 2.0 'OIL' /
+/
+
+TSTEP
+  1 /
+
+-- Report step 5: A has a guide rate for oil, B has none
+GCONPROD
+  'S1' 'FLD' 4* 'RATE' 'YES' /
+  'S2' 'FLD' 4* 'RATE' 'YES' /
+/
+
+WGRUPCON
+  'A' 'YES' 1.0 'OIL' /
+/
+
+TSTEP
+  1 /
+
+END
