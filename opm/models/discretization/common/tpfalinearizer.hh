@@ -409,6 +409,33 @@ public:
     const auto& getVelocityInfo() const
     { return velocityInfo_; }
 
+    // Dispersion uses face velocities from the preceding assembly.
+    void captureDispersionVelocities()
+    {
+        if (simulator_().vanguard().eclState().getSimulationConfig().rock_config().dispersion()) {
+            savedVelocityInfo_ = velocityInfo_;
+        }
+    }
+
+    void restoreDispersionVelocities()
+    {
+        if (!simulator_().vanguard().eclState().getSimulationConfig().rock_config().dispersion()) {
+            return;
+        }
+
+        if (!savedVelocityInfo_.empty()) {
+            velocityInfo_ = savedVelocityInfo_;
+            return;
+        }
+
+        // The first assembly allocates the table. Keep its layout on a retry.
+        for (int cell = 0; cell < velocityInfo_.size(); ++cell) {
+            for (auto& face : velocityInfo_[cell]) {
+                face.velocity = 0.0;
+            }
+        }
+    }
+
     const auto& getNeighborInfo() const {
         return neighborInfo_;
     }
@@ -1259,6 +1286,7 @@ private:
         VectorBlock velocity;
     };
     SparseTable<VelocityInfo> velocityInfo_;
+    SparseTable<VelocityInfo> savedVelocityInfo_;
 
     using ScalarFluidState = typename IntensiveQuantities::ScalarFluidState;
 

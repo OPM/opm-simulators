@@ -1428,6 +1428,9 @@ protected:
     //! minima lowered) by a solution that is being thrown away.
     virtual void captureBeginTimeStepState_()
     {
+        if constexpr (enableDispersion) {
+            this->model().linearizer().captureDispersionVelocities();
+        }
         prev_timestep_state_.first_step = first_step_;
         prev_timestep_state_.max_polymer_adsorption = this->polymer_.maxAdsorption;
         prev_timestep_state_.max_oil_saturation = this->maxOilSaturation_;
@@ -1442,6 +1445,9 @@ protected:
     //! \brief Put the explicit quantities back as they were before the step.
     virtual void restoreBeginTimeStepState_()
     {
+        if constexpr (enableDispersion) {
+            this->model().linearizer().restoreDispersionVelocities();
+        }
         first_step_ = prev_timestep_state_.first_step;
         this->polymer_.maxAdsorption = prev_timestep_state_.max_polymer_adsorption;
         this->maxOilSaturation_ = prev_timestep_state_.max_oil_saturation;
