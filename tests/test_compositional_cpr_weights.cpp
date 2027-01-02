@@ -404,6 +404,7 @@ bool init_unit_test_func()
     Opm::Parameters::Register<Opm::Parameters::FlashTolerance<double>>("Flash tolerance");
     Opm::Parameters::Register<Opm::Parameters::FlashVerbosity>("Flash verbosity");
     Opm::Parameters::Register<Opm::Parameters::FlashTwoPhaseMethod>("Flash method");
+    Opm::Parameters::Register<Opm::Parameters::FlashKeepSinglePhaseLabel>("Keep the label");
     Opm::Parameters::SetDefault<Opm::Parameters::FlashTolerance<double>>(1.0e-8);
     Opm::Parameters::endRegistration();
     initFluidSystem<false>();
