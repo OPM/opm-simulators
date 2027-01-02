@@ -133,6 +133,14 @@ struct StrictInnerIterWells { static constexpr int value = 40; };
 template<class Scalar>
 struct RegularizationFactorWells { static constexpr Scalar value = 100.0; };
 
+template<class Scalar>
+struct RelaxationReductionMsWells { static constexpr Scalar value = 0.9; };
+
+template<class Scalar>
+struct MinRelaxationFactorMsWells { static constexpr Scalar value = 0.2; };
+
+struct MaxCyclePeriodMsWells { static constexpr int value = 6; };
+
 struct EnableWellOperabilityCheck { static constexpr bool value = true; };
 struct EnableWellOperabilityCheckIter { static constexpr bool value = false; };
 struct DebugEmitCellPartition { static constexpr bool value = false; };
@@ -273,6 +281,17 @@ public:
 
     /// Regularization factor for wells
     Scalar regularization_factor_wells_;
+
+    /// Factor by which the relaxation factor of the inner iterations of multisegment
+    /// wells is reduced when the residual measure cycles
+    Scalar relaxation_reduction_ms_wells_;
+
+    /// Lower limit for the relaxation factor of the inner iterations of multisegment wells
+    Scalar min_relaxation_factor_ms_wells_;
+
+    /// Longest cycle of the residual measure detected in the inner iterations of
+    /// multisegment wells
+    int max_cycle_period_ms_wells_;
 
     /// Maximum newton iterations with inner well iterations
     int max_niter_inner_well_iter_;
