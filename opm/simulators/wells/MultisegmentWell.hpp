@@ -245,7 +245,8 @@ namespace Opm {
         mutable int debug_cost_counter_ = 0;
 
         // updating the well_state based on well solution dwells
-        void updateWellState(const Simulator& simulator,
+        // returns true if the pressure change of a segment was cut to the limit
+        bool updateWellState(const Simulator& simulator,
                              const BVectorWell& dwells,
                              const GroupStateHelperType& groupStateHelper,
                              WellStateType& well_state,

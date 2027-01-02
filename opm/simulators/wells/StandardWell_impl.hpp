@@ -509,6 +509,23 @@ namespace Opm
                                   stopped_or_zero_target);
         }
 
+        // Damp the rate during the inner solve, see WellSolveDamping. The value of the term is zero, it has only derivatives.
+        if (this->solve_damping_.active() && !stopped_or_zero_target && this->underThpControl(well_state)) {
+            Scalar norm = 0.0;
+            for (int componentIdx = 0; componentIdx < numWellConservationEq; ++componentIdx) {
+                norm = std::max(norm, this->B_avg_[componentIdx] * std::abs(this->linSys_.residual()[0][componentIdx]));
+            }
+            const Scalar factor = this->dampingFactor(norm, well_state, groupStateHelper.summaryState());
+            for (int componentIdx = 0; factor > 0.0 && componentIdx < numWellConservationEq; ++componentIdx) {
+                const EvalWell rate = this->primary_variables_.getQs(componentIdx) * this->well_efficiency_factor_;
+                StandardWellAssemble<FluidSystem,Indices>(*this).
+                    assembleSourceEq(-(rate - rate.value()) * factor,
+                                     componentIdx,
+                                     this->primary_variables_.numWellEq(),
+                                     this->linSys_);
+            }
+        }
+
         // do the local inversion of D.
         try {
             this->linSys_.invert();
@@ -2433,6 +2450,7 @@ namespace Opm
         bool converged;
         bool relax_convergence = false;
         this->regularize_ = false;
+        const auto damping_scope = this->solve_damping_.startSolve(this->param_.damp_inner_well_iterations_under_thp_);
         do {
             assembleWellEqWithoutIteration(simulator, groupStateHelper, dt, inj_controls, prod_controls, well_state,
                                            /*solving_with_zero_rate=*/false);
@@ -2501,6 +2519,8 @@ namespace Opm
         bool converged = false;
         bool relax_convergence = false;
         this->regularize_ = false;
+        const auto damping_scope =
+            this->solve_damping_.startSolve(this->param_.damp_inner_well_iterations_under_thp_ && !solving_with_zero_rate);
         const auto& summary_state = groupStateHelper.summaryState();
 
         // Always take a few (more than one) iterations after a switch before allowing a new switch
@@ -2540,6 +2560,7 @@ namespace Opm
                 if (changed){
                     its_since_last_switch = 0;
                     switch_count++;
+                    this->solve_damping_.restart();
                     if (well_status_cur != this->wellStatus_) {
                         well_status_cur = this->wellStatus_;
                         status_switch_count++;

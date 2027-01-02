@@ -65,6 +65,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     max_pressure_change_ms_wells_ = Parameters::Get<Parameters::MaxPressureChangeMsWells<Scalar>>();
     max_inner_iter_ms_wells_ = Parameters::Get<Parameters::MaxInnerIterMsWells>();
     strict_inner_iter_wells_ = Parameters::Get<Parameters::StrictInnerIterWells>();
+    damp_inner_well_iterations_under_thp_ = Parameters::Get<Parameters::DampInnerWellIterationsUnderThp>();
     strict_outer_iter_wells_ = Parameters::Get<Parameters::StrictOuterIterWells>();
     regularization_factor_wells_ = Parameters::Get<Parameters::RegularizationFactorWells<Scalar>>();
     max_niter_inner_well_iter_ = Parameters::Get<Parameters::MaxNewtonIterationsWithInnerWellIterations>();
@@ -210,6 +211,9 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Maximum number of inner iterations for multi-segment wells");
     Parameters::Register<Parameters::StrictInnerIterWells>
         ("Number of inner well iterations with strict tolerance");
+    Parameters::Register<Parameters::DampInnerWellIterationsUnderThp>
+        ("Damp the inner iterations of wells under THP control, "
+         "such that they find the stable solution more often");
     Parameters::Register<Parameters::StrictOuterIterWells>
         ("Number of newton iterations for which wells are checked with strict tolerance");
     Parameters::Register<Parameters::MaxNewtonIterationsWithInnerWellIterations>
