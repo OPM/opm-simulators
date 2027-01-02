@@ -129,7 +129,19 @@ calcIncOrDecGradient(const GasLiftWellState<Scalar>& state,
         if (!increase && new_rates.oil < 0) {
             return std::nullopt;
         }
-        auto grad = calcEcoGradient_(state.oilRate(), new_rates.oil, state.gasRate(), new_rates.gas, increase);
+        // Measure from the rates that the well gives with its present ALQ. A group can have kept the rates
+        // in the state below those, but not the potentials. These are not calculated again: the result
+        // depends on the BHP it starts from, and the gain and the loss of an increment would differ. New
+        // rates that a group limits are compared with the rates in the state, which the limit is based on.
+        Scalar oil_rate = state.oilRate();
+        Scalar gas_rate = state.gasRate();
+        if (new_rates.limit_type != LimitedRatesAndBhp::LimitType::group) {
+            const auto present_rates = getLimitedRatesAndBhp_(
+                {state.oilPot(), state.gasPot(), state.waterPot(), state.bhp(), /*bhp_is_limited=*/false});
+            oil_rate = present_rates.oil;
+            gas_rate = present_rates.gas;
+        }
+        auto grad = calcEcoGradient_(oil_rate, new_rates.oil, gas_rate, new_rates.gas, increase);
         return GradInfo(grad,
                         new_rates.oil,
                         rates.oil,
