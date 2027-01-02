@@ -70,20 +70,23 @@ struct CompositionVersusDepthRow
 
 /// The composition versus depth report of one equilibration region as text:
 /// a table of pressures, densities, saturations and saturation pressures,
-/// followed by the oil, gas and total compositions, one row per depth.
+/// followed by the liquid, gas and total compositions, one row per depth.
 ///
 /// \param[in] region         One-based equilibration region.
 /// \param[in] satTable       One-based saturation table named in the heading.
 /// \param[in] rows           Report rows of the region.
 /// \param[in] componentNames Name of each component.
 /// \param[in] units          Unit system of the report.
+/// \param[in] liquidName     Name of the liquid phase of the equation of state,
+///                           whose composition the rows' oil member holds.
 template <class Scalar, std::size_t NumComponents>
 std::string
 formatCompositionVersusDepth(const std::size_t region,
                              const int satTable,
                              const std::vector<CompositionVersusDepthRow<Scalar, NumComponents>>& rows,
                              const std::array<std::string_view, NumComponents>& componentNames,
-                             const UnitSystem& units)
+                             const UnitSystem& units,
+                             const std::string_view liquidName = "Oil")
 {
     using Measure = UnitSystem::measure;
     using Row = CompositionVersusDepthRow<Scalar, NumComponents>;
@@ -122,9 +125,9 @@ formatCompositionVersusDepth(const std::size_t region,
     }
 
     for (const auto& [phase, fractions] :
-             {std::pair{"Oil", &Row::oil},
-              std::pair{"Gas", &Row::gas},
-              std::pair{"Total", &Row::total}}) {
+             {std::pair{liquidName, &Row::oil},
+              std::pair{std::string_view{"Gas"}, &Row::gas},
+              std::pair{std::string_view{"Total"}, &Row::total}}) {
         fmt::format_to(out, "\n{} composition\n\n{:>10}", phase, "Depth");
         for (const auto name : componentNames) {
             fmt::format_to(out, " {:>8.8}", name);

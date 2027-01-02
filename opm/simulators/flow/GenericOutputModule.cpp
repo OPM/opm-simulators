@@ -109,14 +109,16 @@ namespace {
 
     //! \brief Functor for reordering phase indices for name resolution.
     //! \details Re-order the GenericOilGasWaterFluidSystem phase indices to match
-    //!          BlackoilFluidSystem order.
+    //!          BlackoilFluidSystem order. With GASWAT, the liquid phase is the
+    //!          aqueous phase.
     template<class Scalar, int NumComp, bool enableWater>
     struct PhaseReorder<Opm::GenericOilGasWaterFluidSystem<Scalar,NumComp,enableWater>>
     {
         int operator()(const int phase)
         {
+            using FluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar,NumComp,enableWater>;
             switch (phase) {
-            case 0: return 1;
+            case 0: return FluidSystem::isGasWat() ? 0 : 1;
             case 1: return 2;
             default: return 0;
             }

@@ -20,8 +20,10 @@
 #include <opm/simulators/flow/ValidationFunctions.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/F.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/G.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/H.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/M.hpp>
 #include <opm/simulators/flow/KeywordValidation.hpp>
 
@@ -81,6 +83,31 @@ namespace {
                             "region {})", i + 1)}
             );
         }
+    }
+
+    // GASWAT is supported by the compositional simulator, where water is a
+    // component of the equation of state, and by the black-oil simulator with
+    // the CO2 and H2 storage options. A black-oil deck without them would need
+    // the gas-water equation of state, which the black-oil simulator does not have.
+    void validateGASWAT(const Opm::Deck& deck,
+                        const Opm::DeckKeyword& keyword,
+                        std::vector<Opm::KeywordValidation::ValidationError>& errors)
+    {
+        using namespace Opm::ParserKeywords;
+        if (deck.hasKeyword<COMPS>() || deck.hasKeyword<CO2STORE>()
+            || deck.hasKeyword<CO2STOR>() || deck.hasKeyword<H2STORE>()) {
+            return;
+        }
+
+        errors.emplace_back(Opm::KeywordValidation::ValidationError {
+            false,
+            keyword.location(),
+            0,  // not relevant
+            0,  // not relevant
+            std::nullopt,
+            std::string{"GASWAT is only supported in compositional runs, and in "
+                        "black-oil runs with CO2STORE or H2STORE"}}
+        );
     }
 
     // Flow does not support PARACHOR.  A deck that does not specify MISCIBLE
@@ -156,6 +183,7 @@ specialValidation()
 {
     return {{"BRINE", validateBRINE},
             {"FACTLI", validateFACTLI},
+            {"GASWAT", validateGASWAT},
             {"GSATPROD", validateGSATPROD},
             {"PARACHOR", validatePARACHOR}};
 }
