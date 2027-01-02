@@ -78,6 +78,36 @@ add_test_compareECLFiles(
 
 add_test_compareECLFiles(
   CASENAME
+    ph_cubic_injection
+  FILENAME
+    PH_CUBIC_INJ1D
+  SIMULATOR
+    flow_ph_cubic
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ph-cubic
+)
+
+add_test_compareECLFiles(
+  CASENAME
+    ph_cubic_spech
+  FILENAME
+    PH_CUBIC_SPECH1D
+  SIMULATOR
+    flow_ph_cubic
+  ABS_TOL
+    ${abs_tol}
+  REL_TOL
+    ${rel_tol}
+  DIR
+    ph-cubic
+)
+
+add_test_compareECLFiles(
+  CASENAME
     oil_into_water_zone_compositional
   FILENAME
     OIL_INTO_WATER_ZONE
