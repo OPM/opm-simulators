@@ -1077,6 +1077,13 @@ namespace Opm
         );
         ws.injection_cmode = cmode_inj;
         ws.production_cmode = cmode_prod;
+        // The solve has set the thp that belongs to the given bhp. A well that
+        // returns to thp control has its limit as thp.
+        if (this->isInjector() ? cmode_inj == Well::InjectorCMode::THP
+                               : cmode_prod == Well::ProducerCMode::THP)
+        {
+            ws.thp = this->getTHPConstraint(simulator.vanguard().summaryState());
+        }
         return converged;
     }
 
