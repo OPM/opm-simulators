@@ -556,6 +556,7 @@ macro(opm-simulators_tests_hook)
                  GpuSeqILU0
                  GpuSparseMatrix
                  GpuSparseTable
+                 GpuSystemTypes
                  gpuTabulatedFunctions
                  GpuVector
                  GpuView
