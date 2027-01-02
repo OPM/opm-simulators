@@ -39,14 +39,11 @@ class MixedSolver : public InverseOperator<X,X>
         int irow = 0;
         int icol = 0;
         rows[0]  = 0;
-        for(auto row=A.begin(); row!=A.end(); row++)
+        for(auto row=A.begin(); row!=A.end(); ++row)
         {
-            for(unsigned int i=0; i<row->getsize(); i++)
-            {
-                cols[icol++] = row->getindexptr()[i];
-            }
-            rows[irow+1]     = rows[irow]+row->getsize();
-            irow++;
+            for (auto col=row->begin(); col!=row->end(); ++col)
+                cols[icol++] = col.index();
+            rows[row.index()+1] = icol;
         }
 
         // allocate and intialize solver memory
